@@ -1,0 +1,1114 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+	"unicode/utf8"
+
+	"github.com/go-telegram/bot"
+	"github.com/go-telegram/bot/models"
+)
+
+// fakeTelegram records sendMessage texts. When failing is set it rejects them.
+type fakeTelegram struct {
+	mu      sync.Mutex
+	failing bool
+	sent    []string
+	markups []string // reply_markup of each sent message ("" if none)
+}
+
+func (f *fakeTelegram) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	_ = r.ParseMultipartForm(1 << 20)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	switch {
+	case strings.HasSuffix(r.URL.Path, "/sendMessage") && f.failing:
+		w.WriteHeader(http.StatusBadRequest)
+		w.Write([]byte(`{"ok":false,"error_code":400,"description":"Bad Request: boom"}`))
+	case strings.HasSuffix(r.URL.Path, "/sendMessage"):
+		f.sent = append(f.sent, r.FormValue("text"))
+		f.markups = append(f.markups, r.FormValue("reply_markup"))
+		w.Write([]byte(`{"ok":true,"result":{"message_id":1,"date":0,"chat":{"id":1,"type":"group"}}}`))
+	default:
+		w.Write([]byte(`{"ok":true,"result":true}`))
+	}
+}
+
+func (f *fakeTelegram) setFailing(v bool) { f.mu.Lock(); f.failing = v; f.mu.Unlock() }
+func (f *fakeTelegram) messages() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.sent...)
+}
+
+// fakeClaude stands in for the claude binary. It reads its behaviour from a "mode" file:
+// "fail" exits with an error; otherwise a --resume of session "dead" fails the way
+// Claude Code does, and anything else logs the prompt and answers.
+const fakeClaude = `#!/bin/sh
+dir=$(dirname "$0")
+printf '%s' "${CLAUDE_CONFIG_DIR:-unset}" > "$dir/account"
+prompt=""; resume=""
+while [ $# -gt 0 ]; do
+  case "$1" in -p) prompt="$2"; shift;; --resume) resume="$2"; shift;; esac
+  shift
+done
+if [ "$(cat "$dir/mode")" = fail ]; then echo "boom" >&2; exit 1; fi
+if [ "$(cat "$dir/mode")" = hang ]; then sleep 300 & echo $! > "$dir/child.pid"; wait; fi
+if [ "$resume" = dead ]; then echo "No conversation found with session ID: dead" >&2; exit 1; fi
+printf '%s\n----\n' "$prompt" >> "$dir/prompts.log"
+echo '{"result":"on it","session_id":"fresh-1","is_error":false}'
+`
+
+type harness struct {
+	room    *Room
+	tg      *fakeTelegram
+	project string
+	bin     string // folder holding the fake claude, its mode file and prompts.log
+}
+
+func newHarness(t *testing.T) *harness {
+	t.Helper()
+	root, _ := filepath.EvalSymlinks(t.TempDir())
+	bin := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "proj"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte(fakeClaude), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	prompt := filepath.Join(bin, "role.md")
+	os.WriteFile(prompt, []byte("role"), 0o644)
+	os.WriteFile(filepath.Join(bin, "mode"), []byte("ok"), 0o644)
+
+	tg := &fakeTelegram{}
+	srv := httptest.NewServer(tg)
+	t.Cleanup(srv.Close)
+	b, err := bot.New("1:x", bot.WithServerURL(srv.URL), bot.WithSkipGetMe())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &Config{ChatID: 1, WorkspaceRoot: root, Listener: "product", ClaudeBin: filepath.Join(bin, "claude"),
+		TimeoutMin: 1, Agents: map[string]*AgentConfig{"product": {Name: "product", PromptFile: prompt}}}
+	room := &Room{cfg: cfg, state: LoadState(filepath.Join(bin, "state.json")), loops: NewLoops(cfg),
+		bots: map[string]*bot.Bot{"product": b}, locks: map[string]*sync.Mutex{}}
+	return &harness{room: room, tg: tg, project: "proj", bin: bin}
+}
+
+func (h *harness) setMode(m string) { os.WriteFile(filepath.Join(h.bin, "mode"), []byte(m), 0o644) }
+func (h *harness) prompts() string {
+	raw, _ := os.ReadFile(filepath.Join(h.bin, "prompts.log"))
+	return string(raw)
+}
+
+func TestFailedRunShowsMessagesAgainNextTurn(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	h.room.state.Append(h.project, "@me", "add presigned PUT")
+
+	h.setMode("fail")
+	h.room.runAgent(ctx, "product", h.project, 0)
+	h.setMode("ok")
+	h.room.runAgent(ctx, "product", h.project, 0)
+
+	if !strings.Contains(h.prompts(), "add presigned PUT") {
+		t.Fatalf("message lost after a failed run; prompt was:\n%s", h.prompts())
+	}
+}
+
+func TestAnsweredMessagesAreNotRepeated(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	h.room.state.Append(h.project, "@me", "first ask")
+	h.room.runAgent(ctx, "product", h.project, 0)
+	h.room.state.Append(h.project, "@me", "second ask")
+	h.room.runAgent(ctx, "product", h.project, 0)
+
+	turns := strings.Split(h.prompts(), "----")
+	if strings.Contains(turns[1], "first ask") || !strings.Contains(turns[1], "second ask") {
+		t.Fatalf("second turn should hold only the new message, got:\n%s", turns[1])
+	}
+}
+
+func TestDeadSessionFallsBackToFreshSession(t *testing.T) {
+	h := newHarness(t)
+	h.room.state.SetSession("product", h.project, "dead")
+	h.room.state.Append(h.project, "@me", "status?")
+
+	h.room.runAgent(context.Background(), "product", h.project, 0)
+
+	if got := h.room.state.Session("product", h.project); got != "fresh-1" {
+		t.Errorf("session = %q, want fresh-1", got)
+	}
+	if msgs := h.tg.messages(); len(msgs) != 1 || msgs[0] != "[proj] on it" {
+		t.Errorf("group got %q, want the agent's reply", msgs)
+	}
+}
+
+func TestSplitNeverBreaksACharacter(t *testing.T) {
+	s := "a" + strings.Repeat("é", 3000) // odd byte offset, no newlines
+	var joined string
+	for i, c := range split(s, 3900) {
+		if !utf8.ValidString(c) {
+			t.Errorf("chunk %d is not valid UTF-8", i)
+		}
+		joined += c
+	}
+	if joined != s {
+		t.Error("chunks don't add back up to the original text")
+	}
+}
+
+func TestTailNeverBreaksACharacter(t *testing.T) {
+	s := strings.Repeat("é", 400) + "a" // odd byte offset from the end
+	got := tail(s, 300)
+	if !utf8.ValidString(got) || !strings.HasSuffix(s, strings.TrimPrefix(got, "…")) {
+		t.Errorf("tail = %q, want a valid UTF-8 suffix of the input", got)
+	}
+}
+
+func writeOutbox(t *testing.T, h *harness, name, body string) string {
+	t.Helper()
+	dir, err := h.room.cfg.OutboxDir(h.project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := filepath.Join(dir, name)
+	os.WriteFile(f, []byte(body), 0o644)
+	old := time.Now().Add(-5 * time.Second) // past the "still being written" guard
+	os.Chtimes(f, old, old)
+	return dir
+}
+
+func exists(path string) bool { _, err := os.Stat(path); return err == nil }
+
+func TestOutboxKeepsMessagesTelegramRejected(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	dir := writeOutbox(t, h, "1-a.json", `{"agent":"product","text":"PASS feature 4"}`)
+	writeOutbox(t, h, "2-b.json", `{"agent":"product","text":"next"}`)
+
+	h.tg.setFailing(true)
+	h.room.flushOutbox(ctx, h.project)
+	if !exists(filepath.Join(dir, "1-a.json")) || !exists(filepath.Join(dir, "2-b.json")) {
+		t.Fatal("messages left the outbox although Telegram rejected them")
+	}
+
+	h.tg.setFailing(false)
+	h.room.flushOutbox(ctx, h.project)
+	if msgs := h.tg.messages(); len(msgs) != 2 || msgs[0] != "[proj] PASS feature 4" || msgs[1] != "[proj] next" {
+		t.Fatalf("group got %q, want both messages in order", msgs)
+	}
+	if !exists(filepath.Join(dir, "sent", "1-a.json")) || !exists(filepath.Join(dir, "sent", "2-b.json")) {
+		t.Error("delivered messages should move to sent/")
+	}
+}
+
+func TestOutboxMovesUnsendableFilesToFailed(t *testing.T) {
+	h := newHarness(t)
+	dir := writeOutbox(t, h, "1-a.json", `{not json`)
+	writeOutbox(t, h, "2-b.json", `{"agent":"product","text":"still delivered"}`)
+
+	h.room.flushOutbox(context.Background(), h.project)
+
+	if !exists(filepath.Join(dir, "failed", "1-a.json")) {
+		t.Error("bad JSON should move to failed/")
+	}
+	if msgs := h.tg.messages(); len(msgs) != 1 || msgs[0] != "[proj] still delivered" {
+		t.Errorf("a bad file must not block the queue; group got %q", msgs)
+	}
+}
+
+func TestConfigRejectsUnknownDefaultAgent(t *testing.T) {
+	t.Setenv("TG_TEST_TOKEN", "1:x")
+	cfgPath := filepath.Join(t.TempDir(), "config.yaml")
+	os.WriteFile(cfgPath, []byte(`chat_id: 1
+allowed_users: [7]
+workspace_root: `+t.TempDir()+`
+listener: product
+default_agent: prodcut
+agents:
+  product: {token_env: TG_TEST_TOKEN}
+`), 0o644)
+
+	_, err := LoadConfig(cfgPath)
+	if err == nil || !strings.Contains(err.Error(), "default_agent") {
+		t.Fatalf("LoadConfig error = %v, want a default_agent error", err)
+	}
+}
+
+func TestRejectedReplyIsQueuedForRetry(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	h.room.state.Append(h.project, "@me", "status?")
+
+	h.tg.setFailing(true)
+	h.room.runAgent(ctx, "product", h.project, 0)
+	dir, _ := h.room.cfg.OutboxDir(h.project)
+	queued, _ := filepath.Glob(filepath.Join(dir, "*.json"))
+	if len(queued) != 1 {
+		t.Fatalf("want the rejected reply queued in the outbox, found %v", queued)
+	}
+
+	h.tg.setFailing(false)
+	old := time.Now().Add(-5 * time.Second)
+	os.Chtimes(queued[0], old, old)
+	h.room.flushOutbox(ctx, h.project)
+	if msgs := h.tg.messages(); len(msgs) != 1 || msgs[0] != "[proj] on it" {
+		t.Fatalf("group got %q, want the agent's reply delivered on retry", msgs)
+	}
+}
+
+// alive reports whether pid is a live process (a zombie counts as dead).
+func alive(pid int) bool {
+	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return false
+	}
+	fields := strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+1:]))
+	return len(fields) > 0 && fields[0] != "Z"
+}
+
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		if cond() {
+			return
+		}
+	}
+	t.Fatalf("timed out waiting until %s", what)
+}
+
+func TestClaudeTimeoutKillsItsToolProcesses(t *testing.T) {
+	h := newHarness(t)
+	h.setMode("hang")
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+
+	start := time.Now()
+	_, err := AskClaude(ctx, h.room.cfg, h.room.cfg.Agents["product"], h.project, "", "hi")
+	if err == nil {
+		t.Fatal("want an error from a timed-out run")
+	}
+	if took := time.Since(start); took > 8*time.Second {
+		t.Errorf("AskClaude returned after %v; a leftover child kept it waiting", took)
+	}
+	raw, _ := os.ReadFile(filepath.Join(h.bin, "child.pid"))
+	child, _ := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if child == 0 {
+		t.Fatal("fake claude didn't record its child")
+	}
+	waitFor(t, "claude's child process is gone", func() bool { return !alive(child) })
+}
+
+// A fresh Loops stands in for a restarted agentroom: it has none of the first one's memory.
+func TestNoodleLoopIsFoundAgainAfterRestart(t *testing.T) {
+	h := newHarness(t)
+	h.room.cfg.NoodleCmd = []string{"sh", "-c", "trap 'exit 0' INT; while :; do sleep 0.1; done"}
+
+	if _, err := NewLoops(h.room.cfg).Start(h.project); err != nil {
+		t.Fatal(err)
+	}
+	restarted := NewLoops(h.room.cfg)
+	if !restarted.Running(h.project) {
+		t.Fatal("a restarted agentroom doesn't see the running loop")
+	}
+	if _, err := restarted.Start(h.project); err == nil {
+		t.Fatal("a second loop started on the same project")
+	}
+	if err := restarted.Stop(h.project); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the loop has stopped", func() bool { return !restarted.Running(h.project) })
+}
+
+func TestStalePidFileIsNotALoop(t *testing.T) {
+	h := newHarness(t)
+	dir, _ := h.room.cfg.ProjectDir(h.project)
+	h.room.cfg.OutboxDir(h.project) // creates .agentroom/
+	l := NewLoops(h.room.cfg)
+
+	// A pid that now belongs to an unrelated process (here: this test) must not count,
+	// and Stop must not signal it.
+	for _, pid := range []int{os.Getpid(), 1 << 22} {
+		os.WriteFile(pidFile(dir), []byte(strconv.Itoa(pid)), 0o644)
+		if l.Running(h.project) {
+			t.Errorf("pid %d counted as a running loop", pid)
+		}
+		if err := l.Stop(h.project); err == nil {
+			t.Errorf("Stop accepted pid %d", pid)
+		}
+	}
+}
+
+func TestResetOnlyResetsTheNamedAgent(t *testing.T) {
+	h := newHarness(t)
+	h.room.cfg.AllowedUsers = []int64{7}
+	for _, name := range []string{"ops", "devops"} {
+		h.room.cfg.Agents[name] = &AgentConfig{Name: name}
+		h.room.bots[name] = h.room.bots["product"]
+	}
+	h.room.state.SetActive(h.project)
+	h.room.state.SetSession("ops", h.project, "keep-me")
+	h.room.state.SetSession("devops", h.project, "reset-me")
+	say := func(text string) {
+		h.room.onMessage(context.Background(), &models.Message{ID: 1, Chat: models.Chat{ID: 1},
+			From: &models.User{ID: 7, Username: "me"}, Text: text})
+	}
+
+	say("/reset devops")
+	if got := h.room.state.Session("ops", h.project); got != "keep-me" {
+		t.Errorf("/reset devops also reset ops (session now %q)", got)
+	}
+	if got := h.room.state.Session("devops", h.project); got != "" {
+		t.Errorf("devops session = %q, want reset", got)
+	}
+
+	say("/reset nobody")
+	msgs := h.tg.messages()
+	if last := msgs[len(msgs)-1]; !strings.Contains(last, "Usage: /reset") || !strings.Contains(last, "devops, ops, product") {
+		t.Errorf("unknown agent should get usage with the agent list, got %q", last)
+	}
+}
+
+func TestConfigRejectsAmbiguousRouting(t *testing.T) {
+	t.Setenv("TG_TEST_TOKEN", "1:x")
+	cases := map[string]string{
+		"same command, different case": `
+  product: {token_env: TG_TEST_TOKEN, command: pm}
+  devops: {token_env: TG_TEST_TOKEN, command: /PM}`,
+		"same username": `
+  product: {token_env: TG_TEST_TOKEN, username: team_bot}
+  devops: {token_env: TG_TEST_TOKEN, username: "@Team_Bot"}`,
+		"command shadowed by a workspace command": `
+  product: {token_env: TG_TEST_TOKEN, command: new}`,
+	}
+	for name, agents := range cases {
+		cfgPath := filepath.Join(t.TempDir(), "config.yaml")
+		os.WriteFile(cfgPath, []byte("chat_id: 1\nallowed_users: [7]\nworkspace_root: "+t.TempDir()+"\nlistener: product\nagents:"+agents+"\n"), 0o644)
+		if _, err := LoadConfig(cfgPath); err == nil {
+			t.Errorf("%s: LoadConfig accepted it", name)
+		}
+	}
+
+	ok := filepath.Join(t.TempDir(), "config.yaml")
+	os.WriteFile(ok, []byte("chat_id: 1\nallowed_users: [7]\nworkspace_root: "+t.TempDir()+"\nlistener: product\nagents:"+`
+  product: {token_env: TG_TEST_TOKEN, command: pm, username: pm_bot}
+  devops: {token_env: TG_TEST_TOKEN, command: ops, username: ops_bot}
+  qa: {token_env: TG_TEST_TOKEN}`+"\n"), 0o644)
+	if _, err := LoadConfig(ok); err != nil {
+		t.Errorf("distinct commands rejected: %v", err)
+	}
+}
+
+// TestReviewReachesRealNoodle sends a decision to a real `noodle start` loop and checks
+// that Noodle itself answers it. No order is pending, so Noodle's answer is a refusal.
+func TestReviewReachesRealNoodle(t *testing.T) {
+	if _, err := exec.LookPath("noodle"); err != nil {
+		t.Skip("noodle not installed")
+	}
+	h := newHarness(t)
+	dir, _ := h.room.cfg.ProjectDir(h.project)
+	for _, args := range [][]string{{"init", "-q"}, {"-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"}} {
+		if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %s", args, out)
+		}
+	}
+	os.WriteFile(filepath.Join(dir, ".noodle.toml"), []byte("[server]\nenabled = false\n"), 0o644)
+	h.room.cfg.NoodleCmd = []string{"noodle", "start"}
+	startLoop(t, h)
+
+	start := time.Now()
+	err := h.room.loops.Review(context.Background(), h.project, "merge", "ord-missing", "agentroom-test-1")
+	t.Logf("noodle answered in %v: %v", time.Since(start).Round(time.Millisecond), err)
+	if err == nil || !strings.Contains(err.Error(), `no pending review for "ord-missing"`) {
+		t.Fatalf("want Noodle's own refusal, got %v", err)
+	}
+}
+
+// fakeNoodle answers control commands like Noodle does: approve order ord-ok, refuse the rest.
+const fakeNoodle = `trap 'exit 0' INT
+mkdir -p .noodle
+while :; do
+  if [ -s .noodle/control.ndjson ]; then
+    while read -r l; do
+      id=$(printf '%s' "$l" | sed 's/.*"id":"\([^"]*\)".*/\1/')
+      case "$l" in
+        *'"order_id":"ord-ok"'*) printf '{"id":"%s","status":"ok"}\n' "$id" ;;
+        *) printf '{"id":"%s","status":"error","message":"no pending review"}\n' "$id" ;;
+      esac
+    done < .noodle/control.ndjson >> .noodle/control-ack.ndjson
+    : > .noodle/control.ndjson
+  fi
+  sleep 0.1
+done`
+
+func startLoop(t *testing.T, h *harness) {
+	t.Helper()
+	if _, err := h.room.loops.Start(h.project); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		h.room.loops.Stop(h.project)
+		waitFor(t, "the loop has stopped", func() bool { return !h.room.loops.Running(h.project) })
+	})
+}
+
+func TestApproveAndRejectButtonsReportNoodlesVerdict(t *testing.T) {
+	h := newHarness(t)
+	h.room.cfg.AllowedUsers = []int64{7}
+	h.room.cfg.NoodleCmd = []string{"sh", "-c", fakeNoodle}
+	tap := func(id, data string) {
+		h.room.onButton(context.Background(), h.room.bots["product"],
+			&models.CallbackQuery{ID: id, From: models.User{ID: 7, Username: "me"}, Data: data})
+	}
+	lastMessage := func(want string) {
+		t.Helper()
+		waitFor(t, "the group gets "+want, func() bool {
+			msgs := h.tg.messages()
+			return len(msgs) > 0 && strings.Contains(msgs[len(msgs)-1], want)
+		})
+	}
+
+	tap("cb0", "approve:proj:ord-ok")
+	lastMessage("Noodle isn't running for proj")
+
+	startLoop(t, h)
+	tap("cb1", "approve:proj:ord-ok")
+	lastMessage("✅ ord-ok approved by @me")
+	tap("cb2", "reject:proj:ord-gone")
+	lastMessage("❌ reject of ord-gone failed: no pending review")
+}
+
+func TestEachProjectRunsOnItsOwnClaudeAccount(t *testing.T) {
+	h := newHarness(t)
+	t.Setenv("CLAUDE_CONFIG_DIR", "/inherited")
+	ctx := context.Background()
+	account := func() string {
+		h.room.state.Append(h.project, "@me", "hi")
+		h.room.runAgent(ctx, "product", h.project, 0)
+		raw, _ := os.ReadFile(filepath.Join(h.bin, "account"))
+		return string(raw)
+	}
+
+	if got := account(); got != "/inherited" {
+		t.Errorf("no setting: agent used %q, want agentroom's own /inherited", got)
+	}
+	h.room.cfg.ClaudeConfigDir = "/accounts/personal"
+	if got := account(); got != "/accounts/personal" {
+		t.Errorf("default only: agent used %q", got)
+	}
+	h.room.cfg.ProjectClaudeConfigDir = map[string]string{h.project: "/accounts/work"}
+	if got := account(); got != "/accounts/work" {
+		t.Errorf("project override: agent used %q", got)
+	}
+
+	// The Noodle loop, and through it Noodle's agents, get the same account.
+	dir, _ := h.room.cfg.ProjectDir(h.project)
+	h.room.cfg.NoodleCmd = []string{"sh", "-c", `printf '%s' "$CLAUDE_CONFIG_DIR" > .agentroom/account; trap 'exit 0' INT; while :; do sleep 0.1; done`}
+	startLoop(t, h)
+	waitFor(t, "the loop records its account", func() bool {
+		raw, _ := os.ReadFile(filepath.Join(dir, ".agentroom", "account"))
+		return string(raw) == "/accounts/work"
+	})
+}
+
+func TestConfigChecksClaudeAccountFolders(t *testing.T) {
+	t.Setenv("TG_TEST_TOKEN", "1:x")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	os.Mkdir(filepath.Join(home, ".claude-work"), 0o755)
+	os.Mkdir(filepath.Join(home, ".claude-personal"), 0o755)
+	load := func(extra string) (*Config, error) {
+		p := filepath.Join(t.TempDir(), "config.yaml")
+		os.WriteFile(p, []byte("chat_id: 1\nallowed_users: [7]\nworkspace_root: "+t.TempDir()+"\nlistener: product\n"+extra+
+			"agents:\n  product: {token_env: TG_TEST_TOKEN}\n"), 0o644)
+		return LoadConfig(p)
+	}
+
+	cfg, err := load("claude_config_dir: ~/.claude-personal\nproject_claude_config_dir:\n  s3gate: ~/.claude-work\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.ClaudeEnv("s3gate"); len(got) != 1 || got[0] != "CLAUDE_CONFIG_DIR="+filepath.Join(home, ".claude-work") {
+		t.Errorf("s3gate env = %v", got)
+	}
+	if got := cfg.ClaudeEnv("kebun"); len(got) != 1 || got[0] != "CLAUDE_CONFIG_DIR="+filepath.Join(home, ".claude-personal") {
+		t.Errorf("default env = %v", got)
+	}
+
+	for name, extra := range map[string]string{
+		"missing default folder": "claude_config_dir: ~/.claude-typo\n",
+		"missing project folder": "project_claude_config_dir:\n  s3gate: ~/.claude-wrok\n",
+		"bad project name":       "project_claude_config_dir:\n  ../etc: ~/.claude-work\n",
+	} {
+		if _, err := load(extra); err == nil {
+			t.Errorf("%s: LoadConfig accepted it", name)
+		}
+	}
+}
+
+const sampleTodos = "# Todos\n\n<!-- next-id: 15 -->\n\n## Features\n" +
+	"12. [ ] [Presigned PUT with TTL policy](features/12-presign-put.md) #feature ~medium\n" +
+	"13. [x] Quote \"this\" and back\\slash\ttab #bug\n" +
+	"```\n14. [ ] not a real item\n```\n" +
+	"## Bugs & fixes\n" +
+	"14. [ ] Fix [docs](https://example.com/a.md) see /docs/x.md#y ~small\n"
+
+// runAdapter runs one of adapters/* the way Noodle does: sh -c from the project root.
+func runAdapter(t *testing.T, awk, project, name string, args ...string) (stdout, stderr string, err error) {
+	t.Helper()
+	script, _ := filepath.Abs(filepath.Join("adapters", name))
+	cmd := exec.Command("sh", append([]string{"-c", `"$0" "$@"`, script}, args...)...)
+	cmd.Dir = project
+	cmd.Env = append(os.Environ(), "AWK="+awk)
+	var out, errb bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	err = cmd.Run()
+	return out.String(), errb.String(), err
+}
+
+func eachAwk(t *testing.T, f func(t *testing.T, awk string)) {
+	for _, awk := range []string{"gawk", "mawk", "awk"} {
+		if _, err := exec.LookPath(awk); err != nil {
+			continue
+		}
+		t.Run(awk, func(t *testing.T) { f(t, awk) })
+	}
+}
+
+func newTodosProject(t *testing.T) string {
+	project := t.TempDir()
+	os.Mkdir(filepath.Join(project, "docs"), 0o755)
+	os.WriteFile(filepath.Join(project, "docs", "todos.md"), []byte(sampleTodos), 0o644)
+	return project
+}
+
+func TestBacklogSyncReadsDocsTodos(t *testing.T) {
+	want := []map[string]any{
+		{"id": "12", "title": "Presigned PUT with TTL policy", "status": "open", "section": "Features",
+			"tags": []any{"feature"}, "estimate": "medium", "plan": "docs/features/12-presign-put.md"},
+		{"id": "13", "title": "Quote \"this\" and back\\slash tab", "status": "done", "section": "Features",
+			"tags": []any{"bug"}},
+		{"id": "14", "title": "Fix docs see /docs/x.md#y", "status": "open", "section": "Bugs & fixes",
+			"tags": []any{}, "estimate": "small"},
+	}
+	eachAwk(t, func(t *testing.T, awk string) {
+		out, stderr, err := runAdapter(t, awk, newTodosProject(t), "backlog-sync")
+		if err != nil {
+			t.Fatalf("%v: %s", err, stderr)
+		}
+		var got []map[string]any
+		for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+			var item map[string]any
+			if err := json.Unmarshal([]byte(line), &item); err != nil {
+				t.Fatalf("not JSON: %q", line)
+			}
+			got = append(got, item)
+		}
+		if fmt.Sprint(got) != fmt.Sprint(want) {
+			t.Errorf("got\n%v\nwant\n%v", got, want)
+		}
+	})
+}
+
+func TestBacklogSyncWithoutTodosPrintsNothing(t *testing.T) {
+	out, _, err := runAdapter(t, "awk", t.TempDir(), "backlog-sync")
+	if err != nil || out != "" {
+		t.Fatalf("out=%q err=%v, want empty and success", out, err)
+	}
+}
+
+func TestBacklogDoneTicksOnlyThatItem(t *testing.T) {
+	eachAwk(t, func(t *testing.T, awk string) {
+		project := newTodosProject(t)
+		todos := filepath.Join(project, "docs", "todos.md")
+		read := func() string { raw, _ := os.ReadFile(todos); return string(raw) }
+
+		if _, stderr, err := runAdapter(t, awk, project, "backlog-done", "12"); err != nil {
+			t.Fatalf("%v: %s", err, stderr)
+		}
+		want := strings.Replace(sampleTodos, "12. [ ] [Presigned", "12. [x] [Presigned", 1)
+		if read() != want {
+			t.Fatalf("after done 12:\n%s", read())
+		}
+		// Anything that isn't an open item leaves the file alone and still succeeds:
+		// Noodle calls done for every order, and a failure breaks order completion.
+		for _, id := range []string{"12", "13", "99", "schedule", "ord-31", ""} {
+			_, stderr, err := runAdapter(t, awk, project, "backlog-done", id)
+			if err != nil {
+				t.Errorf("done %q failed: %v", id, err)
+			}
+			if stderr == "" {
+				t.Errorf("done %q: want a note on stderr", id)
+			}
+			if read() != want {
+				t.Fatalf("done %q changed the file:\n%s", id, read())
+			}
+		}
+		if leftovers, _ := filepath.Glob(todos + ".done-*"); len(leftovers) > 0 {
+			t.Errorf("temp files left behind: %v", leftovers)
+		}
+	})
+}
+
+func TestBacklogAddAndEditRefuseClearly(t *testing.T) {
+	for _, name := range []string{"backlog-add", "backlog-edit"} {
+		_, stderr, err := runAdapter(t, "awk", t.TempDir(), name, "1")
+		if err == nil || !strings.Contains(stderr, "docs/todos.md") {
+			t.Errorf("%s: err=%v stderr=%q, want a refusal pointing at docs/todos.md", name, err, stderr)
+		}
+	}
+}
+
+// setupEnv runs the setup scripts against a sandbox HOME, so they never see the real ~/.claude*.
+type setupEnv struct {
+	t             *testing.T
+	home, ws, cfg string
+	pstackNew     string
+}
+
+func newSetupEnv(t *testing.T) *setupEnv {
+	root, _ := filepath.EvalSymlinks(t.TempDir())
+	e := &setupEnv{t: t, home: filepath.Join(root, "home"), ws: filepath.Join(root, "ws"), cfg: filepath.Join(root, "config.yaml")}
+	for _, v := range []string{"0.9.161", "0.15.43"} { // versions where text order != version order
+		os.MkdirAll(filepath.Join(e.home, ".claude", "plugins", "cache", "m", "pstack", v, "skills"), 0o755)
+	}
+	e.pstackNew = filepath.Join(e.home, ".claude", "plugins", "cache", "m", "pstack", "0.15.43", "skills")
+	return e
+}
+
+func (e *setupEnv) run(script string, args ...string) (string, error) {
+	e.t.Helper()
+	path, _ := filepath.Abs(filepath.Join("scripts", script))
+	cmd := exec.Command(path, args...)
+	cmd.Env = append(os.Environ(), "HOME="+e.home, "CLAUDE_CONFIG_DIR="+filepath.Join(e.home, ".claude"), "PSTACK_SKILLS=",
+		"AGENTROOM_CONFIG="+e.cfg) // never the repo's real config.yaml
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+// snapshot maps every file under dir (except .git) to its content and mode.
+func snapshot(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	filepath.Walk(dir, func(p string, info os.FileInfo, err error) error {
+		if err != nil || info.Name() == ".git" {
+			if info != nil && info.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			target, _ := os.Readlink(p)
+			files[p] = "-> " + target
+		} else if !info.IsDir() {
+			raw, _ := os.ReadFile(p)
+			files[p] = info.Mode().String() + "\n" + string(raw)
+		}
+		return nil
+	})
+	return files
+}
+
+func TestSetupWorkspaceIsRepeatable(t *testing.T) {
+	e := newSetupEnv(t)
+	if out, err := e.run("setup-workspace.sh", e.ws); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	for _, s := range []string{"telegram-post", "schedule", "execute", "qa"} {
+		want, _ := os.ReadFile(filepath.Join("skills", s, "SKILL.md"))
+		got, _ := os.ReadFile(filepath.Join(e.ws, ".shared-skills", s, "SKILL.md"))
+		if string(got) != string(want) {
+			t.Errorf("shared %s skill differs from the repo", s)
+		}
+	}
+	if st, err := os.Stat(filepath.Join(e.ws, ".shared-adapters", "backlog-sync")); err != nil || st.Mode()&0o111 == 0 {
+		t.Errorf("backlog-sync missing or not executable: %v", err)
+	}
+	if got, _ := os.Readlink(filepath.Join(e.ws, ".shared-pstack")); got != e.pstackNew {
+		t.Errorf(".shared-pstack -> %q, want the newest version %q", got, e.pstackNew)
+	}
+
+	before := snapshot(t, e.ws)
+	out, err := e.run("setup-workspace.sh", e.ws)
+	if err != nil || strings.Contains(out, "  + ") {
+		t.Errorf("second run should change nothing: %v\n%s", err, out)
+	}
+	if fmt.Sprint(snapshot(t, e.ws)) != fmt.Sprint(before) {
+		t.Error("second run changed files")
+	}
+
+	// A drifted copy is brought back to the repo's version.
+	os.WriteFile(filepath.Join(e.ws, ".shared-skills", "qa", "SKILL.md"), []byte("old"), 0o644)
+	if out, _ := e.run("setup-workspace.sh", e.ws); !strings.Contains(out, "qa/SKILL.md (updated)") {
+		t.Errorf("drifted skill not reported as updated:\n%s", out)
+	}
+}
+
+func TestSetupProjectCreatesAWorkingProject(t *testing.T) {
+	e := newSetupEnv(t)
+	e.run("setup-workspace.sh", e.ws)
+	proj := filepath.Join(e.ws, "demo")
+	out, err := e.run("setup-project.sh", proj)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	for _, f := range []string{".git", "docs/todos.md", "docs/spec.md", "docs/features", ".noodle.toml"} {
+		if _, err := os.Stat(filepath.Join(proj, f)); err != nil {
+			t.Errorf("missing %s", f)
+		}
+	}
+	gi, _ := os.ReadFile(filepath.Join(proj, ".gitignore"))
+	if !strings.Contains(string(gi), ".agentroom/\n") || !strings.Contains(string(gi), ".noodle/\n") {
+		t.Errorf(".gitignore = %q", gi)
+	}
+	toml, _ := os.ReadFile(filepath.Join(proj, ".noodle.toml"))
+	for _, want := range []string{e.ws + "/.shared-adapters/backlog-sync", e.ws + "/.shared-skills", e.ws + "/.shared-pstack", "enabled = false"} {
+		if !strings.Contains(string(toml), want) {
+			t.Errorf(".noodle.toml lacks %q", want)
+		}
+	}
+	if _, err := exec.LookPath("noodle"); err == nil {
+		for _, s := range []string{"schedule", "execute", "qa"} {
+			if !strings.Contains(out, "Noodle uses the shared "+s+" skill") {
+				t.Errorf("Noodle doesn't resolve the shared %s skill:\n%s", s, out)
+			}
+		}
+	}
+
+	before := snapshot(t, proj)
+	out, err = e.run("setup-project.sh", proj)
+	if err != nil || strings.Contains(out, "  + ") {
+		t.Errorf("second run should change nothing: %v\n%s", err, out)
+	}
+	if fmt.Sprint(snapshot(t, proj)) != fmt.Sprint(before) {
+		t.Error("second run changed files")
+	}
+}
+
+func TestSetupProjectKeepsAnInstalledProjectsFiles(t *testing.T) {
+	e := newSetupEnv(t)
+	e.run("setup-workspace.sh", e.ws)
+	proj := filepath.Join(e.ws, "legacy")
+	os.MkdirAll(filepath.Join(proj, ".agents", "skills", "schedule"), 0o755)
+	os.MkdirAll(filepath.Join(proj, "docs"), 0o755)
+	exec.Command("git", "-C", proj, "init", "-q").Run()
+	installer := "mode = \"auto\"\n\n[skills]\npaths = [\".agents/skills\"]\n"
+	os.WriteFile(filepath.Join(proj, ".noodle.toml"), []byte(installer), 0o644)
+	os.WriteFile(filepath.Join(proj, ".agents", "skills", "schedule", "SKILL.md"), []byte("---\nname: schedule\n---\n"), 0o644)
+	os.WriteFile(filepath.Join(proj, "docs", "todos.md"), []byte("# Mine\n7. [ ] keep me\n"), 0o644)
+	os.WriteFile(filepath.Join(proj, "todos.md"), []byte("old"), 0o644)
+	os.Mkdir(filepath.Join(proj, "adapters"), 0o755)
+	os.WriteFile(filepath.Join(proj, ".gitignore"), []byte("node_modules/"), 0o644) // no trailing newline
+
+	out, err := e.run("setup-project.sh", proj)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	toml, _ := os.ReadFile(filepath.Join(proj, ".noodle.toml"))
+	if !strings.HasPrefix(string(toml), installer) || !strings.Contains(string(toml), e.ws+"/.shared-adapters/backlog-sync") {
+		t.Errorf("want the installer's .noodle.toml kept with the adapters appended, got:\n%s", toml)
+	}
+	if todos, _ := os.ReadFile(filepath.Join(proj, "docs", "todos.md")); string(todos) != "# Mine\n7. [ ] keep me\n" {
+		t.Errorf("existing docs/todos.md was changed: %q", todos)
+	}
+	if gi, _ := os.ReadFile(filepath.Join(proj, ".gitignore")); string(gi) != "node_modules/\n.agentroom/\n.noodle/\n" {
+		t.Errorf(".gitignore = %q", gi)
+	}
+	if _, err := os.Stat(filepath.Join(proj, ".agents", "skills", "schedule", "SKILL.md")); err != nil {
+		t.Error("the project's own schedule skill was deleted; it should only be warned about")
+	}
+	for _, want := range []string{"overrides the shared schedule skill", "todos.md at the root is unused", "adapters/ at the root is unused", "lacks \"" + e.ws + "/.shared-skills\"", "reads 1 item(s)"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestSetupProjectRejectsNamesAgentroomCantUse(t *testing.T) {
+	e := newSetupEnv(t)
+	e.run("setup-workspace.sh", e.ws)
+	if out, err := e.run("setup-project.sh", filepath.Join(e.ws, "my project")); err == nil {
+		t.Errorf("accepted a name with a space:\n%s", out)
+	}
+	orphan := filepath.Join(t.TempDir(), "orphan")
+	if out, err := e.run("setup-project.sh", orphan); err == nil || !strings.Contains(out, "setup-workspace.sh") {
+		t.Errorf("want a pointer to setup-workspace for an unprepared workspace, got %v:\n%s", err, out)
+	}
+	if _, err := os.Stat(orphan); err == nil {
+		t.Error("a failed run left a stray project folder behind")
+	}
+	spaced := filepath.Join(filepath.Dir(e.ws), "my ws")
+	e.run("setup-workspace.sh", spaced)
+	if out, err := e.run("setup-project.sh", filepath.Join(spaced, "p")); err == nil || !strings.Contains(out, "whitespace") {
+		t.Errorf("want a refusal for a workspace path with a space, got %v:\n%s", err, out)
+	}
+	for _, args := range [][]string{{"demo", "--model"}, {"demo", "--model", `x"y`}} {
+		if out, err := e.run("setup-project.sh", args...); err == nil || !strings.Contains(out, "model") {
+			t.Errorf("%v: want a clear --model error, got %v:\n%s", args, err, out)
+		}
+	}
+}
+
+func TestBacklogSyncHidesPlansAwaitingApproval(t *testing.T) {
+	eachAwk(t, func(t *testing.T, awk string) {
+		project := t.TempDir()
+		os.Mkdir(filepath.Join(project, "docs"), 0o755)
+		os.WriteFile(filepath.Join(project, "docs", "todos.md"), []byte(
+			"3. [ ] [Export CSV](features/3-export.md) #feature #awaiting-approval\n"+
+				"4. [ ] Approved one #feature\n"+
+				"5. [x] Done anyway #awaiting-approval\n"), 0o644)
+		out, _, err := runAdapter(t, awk, project, "backlog-sync")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(out, `"id":"3"`) || !strings.Contains(out, `"id":"4"`) || !strings.Contains(out, `"id":"5"`) {
+			t.Errorf("want 3 hidden, 4 and 5 kept:\n%s", out)
+		}
+	})
+}
+
+func TestPlanApprovalFlow(t *testing.T) {
+	h := newHarness(t)
+	h.room.cfg.AllowedUsers = []int64{7}
+	ctx := context.Background()
+	dir, _ := h.room.cfg.ProjectDir(h.project)
+	os.MkdirAll(filepath.Join(dir, "docs", "features"), 0o755)
+	held := "3. [ ] [Export CSV](features/3-export.md) #feature ~medium #awaiting-approval"
+	os.WriteFile(filepath.Join(dir, "docs", "todos.md"), []byte("# Todos\n\n## Features\n"+held+"\n"), 0o644)
+	os.WriteFile(filepath.Join(dir, "docs", "features", "3-export.md"), []byte(
+		"# Export CSV\n\n## Acceptance criteria\n1. x\n\n## Plan\n1. CSV endpoint with tests\n2. Download button\n\n## Out of scope\n"), 0o644)
+	plansPosted := func() []string {
+		var out []string
+		for _, m := range h.tg.messages() {
+			if strings.Contains(m, "📋 Plan for #3") {
+				out = append(out, m)
+			}
+		}
+		return out
+	}
+	tap := func(data string) {
+		h.room.onButton(ctx, h.room.bots["product"], &models.CallbackQuery{ID: "cb", From: models.User{ID: 7, Username: "me"}, Data: data})
+	}
+	syncIDs := func() string {
+		out, _, _ := runAdapter(t, "awk", dir, "backlog-sync")
+		return out
+	}
+
+	h.room.runAgent(ctx, "product", h.project, 0) // Product's run wrote the plan
+	posted := plansPosted()
+	if len(posted) != 1 || !strings.Contains(posted[0], "Export CSV (docs/features/3-export.md)") ||
+		!strings.Contains(posted[0], "1. CSV endpoint with tests\n2. Download button") {
+		t.Fatalf("plan message = %q", posted)
+	}
+	h.tg.mu.Lock()
+	markup := h.tg.markups[len(h.tg.markups)-1]
+	h.tg.mu.Unlock()
+	if !strings.Contains(markup, `"plan-ok:proj:3"`) || !strings.Contains(markup, `"plan-no:proj:3"`) {
+		t.Errorf("plan buttons = %s", markup)
+	}
+	if strings.Contains(syncIDs(), `"id":"3"`) {
+		t.Error("Noodle can see the item before its plan is approved")
+	}
+
+	h.room.runAgent(ctx, "product", h.project, 0)
+	if n := len(plansPosted()); n != 1 {
+		t.Errorf("plan announced %d times; want once", n)
+	}
+
+	tap("plan-no:proj:3") // Change: Product revises, and the next run re-announces it
+	h.room.runAgent(ctx, "product", h.project, 0)
+	if n := len(plansPosted()); n != 2 {
+		t.Errorf("after Change, plan announced %d times in total; want 2", n)
+	}
+
+	tap("plan-ok:proj:3")
+	todos, _ := os.ReadFile(filepath.Join(dir, "docs", "todos.md"))
+	if !strings.Contains(string(todos), "\n3. [ ] [Export CSV](features/3-export.md) #feature ~medium\n") {
+		t.Errorf("after approval todos.md =\n%s", todos)
+	}
+	if !strings.Contains(syncIDs(), `"id":"3"`) {
+		t.Error("approved item still hidden from Noodle")
+	}
+	tap("plan-ok:proj:3")
+	msgs := h.tg.messages()
+	if last := msgs[len(msgs)-1]; !strings.Contains(last, "isn't waiting for approval") {
+		t.Errorf("second approve tap said %q", last)
+	}
+}
+
+func TestStateIsSavedWhenItsFolderDoesNotExistYet(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "not-yet", "state.json")
+	LoadState(p).SetActive("proj")
+	if got := LoadState(p).ActiveProject(); got != "proj" {
+		t.Errorf("active project after reload = %q, want proj (state wasn't saved)", got)
+	}
+}
+
+func TestConfigRejectsEmptyAllowedUsers(t *testing.T) {
+	t.Setenv("TG_TEST_TOKEN", "1:x")
+	p := filepath.Join(t.TempDir(), "config.yaml")
+	os.WriteFile(p, []byte("chat_id: 1\nworkspace_root: "+t.TempDir()+"\nlistener: product\nagents:\n  product: {token_env: TG_TEST_TOKEN}\n"), 0o644)
+	if _, err := LoadConfig(p); err == nil || !strings.Contains(err.Error(), "allowed_users") {
+		t.Errorf("LoadConfig error = %v, want an allowed_users error", err)
+	}
+}
+
+func TestSetupWorkspaceWritesAConfigThatWaitsForYourValues(t *testing.T) {
+	e := newSetupEnv(t)
+	for _, k := range []string{"TG_PRODUCT_TOKEN", "TG_ENGINEER_TOKEN", "TG_QA_TOKEN"} {
+		t.Setenv(k, "1:x")
+	}
+	if out, err := e.run("setup-workspace.sh"); err == nil || !strings.Contains(out, "pass the workspace folder") {
+		t.Fatalf("no config and no argument: want a usage error, got %v:\n%s", err, out)
+	}
+
+	out, err := e.run("setup-workspace.sh", e.ws)
+	if err != nil || !strings.Contains(out, "fill in: chat_id, allowed_users") {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	written, _ := os.ReadFile(e.cfg)
+	if !strings.Contains(string(written), "workspace_root: "+e.ws+" ") ||
+		!strings.Contains(string(written), "state_file: "+filepath.Join(e.home, ".agentroom", "state.json")) {
+		t.Errorf("config.yaml lacks the workspace or state path:\n%s", written)
+	}
+	if _, err := LoadConfig(e.cfg); err == nil || !strings.Contains(err.Error(), "chat_id") {
+		t.Errorf("unfilled config should refuse to load, got %v", err)
+	}
+
+	// Fill in only the two required values: everything else the script wrote must be valid.
+	filled := strings.Replace(string(written), "chat_id: 0 ", "chat_id: -1001 ", 1)
+	filled = strings.Replace(filled, "allowed_users: [] ", "allowed_users: [42] ", 1)
+	os.WriteFile(e.cfg, []byte(filled), 0o644)
+	cfg, err := LoadConfig(e.cfg)
+	if err != nil {
+		t.Fatalf("filled-in config doesn't load: %v", err)
+	}
+	if cfg.WorkspaceRoot != e.ws || len(cfg.Agents) != 3 {
+		t.Errorf("workspace=%q agents=%d", cfg.WorkspaceRoot, len(cfg.Agents))
+	}
+
+	// An existing config is never touched, and with no argument it supplies the workspace.
+	out, err = e.run("setup-workspace.sh")
+	if err != nil || !strings.Contains(out, "kept as is") || !strings.Contains(out, "workspace: "+e.ws) {
+		t.Errorf("%v\n%s", err, out)
+	}
+	if now, _ := os.ReadFile(e.cfg); string(now) != filled {
+		t.Error("existing config.yaml was changed")
+	}
+}
+
+func TestSetupProjectWarnsWhenAgentroomWontSeeIt(t *testing.T) {
+	e := newSetupEnv(t)
+	os.RemoveAll(filepath.Join(e.home, ".claude")) // no pstack installed
+	e.run("setup-workspace.sh", e.ws)              // also writes config.yaml for e.ws
+
+	elsewhere := filepath.Join(filepath.Dir(e.ws), "other-ws")
+	e.run("setup-workspace.sh", elsewhere)
+	out, err := e.run("setup-project.sh", filepath.Join(elsewhere, "stray"))
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if !strings.Contains(out, "agentroom won't list this project") {
+		t.Errorf("no warning for a project outside workspace_root:\n%s", out)
+	}
+	if !strings.Contains(out, "won't have pstack") {
+		t.Errorf("no warning for a missing pstack link:\n%s", out)
+	}
+
+	out, _ = e.run("setup-project.sh", "inside") // a bare name lands in workspace_root
+	if strings.Contains(out, "won't list") || !strings.Contains(out, "project: "+filepath.Join(e.ws, "inside")) {
+		t.Errorf("bare name should land in workspace_root without that warning:\n%s", out)
+	}
+}
+
+func TestSetupProjectTreatsAGitFileAsARepo(t *testing.T) {
+	e := newSetupEnv(t)
+	e.run("setup-workspace.sh", e.ws)
+	proj := filepath.Join(e.ws, "wt")
+	os.MkdirAll(proj, 0o755)
+	os.WriteFile(filepath.Join(proj, ".git"), []byte("gitdir: /elsewhere/.git/worktrees/wt\n"), 0o644) // a worktree
+	out, err := e.run("setup-project.sh", proj)
+	if err != nil || strings.Contains(out, "+ git init") || !strings.Contains(out, "= git repo") {
+		t.Errorf("worktree's .git file not recognized: %v\n%s", err, out)
+	}
+}
+
+func TestStagesWaitingForReviewAreAnnouncedOnce(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	dir, _ := h.room.cfg.ProjectDir(h.project)
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@t"}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	git("init", "-q", "-b", "main")
+	os.WriteFile(filepath.Join(dir, "app.yml"), []byte("v1\n"), 0o644)
+	git("add", "app.yml")
+	git("commit", "-q", "-m", "init")
+	git("checkout", "-q", "-b", "1-0-execute")
+	os.WriteFile(filepath.Join(dir, "app.yml"), []byte("v2\n"), 0o644)
+	git("commit", "-q", "-am", "fix(app): bump to v2")
+	git("checkout", "-q", "main")
+
+	os.MkdirAll(filepath.Join(dir, ".noodle"), 0o755)
+	park := func(session string) {
+		os.WriteFile(filepath.Join(dir, ".noodle", "pending-review.json"), []byte(`{"items":[{"order_id":"1","stage_index":0,
+			"task_key":"execute","worktree_name":"1-0-execute","session_id":"`+session+`","plan":["docs/features/1-x.md"]}]}`), 0o644)
+	}
+	reviews := func() []string {
+		var out []string
+		for _, m := range h.tg.messages() {
+			if strings.Contains(m, "🔎 Order 1") {
+				out = append(out, m)
+			}
+		}
+		return out
+	}
+
+	park("s1")
+	h.room.announceReviews(ctx, h.project)
+	got := reviews()
+	if len(got) != 1 || !strings.Contains(got[0], "fix(app): bump to v2") || !strings.Contains(got[0], "app.yml") ||
+		!strings.Contains(got[0], "docs/features/1-x.md") || strings.Contains(got[0], "uncommitted") {
+		t.Fatalf("review message = %q", got)
+	}
+	h.tg.mu.Lock()
+	markup := h.tg.markups[len(h.tg.markups)-1]
+	h.tg.mu.Unlock()
+	if !strings.Contains(markup, `"approve:proj:1"`) || !strings.Contains(markup, `"reject:proj:1"`) {
+		t.Errorf("review buttons = %s", markup)
+	}
+
+	h.room.announceReviews(ctx, h.project)
+	if n := len(reviews()); n != 1 {
+		t.Fatalf("same review announced %d times; want once", n)
+	}
+
+	// A redo after "request changes" is a new session, and a dirty checkout blocks the merge.
+	os.WriteFile(filepath.Join(dir, "app.yml"), []byte("local edit\n"), 0o644)
+	park("s2")
+	h.tg.setFailing(true)
+	h.room.announceReviews(ctx, h.project)
+	h.tg.setFailing(false)
+	h.room.announceReviews(ctx, h.project)
+	got = reviews()
+	if len(got) != 2 || !strings.Contains(got[1], "uncommitted changes") {
+		t.Fatalf("after a redo and one failed send, reviews = %q", got)
+	}
+}

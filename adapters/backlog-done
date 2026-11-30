@@ -1,0 +1,28 @@
+#!/bin/sh
+# Noodle backlog adapter: done <id>. Ticks item <id> in docs/todos.md: "12. [ ]" -> "12. [x]".
+#
+# Noodle calls this for every finished order, passing the order ID. Orders scheduled from
+# the backlog should use the item number as their ID; other orders (the scheduler's own,
+# slugs) aren't backlog items. Those, unknown numbers and already-ticked items are reported
+# on stderr and exit 0: a failing done command makes Noodle's order completion fail.
+# NOODLE_TODOS_FILE overrides the file (default docs/todos.md).
+set -eu
+id="${1:-}"
+TODOS_FILE="${NOODLE_TODOS_FILE:-docs/todos.md}"
+case "$id" in
+'' | *[!0-9]*) echo "backlog-done: '$id' is not a backlog item number; nothing to tick" >&2; exit 0 ;;
+esac
+[ -f "$TODOS_FILE" ] || { echo "backlog-done: $TODOS_FILE not found" >&2; exit 0; }
+
+tmp="$TODOS_FILE.done-$$"
+trap 'rm -f "$tmp"' EXIT
+result=$("${AWK:-awk}" -v open="$id. [ ] " -v tmp="$tmp" '
+	index($0, open) == 1 && !done { $0 = substr($0, 1, length(open) - 3) "x] " substr($0, length(open) + 1); done = 1 }
+	{ print > tmp }
+	END { print (done ? "ticked" : "unchanged") }
+' "$TODOS_FILE")
+if [ "$result" = ticked ]; then
+	mv "$tmp" "$TODOS_FILE"
+else
+	echo "backlog-done: no open item $id in $TODOS_FILE; nothing to tick" >&2
+fi

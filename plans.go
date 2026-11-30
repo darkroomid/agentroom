@@ -1,0 +1,221 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"github.com/go-telegram/bot/models"
+)
+
+// A backlog item whose plan needs a human's approval before Noodle may build it. Product marks
+// it in docs/todos.md with #awaiting-approval; backlog-sync hides such items from Noodle, so
+// nothing is scheduled (and no tokens are spent on it) until someone taps Approve.
+const awaitingTag = "#awaiting-approval"
+
+var (
+	openItem = regexp.MustCompile(`^([0-9]+)\. \[ \] (.*)$`)
+	mdLink   = regexp.MustCompile(`\[([^\]]*)\]\(([^)]*)\)`)
+	tagWord  = regexp.MustCompile(`(^|\s)[#~][A-Za-z0-9_-]+`)
+)
+
+type pendingPlan struct {
+	ID, Title, Doc string   // Doc is project-relative, e.g. docs/features/12-presign-put.md
+	Steps          []string // the "## Plan" section of Doc, one entry per line
+}
+
+func todosPath(dir string) string     { return filepath.Join(dir, "docs", "todos.md") }
+func announcedPath(dir string) string { return filepath.Join(dir, ".agentroom", "plans-announced") }
+
+func hasAwaitingTag(line string) bool {
+	for _, f := range strings.Fields(line) {
+		if f == awaitingTag {
+			return true
+		}
+	}
+	return false
+}
+
+// pendingPlans lists open items tagged #awaiting-approval, with each one's plan steps.
+func pendingPlans(dir string) []pendingPlan {
+	raw, err := os.ReadFile(todosPath(dir))
+	if err != nil {
+		return nil
+	}
+	var out []pendingPlan
+	for _, line := range strings.Split(string(raw), "\n") {
+		m := openItem.FindStringSubmatch(line)
+		if m == nil || !hasAwaitingTag(m[2]) {
+			continue
+		}
+		p := pendingPlan{ID: m[1]}
+		rest := m[2]
+		if l := mdLink.FindStringSubmatch(rest); l != nil && strings.HasSuffix(l[2], ".md") {
+			p.Doc = filepath.ToSlash(filepath.Join("docs", strings.TrimPrefix(l[2], "docs/")))
+		}
+		rest = mdLink.ReplaceAllString(rest, "$1")
+		p.Title = strings.Join(strings.Fields(tagWord.ReplaceAllString(rest, " ")), " ")
+		if p.Doc != "" {
+			p.Steps = planSection(filepath.Join(dir, p.Doc))
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+// planSection returns the non-empty lines under "## Plan" in a feature doc.
+func planSection(path string) []string {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var steps []string
+	in := false
+	for _, line := range strings.Split(string(raw), "\n") {
+		if strings.HasPrefix(line, "## ") {
+			in = strings.EqualFold(strings.TrimSpace(line[3:]), "plan")
+			continue
+		}
+		if in && strings.TrimSpace(line) != "" {
+			steps = append(steps, strings.TrimSpace(line))
+		}
+	}
+	return steps
+}
+
+// announcePlans posts every pending plan not announced yet, with Approve / Change buttons.
+// It reads files only, so it costs no tokens; announced IDs are recorded so each plan is
+// posted once (until someone taps Change).
+func (r *Room) announcePlans(ctx context.Context, project string) {
+	dir, err := r.cfg.ProjectDir(project)
+	if err != nil {
+		return
+	}
+	announced := readLines(announcedPath(dir))
+	for _, p := range pendingPlans(dir) {
+		if announced[p.ID] {
+			continue
+		}
+		var b strings.Builder
+		fmt.Fprintf(&b, "📋 Plan for #%s %s", p.ID, p.Title)
+		if p.Doc != "" {
+			fmt.Fprintf(&b, " (%s)", p.Doc)
+		}
+		if len(p.Steps) == 0 {
+			b.WriteString("\n(no \"## Plan\" section in the doc)")
+		}
+		for _, s := range p.Steps {
+			b.WriteString("\n" + s)
+		}
+		b.WriteString("\n\nApprove to let Noodle build it.")
+		var kb [][]models.InlineKeyboardButton
+		ok, no := "plan-ok:"+project+":"+p.ID, "plan-no:"+project+":"+p.ID
+		if len(ok) <= 64 && len(no) <= 64 { // Telegram's callback data limit
+			kb = [][]models.InlineKeyboardButton{{
+				{Text: "✅ Approve plan", CallbackData: ok},
+				{Text: "✏️ Change", CallbackData: no},
+			}}
+		}
+		if err := r.Post(ctx, "product", project, b.String(), kb, 0); err != nil {
+			continue // not announced; try again after the next run
+		}
+		announced[p.ID] = true
+		if err := appendLine(announcedPath(dir), p.ID); err != nil {
+			log.Printf("%s: record announced plan %s: %v", project, p.ID, err)
+		}
+	}
+}
+
+// onPlanButton applies a plan decision. Approve removes #awaiting-approval from the item's
+// line, which makes backlog-sync hand it to Noodle on the next cycle. Change keeps it held and
+// re-arms the announcement, so Product's revised plan is posted again after its next run.
+func (r *Room) onPlanButton(ctx context.Context, action, project, id, who string) {
+	dir, err := r.cfg.ProjectDir(project)
+	if err != nil {
+		return
+	}
+	if action == "plan-no" {
+		removeLine(announcedPath(dir), id)
+		r.Post(ctx, "product", project, fmt.Sprintf("✏️ %s wants changes to plan #%s. Say what to change: /pm #%s change plan %s: …", who, id, project, id), nil, 0)
+		return
+	}
+	changed, err := approvePlan(dir, id)
+	switch {
+	case err != nil:
+		r.Post(ctx, "product", project, fmt.Sprintf("❌ Couldn't approve plan #%s: %v", id, err), nil, 0)
+	case !changed:
+		r.Post(ctx, "product", project, fmt.Sprintf("Plan #%s isn't waiting for approval (already approved, done, or removed).", id), nil, 0)
+	default:
+		r.Post(ctx, "product", project, fmt.Sprintf("✅ Plan #%s approved by %s. Noodle picks it up on its next cycle.", id, who), nil, 0)
+	}
+}
+
+// approvePlan removes #awaiting-approval from open item id. It reports whether it changed
+// anything, so a second tap is harmless.
+func approvePlan(dir, id string) (bool, error) {
+	path := todosPath(dir)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return false, err
+	}
+	lines := strings.Split(string(raw), "\n")
+	changed := false
+	for i, line := range lines {
+		if m := openItem.FindStringSubmatch(line); m != nil && m[1] == id && hasAwaitingTag(m[2]) {
+			fields := strings.Fields(m[2])
+			kept := fields[:0]
+			for _, f := range fields {
+				if f != awaitingTag {
+					kept = append(kept, f)
+				}
+			}
+			lines[i] = id + ". [ ] " + strings.Join(kept, " ")
+			changed = true
+		}
+	}
+	if !changed {
+		return false, nil
+	}
+	return true, writeFileAtomic(path, []byte(strings.Join(lines, "\n")))
+}
+
+func readLines(path string) map[string]bool {
+	raw, _ := os.ReadFile(path)
+	set := map[string]bool{}
+	for _, l := range strings.Fields(string(raw)) {
+		set[l] = true
+	}
+	return set
+}
+
+func appendLine(path, line string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString(line + "\n")
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
+}
+
+func removeLine(path, line string) {
+	set := readLines(path)
+	if !set[line] {
+		return
+	}
+	delete(set, line)
+	var b strings.Builder
+	for l := range set {
+		b.WriteString(l + "\n")
+	}
+	_ = writeFileAtomic(path, []byte(b.String()))
+}

@@ -1,0 +1,451 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/go-telegram/bot"
+	"github.com/go-telegram/bot/models"
+)
+
+type Room struct {
+	cfg   *Config
+	state *State
+	loops *Loops
+	bots  map[string]*bot.Bot // agent -> its bot (used to send as that agent)
+	mu    sync.Mutex
+	locks map[string]*sync.Mutex // "agent@project" -> one Claude run at a time
+	runs  sync.WaitGroup         // Claude runs in flight; shutdown waits for them
+}
+
+func NewRoom(ctx context.Context, cfg *Config) (*Room, error) {
+	r := &Room{cfg: cfg, state: LoadState(cfg.StateFile), loops: NewLoops(cfg),
+		bots: map[string]*bot.Bot{}, locks: map[string]*sync.Mutex{}}
+	if r.state.ActiveProject() == "" && cfg.DefaultProject != "" {
+		if _, err := cfg.ProjectDir(cfg.DefaultProject); err == nil {
+			r.state.SetActive(cfg.DefaultProject)
+		}
+	}
+	for name, a := range cfg.Agents {
+		name := name
+		isListener := name == cfg.Listener
+		// Every bot polls: Telegram delivers a button tap only to the bot that SENT the
+		// message, so QA's Approve buttons arrive at the QA bot. Only the listener bot
+		// handles chat messages; the others handle button taps only.
+		handler := func(ctx context.Context, b *bot.Bot, u *models.Update) {
+			switch {
+			case u.CallbackQuery != nil:
+				r.onButton(ctx, b, u.CallbackQuery)
+			case isListener && u.Message != nil && u.Message.Text != "":
+				r.onMessage(ctx, u.Message)
+			}
+		}
+		b, err := bot.New(a.Token, bot.WithDefaultHandler(handler))
+		if err != nil {
+			return nil, fmt.Errorf("bot %s: %w", name, err)
+		}
+		r.bots[name] = b
+	}
+	return r, nil
+}
+
+// Listen long-polls every bot. The listener (Group Privacy Mode OFF) reads the group;
+// the others only receive taps on buttons they sent. On shutdown the cancelled context
+// kills running Claude calls; Listen returns once they're gone. Noodle loops keep
+// running and are picked up again on the next start.
+func (r *Room) Listen(ctx context.Context) {
+	for name, b := range r.bots {
+		if name != r.cfg.Listener {
+			go b.Start(ctx)
+		}
+	}
+	r.bots[r.cfg.Listener].Start(ctx)
+	r.runs.Wait()
+}
+
+func (r *Room) lock(agent, project string) *sync.Mutex {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	k := key(agent, project)
+	if r.locks[k] == nil {
+		r.locks[k] = &sync.Mutex{}
+	}
+	return r.locks[k]
+}
+
+// #tag anywhere in a message targets a project for just that message: "/pm #kebun add …"
+var projectTag = regexp.MustCompile(`(?:^|\s)#([A-Za-z0-9][A-Za-z0-9._-]{0,62})\b`)
+
+func (r *Room) onMessage(ctx context.Context, m *models.Message) {
+	if m.Chat.ID != r.cfg.ChatID || m.From == nil || m.From.IsBot || !r.cfg.Allowed(m.From.ID) {
+		return
+	}
+	text := strings.TrimSpace(m.Text)
+	cmd, arg := splitCommand(text)
+
+	// Workspace commands, answered by the listener bot directly (no Claude call).
+	switch cmd {
+	case "/projects":
+		r.listProjects(ctx, m.ID)
+		return
+	case "/use":
+		r.useProject(ctx, arg, m.ID)
+		return
+	case "/where":
+		r.say(ctx, "📂 Active project: "+orNone(r.state.ActiveProject()), m.ID)
+		return
+	case "/new":
+		r.newProject(ctx, arg, m.ID)
+		return
+	case "/noodle":
+		r.noodleCmd(ctx, arg, m.ID)
+		return
+	}
+
+	project := r.state.ActiveProject()
+	if mt := projectTag.FindStringSubmatch(text); mt != nil {
+		if _, err := r.cfg.ProjectDir(mt[1]); err == nil {
+			project = mt[1]
+		}
+	}
+
+	author := "@" + m.From.Username
+	if m.From.Username == "" {
+		author = m.From.FirstName
+	}
+	if project != "" {
+		r.state.Append(project, author, text)
+	}
+
+	if cmd == "/reset" {
+		if project == "" {
+			r.say(ctx, "No active project. Use /use <name> first.", m.ID)
+			return
+		}
+		reset := false
+		for _, name := range strings.Fields(arg) {
+			if _, ok := r.cfg.Agents[name]; ok {
+				r.state.SetSession(name, project, "")
+				r.Send(ctx, name, "Fresh session for "+project+".", nil, m.ID)
+				reset = true
+			}
+		}
+		if !reset {
+			names := make([]string, 0, len(r.cfg.Agents))
+			for name := range r.cfg.Agents {
+				names = append(names, name)
+			}
+			sort.Strings(names)
+			r.say(ctx, "Usage: /reset <agent> … (agents: "+strings.Join(names, ", ")+")", m.ID)
+		}
+		return
+	}
+
+	agent := r.route(text)
+	if agent == "" {
+		return // just context for later; nobody was addressed
+	}
+	if project == "" {
+		r.say(ctx, "Which project? Use /projects to list them and /use <name> to pick one.", m.ID)
+		return
+	}
+	r.runs.Add(1)
+	go func() {
+		defer r.runs.Done()
+		r.runAgent(ctx, agent, project, m.ID)
+	}()
+}
+
+func splitCommand(text string) (cmd, arg string) {
+	if !strings.HasPrefix(text, "/") {
+		return "", ""
+	}
+	first, rest, _ := strings.Cut(text, " ")
+	first, _, _ = strings.Cut(first, "@") // "/use@s3gate_pm_bot" -> "/use"
+	return strings.ToLower(first), strings.TrimSpace(rest)
+}
+
+func (r *Room) listProjects(ctx context.Context, replyTo int) {
+	active := r.state.ActiveProject()
+	var b strings.Builder
+	b.WriteString("📁 Projects in " + r.cfg.WorkspaceRoot + ":\n")
+	for _, p := range r.cfg.Projects() {
+		dir, _ := r.cfg.ProjectDir(p)
+		mark := "  "
+		if p == active {
+			mark = "▶ "
+		}
+		flags := ""
+		if !isGitRepo(dir) {
+			flags += " (not a git repo)"
+		}
+		if r.loops.Running(p) {
+			flags += " · noodle running"
+		}
+		b.WriteString(mark + p + flags + "\n")
+	}
+	b.WriteString("\n/use <name> to switch · #name in a message to target one project once")
+	r.say(ctx, b.String(), replyTo)
+}
+
+func (r *Room) useProject(ctx context.Context, name string, replyTo int) {
+	if name == "" {
+		r.say(ctx, "Usage: /use <project>", replyTo)
+		return
+	}
+	dir, err := r.cfg.ProjectDir(name)
+	if err != nil {
+		r.say(ctx, "❌ "+err.Error(), replyTo)
+		return
+	}
+	r.state.SetActive(name)
+	note := ""
+	if !isGitRepo(dir) {
+		note = "\n⚠️ Not a git repo yet. Noodle needs git (worktrees)."
+	}
+	r.say(ctx, "📂 Now working on "+name+note, replyTo)
+}
+
+func (r *Room) newProject(ctx context.Context, name string, replyTo int) {
+	if _, err := r.cfg.CreateProject(name); err != nil {
+		r.say(ctx, "❌ "+err.Error(), replyTo)
+		return
+	}
+	r.state.SetActive(name)
+	r.say(ctx, "🆕 Created "+name+" (git init, docs/features/) and switched to it.", replyTo)
+}
+
+func (r *Room) noodleCmd(ctx context.Context, arg string, replyTo int) {
+	action, name, _ := strings.Cut(arg, " ")
+	name = strings.TrimSpace(name)
+	if name == "" {
+		name = r.state.ActiveProject()
+	}
+	if name == "" {
+		r.say(ctx, "No active project. Use /use <name> first.", replyTo)
+		return
+	}
+	switch action {
+	case "start":
+		logPath, err := r.loops.Start(name)
+		if err != nil {
+			r.say(ctx, "❌ "+err.Error(), replyTo)
+			return
+		}
+		account := "agentroom's default Claude account"
+		if env := r.cfg.ClaudeEnv(name); env != nil {
+			account = strings.TrimPrefix(env[0], "CLAUDE_CONFIG_DIR=")
+		}
+		r.say(ctx, "🍜 Noodle started for "+name+" on "+account+". Log: "+logPath, replyTo)
+	case "stop":
+		if err := r.loops.Stop(name); err != nil {
+			r.say(ctx, "❌ "+err.Error(), replyTo)
+			return
+		}
+		r.say(ctx, "🛑 Stopping Noodle for "+name+".", replyTo)
+	default:
+		state := "stopped"
+		if r.loops.Running(name) {
+			state = "running"
+		}
+		r.say(ctx, "🍜 Noodle for "+name+": "+state+"\n/noodle start|stop [project]", replyTo)
+	}
+}
+
+// route picks the addressed agent: /pm, /eng, /qa or an @mention. Else the default agent.
+func (r *Room) route(text string) string {
+	lower := strings.ToLower(text)
+	cmd, _ := splitCommand(lower)
+	for name, a := range r.cfg.Agents {
+		if a.Command != "" && cmd == "/"+a.Command {
+			return name
+		}
+		if a.Username != "" && strings.Contains(lower, "@"+strings.ToLower(a.Username)) {
+			return name
+		}
+	}
+	return r.cfg.DefaultAgent
+}
+
+func (r *Room) runAgent(ctx context.Context, agent, project string, replyTo int) {
+	lock := r.lock(agent, project)
+	if !lock.TryLock() {
+		r.Send(ctx, agent, "Still working on the previous "+project+" request, I'll pick this up next.", nil, replyTo)
+		lock.Lock()
+	}
+	defer lock.Unlock()
+
+	stopTyping := r.typing(ctx, agent)
+	defer stopTyping()
+
+	pending, upto := r.state.Pending(agent, project)
+	prompt := "Project: " + project + "\nNew messages in the team's Telegram group about this project since your last turn:\n\n" +
+		pending +
+		"\nRespond as the " + agent + " agent. Reply text goes to the group as-is (plain text, short)."
+
+	a := r.cfg.Agents[agent]
+	res, err := AskClaude(ctx, r.cfg, a, project, r.state.Session(agent, project), prompt)
+	if errors.Is(err, errSessionGone) {
+		log.Printf("%s@%s: saved session is gone, starting a fresh one", agent, project)
+		r.state.SetSession(agent, project, "")
+		res, err = AskClaude(ctx, r.cfg, a, project, "", prompt)
+	}
+	if err != nil {
+		log.Printf("%s@%s: %v", agent, project, err)
+		r.Send(ctx, agent, "⚠️ ["+project+"] I hit an error: "+tail(err.Error(), 300), nil, replyTo)
+		return
+	}
+	r.state.MarkSeen(agent, project, upto)
+	r.state.SetSession(agent, project, res.SessionID)
+	if err := r.Post(ctx, agent, project, res.Result, nil, replyTo); err != nil {
+		// The answer exists only here. Hand it to the outbox, which retries delivery.
+		if err := queueOutbox(r.cfg, project, OutboxMessage{Agent: agent, Text: res.Result}); err != nil {
+			log.Printf("%s@%s: reply lost: %v", agent, project, err)
+		}
+	}
+	r.announcePlans(ctx, project) // the run may have written a plan that needs approval
+}
+
+// say sends a system reply from the listener bot without recording it in any transcript.
+func (r *Room) say(ctx context.Context, text string, replyTo int) {
+	r.Send(ctx, r.cfg.Listener, text, nil, replyTo)
+}
+
+// Post sends a message as an agent, tagged with its project, and records it in the
+// transcript once Telegram accepted it.
+func (r *Room) Post(ctx context.Context, agent, project, text string, buttons [][]models.InlineKeyboardButton, replyTo int) error {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return nil
+	}
+	if err := r.Send(ctx, agent, "["+project+"] "+text, buttons, replyTo); err != nil {
+		return err
+	}
+	r.state.Append(project, agent, text)
+	return nil
+}
+
+// Send splits long text (Telegram's limit is 4096 chars) and attaches buttons to the last
+// chunk. It stops at the first chunk Telegram rejects and returns that error.
+func (r *Room) Send(ctx context.Context, agent, text string, buttons [][]models.InlineKeyboardButton, replyTo int) error {
+	b := r.bots[agent]
+	if b == nil {
+		b, agent = r.bots[r.cfg.Listener], r.cfg.Listener
+	}
+	chunks := split(text, 3900)
+	for i, c := range chunks {
+		p := &bot.SendMessageParams{ChatID: r.cfg.ChatID, Text: c}
+		if i == 0 && replyTo != 0 {
+			p.ReplyParameters = &models.ReplyParameters{MessageID: replyTo, AllowSendingWithoutReply: true}
+		}
+		if i == len(chunks)-1 && len(buttons) > 0 {
+			p.ReplyMarkup = &models.InlineKeyboardMarkup{InlineKeyboard: buttons}
+		}
+		if _, err := b.SendMessage(ctx, p); err != nil {
+			log.Printf("send as %s: %v", agent, err)
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *Room) typing(ctx context.Context, agent string) func() {
+	ctx, cancel := context.WithCancel(ctx)
+	go func() {
+		t := time.NewTicker(4 * time.Second)
+		defer t.Stop()
+		for {
+			_, _ = r.bots[agent].SendChatAction(ctx, &bot.SendChatActionParams{
+				ChatID: r.cfg.ChatID, Action: models.ChatActionTyping})
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+			}
+		}
+	}()
+	return cancel
+}
+
+var safeID = regexp.MustCompile(`^[A-Za-z0-9._-]{1,40}$`)
+
+// Button data is "approve:<project>:<order-id>" (the outbox watcher adds the project).
+// Telegram limits callback data to 64 bytes, so both parts are length-capped.
+// receiver is the bot the tap was delivered to; only it may answer the callback.
+func (r *Room) onButton(ctx context.Context, receiver *bot.Bot, q *models.CallbackQuery) {
+	if !r.cfg.Allowed(q.From.ID) {
+		_, _ = receiver.AnswerCallbackQuery(ctx, &bot.AnswerCallbackQueryParams{
+			CallbackQueryID: q.ID, Text: "You're not allowed to do that."})
+		return
+	}
+	parts := strings.SplitN(q.Data, ":", 3)
+	if len(parts) != 3 || !safeID.MatchString(parts[2]) {
+		return
+	}
+	action, project, id := parts[0], parts[1], parts[2]
+	if _, err := r.cfg.ProjectDir(project); err != nil {
+		return
+	}
+	who := "@" + q.From.Username
+	switch action {
+	case "plan-ok", "plan-no":
+		_, _ = receiver.AnswerCallbackQuery(ctx, &bot.AnswerCallbackQueryParams{CallbackQueryID: q.ID})
+		r.onPlanButton(ctx, action, project, id, who)
+		return
+	case "approve", "reject":
+	default:
+		return
+	}
+	_, _ = receiver.AnswerCallbackQuery(ctx, &bot.AnswerCallbackQueryParams{CallbackQueryID: q.ID})
+
+	noodleAction, done := "merge", "✅ "+id+" approved by "+who+". Noodle is merging it."
+	if action == "reject" {
+		noodleAction, done = "reject", "🗑 "+id+" rejected by "+who+"."
+	}
+	// The tap's own ID makes each decision unique, so a double tap can't merge twice:
+	// the second one finds no pending review and says so.
+	r.runs.Add(1)
+	go func() { // waiting for Noodle's ack can take a while; don't hold up other taps
+		defer r.runs.Done()
+		err := r.loops.Review(ctx, project, noodleAction, id, "agentroom-"+q.ID)
+		switch {
+		case errors.Is(err, errNoAck):
+			r.Post(ctx, "qa", project, fmt.Sprintf("⚠️ Sent %s of %s to Noodle, but it hasn't confirmed after %v. Check `noodle status`.", action, id, ackTimeout), nil, 0)
+		case err != nil:
+			r.Post(ctx, "qa", project, fmt.Sprintf("❌ %s of %s failed: %s", action, id, tail(err.Error(), 300)), nil, 0)
+		default:
+			r.Post(ctx, "qa", project, done, nil, 0)
+		}
+	}()
+}
+
+func orNone(s string) string {
+	if s == "" {
+		return "(none) · use /use <name>"
+	}
+	return s
+}
+
+func split(s string, n int) []string {
+	var out []string
+	for len(s) > n {
+		cut := strings.LastIndex(s[:n], "\n")
+		if cut < n/2 {
+			cut = n
+			for cut > 0 && !utf8.RuneStart(s[cut]) { // never cut inside a character
+				cut--
+			}
+		}
+		out = append(out, s[:cut])
+		s = strings.TrimLeft(s[cut:], "\n")
+	}
+	return append(out, s)
+}

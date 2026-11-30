@@ -1,0 +1,31 @@
+mode = "supervised"            # auto | supervised | manual
+
+[routing.defaults]
+provider = "claude"
+model = "claude-opus-5-5"
+
+[skills]
+# First match wins: project skills override the workspace's shared ones.
+paths = [
+  ".agents/skills",
+  "/home/dany_ulysses/personal/.shared-skills",
+  "/home/dany_ulysses/personal/.shared-pstack",
+]
+
+[concurrency]
+max_concurrency = 2            # the scheduler keeps one slot for itself; 2 = one feature at a time
+
+[runtime]
+default = "process"
+
+[server]
+enabled = false                # Approve/Reject work from Telegram; no web UI needed
+
+[adapters.backlog]
+skill = "backlog"
+
+[adapters.backlog.scripts]     # Noodle runs these from the project root
+sync = "/home/dany_ulysses/personal/.shared-adapters/backlog-sync"
+done = "/home/dany_ulysses/personal/.shared-adapters/backlog-done"
+add = "/home/dany_ulysses/personal/.shared-adapters/backlog-add"     # required by Noodle, never called
+edit = "/home/dany_ulysses/personal/.shared-adapters/backlog-edit"   # required by Noodle, never called

@@ -1,0 +1,152 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+)
+
+type AgentConfig struct {
+	Name            string   `yaml:"-"`
+	TokenEnv        string   `yaml:"token_env"`        // env var holding the bot token
+	Username        string   `yaml:"username"`         // bot @username, without @
+	Command         string   `yaml:"command"`          // e.g. "pm" -> /pm
+	PromptFile      string   `yaml:"prompt_file"`      // role prompt appended to Claude's system prompt
+	AllowedTools    string   `yaml:"allowed_tools"`    // passed to claude --allowedTools
+	DisallowedTools string   `yaml:"disallowed_tools"` // passed to claude --disallowedTools (deny wins)
+	AddDirs         []string `yaml:"add_dirs"`         // extra folders outside the project (claude --add-dir)
+	Token           string   `yaml:"-"`
+}
+
+type Config struct {
+	ChatID         int64    `yaml:"chat_id"`
+	AllowedUsers   []int64  `yaml:"allowed_users"`
+	WorkspaceRoot  string   `yaml:"workspace_root"`  // every direct subfolder is a project
+	DefaultProject string   `yaml:"default_project"` // active project on first start
+	StateFile      string   `yaml:"state_file"`
+	Listener       string   `yaml:"listener"`      // which agent's bot receives group messages
+	DefaultAgent   string   `yaml:"default_agent"` // who answers untargeted messages ("" = nobody)
+	ClaudeBin      string   `yaml:"claude_bin"`
+	TimeoutMin     int      `yaml:"timeout_minutes"`
+	NoodleCmd      []string `yaml:"noodle_cmd"` // how to start the loop in a project
+	// Which Claude Code config folder (account) a project's agents and Noodle loop use.
+	// Empty = whatever CLAUDE_CONFIG_DIR agentroom itself was started with.
+	ClaudeConfigDir        string                  `yaml:"claude_config_dir"`         // default for every project
+	ProjectClaudeConfigDir map[string]string       `yaml:"project_claude_config_dir"` // project -> folder, overrides the default
+	Agents                 map[string]*AgentConfig `yaml:"agents"`
+}
+
+func LoadConfig(path string) (*Config, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	cfg := &Config{ClaudeBin: "claude", TimeoutMin: 20, StateFile: "state.json",
+		NoodleCmd: []string{"noodle", "start"}}
+	if err := yaml.Unmarshal(raw, cfg); err != nil {
+		return nil, err
+	}
+	if cfg.ChatID == 0 || cfg.WorkspaceRoot == "" {
+		return nil, fmt.Errorf("chat_id and workspace_root are required")
+	}
+	if len(cfg.AllowedUsers) == 0 { // nobody could command the agents or tap a button
+		return nil, fmt.Errorf("allowed_users is empty: add your numeric Telegram user ID")
+	}
+	root, err := filepath.Abs(cfg.WorkspaceRoot)
+	if err != nil {
+		return nil, err
+	}
+	if root, err = filepath.EvalSymlinks(root); err != nil {
+		return nil, fmt.Errorf("workspace_root: %w", err)
+	}
+	cfg.WorkspaceRoot = root
+	if cfg.ClaudeConfigDir, err = claudeConfigDir(cfg.ClaudeConfigDir); err != nil {
+		return nil, fmt.Errorf("claude_config_dir: %w", err)
+	}
+	for p, d := range cfg.ProjectClaudeConfigDir {
+		if !projectName.MatchString(p) {
+			return nil, fmt.Errorf("project_claude_config_dir: invalid project name %q", p)
+		}
+		if cfg.ProjectClaudeConfigDir[p], err = claudeConfigDir(d); err != nil {
+			return nil, fmt.Errorf("project_claude_config_dir %s: %w", p, err)
+		}
+	}
+	// Routing matches commands and @mentions case-insensitively, so each must point to
+	// exactly one agent; otherwise which agent answers would depend on map order.
+	owner := map[string]string{ // "/ops" or "@team_ops_bot" -> agent
+		"/projects": "agentroom", "/use": "agentroom", "/where": "agentroom",
+		"/new": "agentroom", "/noodle": "agentroom", "/reset": "agentroom",
+	}
+	for name, a := range cfg.Agents {
+		a.Name = name
+		a.Username = strings.TrimPrefix(a.Username, "@")
+		a.Command = strings.ToLower(strings.TrimPrefix(a.Command, "/"))
+		a.Token = os.Getenv(a.TokenEnv)
+		if a.Token == "" {
+			return nil, fmt.Errorf("agent %s: env %s is empty", name, a.TokenEnv)
+		}
+		for _, k := range []string{"/" + a.Command, "@" + strings.ToLower(a.Username)} {
+			if k == "/" || k == "@" {
+				continue
+			}
+			if other, taken := owner[k]; taken {
+				return nil, fmt.Errorf("agents %s and %s both use %s", other, name, k)
+			}
+			owner[k] = name
+		}
+	}
+	if _, ok := cfg.Agents[cfg.Listener]; !ok {
+		return nil, fmt.Errorf("listener %q is not an agent", cfg.Listener)
+	}
+	if _, ok := cfg.Agents[cfg.DefaultAgent]; cfg.DefaultAgent != "" && !ok {
+		return nil, fmt.Errorf("default_agent %q is not an agent", cfg.DefaultAgent)
+	}
+	return cfg, nil
+}
+
+// ClaudeEnv is the environment that points Claude Code at the project's account, or nil
+// to keep agentroom's own. Later entries win in exec.Cmd.Env, so append it last.
+func (c *Config) ClaudeEnv(project string) []string {
+	d := c.ProjectClaudeConfigDir[project]
+	if d == "" {
+		d = c.ClaudeConfigDir
+	}
+	if d == "" {
+		return nil
+	}
+	return []string{"CLAUDE_CONFIG_DIR=" + d}
+}
+
+// claudeConfigDir expands ~ and checks the folder exists, so a typo fails at startup
+// instead of sending agents to a fresh, signed-out config.
+func claudeConfigDir(d string) (string, error) {
+	if d == "" {
+		return "", nil
+	}
+	d = expandHome(d)
+	if st, err := os.Stat(d); err != nil || !st.IsDir() {
+		return "", fmt.Errorf("%s is not a folder", d)
+	}
+	return d, nil
+}
+
+func expandHome(p string) string {
+	if strings.HasPrefix(p, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(home, p[2:])
+		}
+	}
+	return p
+}
+
+func (c *Config) Allowed(userID int64) bool {
+	for _, id := range c.AllowedUsers {
+		if id == userID {
+			return true
+		}
+	}
+	return false
+}

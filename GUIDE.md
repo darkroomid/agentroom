@@ -1,0 +1,876 @@
+# Telegram × Claude Code (pstack) × Noodle — Setup Guide
+
+A Telegram group where three AI agents — **Product**, **Engineer** and **QA** — work with you on
+any repo in a workspace folder on your VM. You talk to them in the group; Noodle does the coding
+in the background using pstack playbooks; QA reports back with Approve/Reject buttons.
+
+---
+
+## Contents
+
+0. [How it fits together](#0-how-it-fits-together)
+1. [Prerequisites](#1-prerequisites)
+2. [Create the Telegram bots](#2-create-the-telegram-bots)
+3. [Create the group and get IDs](#3-create-the-group-and-get-ids)
+4. [Prepare the VM](#4-prepare-the-vm)
+5. [Set up the workspace](#5-set-up-the-workspace)
+6. [Set up each project](#6-set-up-each-project)
+7. [Optional: GitHub Issues as the backlog](#7-optional-github-issues-as-the-backlog)
+8. [Install and configure agentroom](#8-install-and-configure-agentroom)
+9. [Agent permissions](#9-agent-permissions)
+10. [Run it](#10-run-it)
+11. [Using it from Telegram](#11-using-it-from-telegram)
+12. [Runtime: process vs sprites](#12-runtime-process-vs-sprites)
+13. [Troubleshooting](#13-troubleshooting)
+14. [Things to verify on your setup](#14-things-to-verify-on-your-setup)
+15. [Appendix: file map](#15-appendix-file-map)
+
+---
+
+## 0. How it fits together
+
+```
+ You in Telegram group
+        │   "/pm add presigned PUT with 10-min TTL"
+        ▼
+ Telegram servers
+        │
+        ▼
+ agentroom (Go, on your VM) ── logs in as all 3 bots
+        │   runs `claude -p` in the active project as the addressed agent
+        │   (each agent has its own role prompt, permissions and session per project)
+        │
+        ├── Product  → writes docs/features/<n>.md + adds a backlog item
+        ├── Engineer → answers technical questions (read-only)
+        └── QA       → answers re-check requests (read-only + tests)
+
+ Noodle loop (one per project, started from Telegram)
+        │   scheduler picks backlog items → spawns agents in git worktrees
+        ├── execute stage  → follows pstack /poteto-mode playbooks → commits
+        └── qa stage       → verifies acceptance criteria → verdict
+                 │
+                 ▼  both write JSON messages into <project>/.agentroom/outbox/
+ agentroom watches every outbox → posts as Engineer / QA (with Approve/Reject buttons)
+```
+
+| Piece | Role |
+|---|---|
+| **Telegram bots** (3) | Accounts only: name, avatar, token. They do nothing without agentroom. |
+| **agentroom** | The bot program. Reads the group, calls Claude, posts replies, runs Noodle loops. |
+| **Claude Code** | The brain. Called headless (`claude -p`). |
+| **pstack** | Skills/playbooks that define *how* work is done (`/poteto-mode`, `/architect`, `/interrogate`, …). |
+| **Noodle** | The loop that decides *when* work runs and executes it in isolated worktrees. |
+
+Design choices worth knowing:
+
+- **Handoffs between agents happen inside agentroom or through the Noodle backlog, not bot-to-bot.**
+  Telegram's bot-to-bot mode stays off, so bots can never reply to each other in a loop.
+- **One program, three bots.** Only the Product bot reads the group. Each bot also receives taps on
+  buttons it sent (Telegram delivers a button tap only to the bot that sent the message).
+- **Many repos.** Every direct subfolder of `workspace_root` is a project. You switch with `/use`.
+- **Roles are config.** Product, Engineer and QA are the shipped roles; add more in `config.yaml`
+  (see [8.5](#85-adding-a-role)).
+
+---
+
+## 1. Prerequisites
+
+On the VM:
+
+- Linux with `git`, `go` (1.21+; it downloads the 1.26.0 toolchain `go.mod` asks for), `jq`
+- **Claude Code** installed and signed in as the same Linux user that will run agentroom
+  (run `claude` once interactively to log in). If you keep several accounts in separate config
+  folders, agentroom uses the one in its `CLAUDE_CONFIG_DIR` (see [10.3](#103-which-claude-account))
+- Optional: `gh` (GitHub CLI) if you use GitHub Issues as the backlog
+
+On your phone/desktop: Telegram.
+
+---
+
+## 2. Create the Telegram bots
+
+In **@BotFather**, repeat for **each** of the three bots (e.g. `team_pm_bot`, `team_eng_bot`, `team_qa_bot`):
+
+1. `/newbot` → display name (e.g. "PM") → username (must end in `bot`) → **copy the token**.
+2. `/mybots` → the bot → **Bot Settings → Allow Groups → Enabled** (default, but check).
+3. Optional: `/setuserpic` so the three are easy to tell apart.
+
+**Product (PM) bot only:**
+
+4. `/setprivacy` → PM bot → **Disable**.
+   Do this *before* adding it to the group. If it's already in a group, remove and re-add it —
+   the change only applies when the bot joins.
+5. Optional: `/setcommands` → PM bot → paste:
+   ```
+   projects - list projects
+   use - switch project
+   where - show active project
+   new - create a project
+   noodle - start or stop the Noodle loop
+   pm - talk to product
+   eng - talk to engineer
+   qa - talk to QA
+   reset - fresh session for an agent
+   ```
+
+**All bots:** leave **Bot-to-Bot Communication Mode off**.
+
+Check every token:
+
+```sh
+export TG_PRODUCT_TOKEN='123456789:AAH...'     # single quotes, no spaces
+curl -s "https://api.telegram.org/bot${TG_PRODUCT_TOKEN}/getMe"
+```
+
+`{"ok":true,...}` = good · `401` = wrong token · `404` = malformed URL (missing `bot` prefix,
+leftover `<…>` placeholder, extra slash or whitespace).
+
+> Keep tokens secret. If one leaks: BotFather → `/revoke`, then update your env file.
+
+---
+
+## 3. Create the group and get IDs
+
+1. Create a group; add yourself and all three bots.
+2. **Don't enable Topics** (agentroom doesn't post into topics; everything would land in "General").
+3. Make the **PM bot an admin**.
+4. **Only now**, send a test message in the group and fetch updates
+   (agentroom must *not* be running, or it will consume them):
+   ```sh
+   curl -s "https://api.telegram.org/bot${TG_PRODUCT_TOKEN}/getUpdates" | jq '.result[-1].message | {chat: .chat.id, me: .from.id}'
+   ```
+5. Note:
+   - `chat` → **chat_id** (supergroups start with `-100…`)
+   - `me` → your **numeric user ID** for `allowed_users`
+
+> Some group setting changes (granting admin rights, history visibility) upgrade a group to a
+> supergroup and **change its ID**. Fetch the ID after the group is fully set up; re-check if you
+> change settings later.
+
+---
+
+## 4. Prepare the VM
+
+### 4.1 pstack as a Claude Code plugin (for agentroom's chat agents)
+
+Inside `claude`:
+
+```
+/plugin marketplace add michael-denyer/pstack-claude
+/plugin install pstack@pstack-claude
+```
+
+### 4.2 pstack for Noodle's agents
+
+Nothing to do: `setup-workspace.sh` (step 5) links the plugin installed in 4.1 into the
+workspace as `.shared-pstack`, and each project's `.noodle.toml` lists that link.
+
+### 4.3 Noodle
+
+```sh
+# Linux
+curl -Lo noodle https://github.com/poteto/noodle/releases/latest/download/noodle-linux-amd64
+chmod +x noodle && sudo mv noodle /usr/local/bin/
+noodle --help
+```
+
+(Per-project setup comes in step 6.)
+
+---
+
+## 5. Set up the workspace
+
+```sh
+~/agentroom/scripts/setup-workspace.sh ~/workspace     # or no argument: workspace_root from config.yaml
+```
+
+(`~/agentroom` comes from step 8 — run this after installing it.) It is safe to rerun, and
+you should rerun it after updating agentroom or the pstack plugin: it brings every shared file
+to the repo's version and reports what it added, updated or left alone.
+
+If agentroom has no `config.yaml` yet, the first run also writes one (see 8.3). An existing
+`config.yaml` is never touched.
+
+```
+/home/you/workspace/
+├── .shared-skills/            ← shared by all projects (dot-folders are hidden from /projects)
+│   ├── telegram-post/SKILL.md
+│   ├── schedule/SKILL.md
+│   ├── execute/SKILL.md
+│   └── qa/SKILL.md
+├── .shared-adapters/          ← Noodle backlog adapters for docs/todos.md
+├── .shared-pstack ->          ← link to the newest installed pstack plugin's skills
+├── s3gate/
+│   ├── .noodle.toml
+│   ├── .agents/skills/        ← optional project skills; they override shared ones
+│   ├── docs/spec.md
+│   ├── docs/todos.md          ← the backlog
+│   └── docs/features/
+└── kebun-binatang/
+    └── …
+```
+
+- `telegram-post` — lets Noodle agents post to the group via the outbox.
+- `schedule` — turns open items in `docs/todos.md` into orders whose ID is the item number, so
+  `backlog-done` ticks the right line; build stage then `qa`. Items it can't schedule are posted
+  to the group once.
+- `execute` — the build stage: reads `docs/spec.md` and the feature doc, follows pstack's
+  poteto-mode playbook in the order's worktree, verifies with the spec's commands, commits, and
+  posts start/finish to the group as Engineer.
+- `qa` — runs the spec's build, lint and test commands plus the project's own verification
+  skills against the acceptance criteria, and posts the verdict with Approve/Reject buttons.
+- `.shared-adapters/` — let Noodle read and tick each project's `docs/todos.md` (see 6.2).
+- `.shared-pstack` — pstack's skills live under a versioned folder that moves on every plugin
+  update; projects point at this link instead. Set `PSTACK_SKILLS=<dir>` to choose one.
+
+Full text of each skill: `skills/<name>/SKILL.md` in agentroom.
+
+---
+
+## 6. Set up each project
+
+```sh
+~/agentroom/scripts/setup-project.sh s3gate         # a folder under workspace_root, or a path
+```
+
+Safe to rerun. It only adds what's missing and never rewrites your files:
+
+- `git init` if needed;
+- `docs/todos.md` (empty backlog), `docs/features/`, and a `docs/spec.md` stub;
+- `.agentroom/` and `.noodle/` in `.gitignore`;
+- `.noodle.toml` (6.2) if there is none. If there is one, it only appends the backlog adapter
+  block when missing, and warns about anything else it won't change;
+- warnings for a project `schedule` skill that would override the shared one, and a leftover
+  root `todos.md`;
+- a check with the real tools: how many items `backlog-sync` reads, and which `schedule`,
+  `execute` and `qa` skills Noodle resolves.
+
+Then fill in `docs/spec.md` (6.3), commit, and in Telegram: `/use s3gate`, `/noodle start`.
+
+### 6.1 Existing Noodle projects
+
+Noodle's own installer (its `INSTALL.md`) isn't needed: the shared skills replace the
+`schedule` and `execute` it would generate. If a project already went through it, run
+`setup-project.sh` anyway and follow its warnings:
+
+- delete `.agents/skills/schedule/`: project skills win over shared ones, and the shared
+  `schedule` is the one that uses item numbers as order IDs;
+- delete the root `todos.md` and `adapters/`; the backlog is `docs/todos.md`;
+- add `"/home/you/workspace/.shared-skills"` and `"/home/you/workspace/.shared-pstack"` to
+  `[skills] paths`, after `".agents/skills"`.
+
+A project-specific `.agents/skills/execute/` is fine; it replaces the shared one for that repo.
+
+### 6.2 `.noodle.toml`
+
+What `setup-project.sh` writes (paths filled in for your workspace; `--model` changes the model):
+
+```toml
+mode = "supervised"            # auto | supervised | manual — start supervised
+
+[routing.defaults]
+provider = "claude"
+model = "claude-opus-5-5"
+
+[skills]
+# First match wins: project skills override the workspace's shared ones.
+paths = [
+  ".agents/skills",
+  "/home/you/workspace/.shared-skills",
+  "/home/you/workspace/.shared-pstack",
+]
+
+[concurrency]
+max_concurrency = 2            # the scheduler keeps one slot for itself; 2 = one feature at a time
+
+[runtime]
+default = "process"            # see section 12
+
+[server]
+enabled = false                # Approve/Reject work from Telegram; no web UI needed
+
+[adapters.backlog]
+skill = "backlog"
+
+[adapters.backlog.scripts]     # Noodle runs these from the project root
+sync = "/home/you/workspace/.shared-adapters/backlog-sync"
+done = "/home/you/workspace/.shared-adapters/backlog-done"
+add = "/home/you/workspace/.shared-adapters/backlog-add"     # required by Noodle, never called
+edit = "/home/you/workspace/.shared-adapters/backlog-edit"   # required by Noodle, never called
+```
+
+To keep the web UI instead, drop `[server]` or give each project a fixed `port` (4800, 4801, …):
+every loop takes the first free port from 3000 to 3009 in start order, and your frontend dev
+servers like 3000 too.
+
+**The backlog, `docs/todos.md`**, in Noodle's default todo format plus a link to the feature doc:
+
+```markdown
+# Todos
+
+<!-- next-id: 13 -->
+
+## Features
+12. [ ] [Presigned PUT with TTL policy](features/12-presign-put.md) #feature ~medium
+
+## Bugs
+```
+
+`backlog-sync` turns each `N. [ ]` / `N. [x]` line into a backlog item: the link text is the
+title, the linked `.md` becomes the item's `plan` (`docs/features/12-presign-put.md`), `#word`
+a tag, `~small|medium|large` the estimate, `## Heading` the section. Lines in ``` fences are
+ignored. `backlog-done N` ticks `N. [ ]` to `[x]` when that order finishes. Set
+`NOODLE_TODOS_FILE` to use another file.
+
+Open items tagged `#awaiting-approval` are left out, so Noodle never schedules a plan nobody
+approved (see "Plan approval" in 11). Items you add by hand without the tag go straight in.
+
+Approve/Reject in Telegram talk to the loop directly, so the web UI is optional. If you keep
+it, every loop starts its own UI on `127.0.0.1`, taking the first free port from 3000 to 3009
+in start order. Give each project a fixed `port` (e.g. 4800, 4801, …) so it stays put and
+doesn't collide with your frontend dev servers, which also like 3000.
+
+Use **absolute paths**. Both Noodle and pstack ship skills with the same names (e.g. `unslop`);
+the earlier path wins.
+
+### 6.3 `docs/spec.md`
+
+The single source of truth agents read first: stack, rules, interfaces, definition of done,
+and the **build, lint and test commands**. `execute` and `qa` run exactly those commands, so
+fill in the `## Commands` section the script stubs out.
+
+The shared `schedule` skill makes each order's `id` the backlog item number (`"12"`) and copies
+the item's `plan` into the order's `plan`. Noodle passes the order `id` to `backlog-done`, so
+any other ID leaves the item unticked. If a project needs its own `schedule` skill, keep that
+rule. (`backlog-done` ignores IDs it doesn't know, because a failing done command would break
+Noodle's order completion.)
+
+Optional project-specific verification skill (example for a Go S3 service) —
+`.agents/skills/s3-compat/SKILL.md` (no `schedule:` = agents call it when needed):
+
+```markdown
+---
+name: s3-compat
+description: Verify the service against real S3 clients. Use after changing any S3 operation.
+---
+1. Write or extend an integration test that starts the service with httptest and a temp-dir
+   backend, then uses aws-sdk-go-v2 (BaseEndpoint = server URL, UsePathStyle = true).
+2. Cover the happy path AND the S3 error code (status + Code the SDK recognizes).
+3. Paste the commands you ran and their results into the commit message.
+"Unit tests pass" alone does not count as verified.
+```
+
+---
+
+## 7. Optional: GitHub Issues as the backlog
+
+Skip this if `docs/todos.md` is fine. Adapters sync an external tracker into Noodle's backlog.
+
+`scripts/noodle/sync` — prints one NDJSON item per open issue labeled `noodle`:
+
+```sh
+#!/usr/bin/env sh
+set -e
+gh issue list --label noodle --state open --limit 100 \
+  --json number,title,body,labels,url |
+jq -c '.[] | {
+  id: (.number | tostring),
+  title: .title,
+  status: "open",
+  tags: [.labels[].name],
+  priority: (if any(.labels[]; .name=="p1") then 1
+             elif any(.labels[]; .name=="p2") then 2 else 3 end),
+  url: .url,
+  body: (.body // "" | .[0:2000])
+}'
+```
+
+`scripts/noodle/done` — called with the item ID when its order completes:
+
+```sh
+#!/usr/bin/env sh
+# Noodle passes every finished order's ID, not only issue numbers, and a failing done command
+# breaks Noodle's order completion. So close only numbers, and never fail.
+case "$1" in '' | *[!0-9]*) exit 0 ;; esac
+gh issue close "$1" --comment "✅ Completed by Noodle. See the merged commit for details." ||
+  echo "done: could not close issue $1" >&2
+```
+
+```sh
+chmod +x scripts/noodle/sync scripts/noodle/done
+./scripts/noodle/sync | head        # must print JSON lines
+```
+
+Add to `.noodle.toml`:
+
+```toml
+[adapters.backlog]
+skill = "backlog"
+
+[adapters.backlog.scripts]
+sync = "scripts/noodle/sync"
+done = "scripts/noodle/done"
+add = "/home/you/workspace/.shared-adapters/backlog-add"     # required by Noodle, never called
+edit = "/home/you/workspace/.shared-adapters/backlog-edit"
+```
+
+If you use this, change Product to create issues instead of editing `todos.md`:
+
+- `prompts/product.md`: *"Add it to the backlog by creating a GitHub issue with `gh issue create`,
+  labeled `noodle` plus `feature` or `bug`, and `p1`/`p2` for priority. Put the feature doc path
+  in the body."*
+- `config.yaml` → product `allowed_tools`: add `Bash(gh issue create:*)`.
+
+---
+
+## 8. Install and configure agentroom
+
+### 8.1 Get the code onto the VM
+
+Build the installer on your machine, then paste it into the VM terminal (recreates `agentroom/`):
+
+```sh
+cd agentroom && scripts/make-installer.sh     # writes ../install-agentroom.sh
+```
+
+It packs the files git tracks, so `config.yaml`, `.envrc` and runtime state stay behind.
+Rebuild it after every change; an old installer ships old code. Or copy the folder directly:
+`scp -r agentroom you@your-vm:~/`.
+
+### 8.2 Dependencies
+
+Dependencies are pinned in `go.mod` / `go.sum`. Check the build on the VM:
+
+```sh
+cd ~/agentroom
+go test -race ./...
+```
+
+The tests drive the real code against a fake Telegram server and a fake `claude`, so they need
+no tokens.
+
+### 8.3 `config.yaml`
+
+`setup-workspace.sh` writes it on first run, from `config.example.yaml`, with
+`workspace_root` and `state_file` filled in. It leaves `chat_id: 0` and `allowed_users: []`,
+and agentroom refuses to start until you fill both in, so a placeholder can't send it polling
+the wrong group. Also set each agent's `username`. To keep the config elsewhere, set
+`AGENTROOM_CONFIG=<file>` for the scripts and pass the same path to agentroom
+(`go run . <file>`).
+
+```yaml
+chat_id: -1001234567890
+allowed_users: [111111111]               # numeric IDs, not @usernames
+workspace_root: /home/you/workspace      # every direct subfolder = a project
+default_project: s3gate                  # optional
+state_file: /home/you/.agentroom/state.json
+listener: product                        # the bot with privacy mode OFF
+default_agent: ""                        # "" = agents answer only when addressed
+timeout_minutes: 20
+# claude_bin: /home/you/.local/bin/claude   # if `claude` isn't on PATH
+# claude_config_dir: ~/.claude-personal     # Claude account per project, see 10.3
+# project_claude_config_dir:
+#   s3gate: ~/.claude-work
+
+noodle_cmd: ["noodle", "start"]          # how /noodle start launches a loop in a project
+
+agents:
+  product:
+    token_env: TG_PRODUCT_TOKEN
+    username: team_pm_bot                # exact bot username, no @
+    command: pm
+    prompt_file: prompts/product.md
+    allowed_tools: "Read,Grep,Glob,Skill,Edit(docs/**),Write(docs/**),Bash(noodle:*)"
+  engineer:
+    token_env: TG_ENGINEER_TOKEN
+    username: team_eng_bot
+    command: eng
+    prompt_file: prompts/engineer.md
+    allowed_tools: "Read,Grep,Glob,Skill,Bash(git log:*),Bash(git diff:*),Bash(git show:*),Bash(noodle status:*),Bash(noodle worktree list:*)"
+  qa:
+    # Allow the test commands of every stack in your workspace, e.g. Bash(cargo test:*),Bash(npm test:*)
+    token_env: TG_QA_TOKEN
+    username: team_qa_bot
+    command: qa
+    prompt_file: prompts/qa.md
+    allowed_tools: "Read,Grep,Glob,Skill,Bash(go test:*),Bash(go vet:*),Bash(go build:*),Bash(git diff:*),Bash(noodle worktree list:*)"
+```
+
+agentroom refuses to start if `listener` or `default_agent` isn't an agent, or if two agents
+share a `command` or `username` (case-insensitive), or a command clashes with a workspace
+command (`/projects`, `/use`, `/where`, `/new`, `/noodle`, `/reset`).
+
+### 8.4 Role prompts
+
+`prompts/product.md`, `prompts/engineer.md`, `prompts/qa.md` ship with the code. Edit them to
+taste — they're appended to Claude's system prompt for that agent.
+
+### 8.5 Adding a role
+
+A role is a config entry, a prompt file and a bot. No code changes.
+
+1. BotFather: `/newbot`, copy the token. Leave privacy mode **on** (only the listener needs it
+   off). Add the bot to the group; it doesn't need admin.
+2. Add it under `agents:` in `config.yaml`. The key is the role's name:
+   ```yaml
+     devops:
+       token_env: TG_DEVOPS_TOKEN
+       username: team_ops_bot
+       command: ops                     # /ops in chat
+       prompt_file: prompts/devops.md
+       allowed_tools: "Read,Grep,Glob,Skill,Bash(git log:*)"
+   ```
+3. Write `prompts/devops.md` in the shape of `prompts/engineer.md`: who it is, what it does when
+   asked, what it never does.
+4. Add the role to the first line of the other prompts, which list the team.
+5. Export `TG_DEVOPS_TOKEN` (or add it to the service env file) and restart agentroom.
+
+Optional: add `ops - talk to devops` to the listener's `/setcommands`, and add the name to the
+`telegram-post` skill's description if Noodle stages should post as this role.
+
+Keep new roles as advisors with read-only tools, and send real work through Product into the
+Noodle backlog. A chat role that edits the repo works alongside Noodle's worktrees with nothing
+coordinating the two. Approve/Reject replies always come from the `qa` role.
+
+---
+
+## 9. Agent permissions
+
+Each agent runs `claude -p` with the **active project as its working directory**. Rules use
+Claude Code's permission syntax in `allowed_tools` / `disallowed_tools`.
+
+| Rule | Allows |
+|---|---|
+| `Edit(docs/**)` + `Write(docs/**)` | Edit existing + create new files under `docs/` (list both) |
+| `Edit(docs/todos.md)` | One file |
+| `Edit(src/**/*.go)` | Go files under `src/` |
+| `Edit(//home/you/shared/**)` | Absolute path (note the **double slash**) |
+| `Edit(~/notes/**)` | Path in your home folder |
+| `Bash(go test:*)` | Commands starting with `go test` |
+
+Path prefixes: `//path` absolute · `~/path` home · `/path` project root · `path` current folder.
+`Edit(/home/you/…)` with one slash means *inside the project*, not your real home.
+
+**Folders outside the project** need both `add_dirs` and an absolute rule:
+
+```yaml
+  product:
+    add_dirs: ["/home/you/workspace/.shared-specs"]
+    allowed_tools: "...,Edit(//home/you/workspace/.shared-specs/**),Write(//home/you/workspace/.shared-specs/**)"
+```
+
+**Block paths** (deny always wins over allow):
+
+```yaml
+    disallowed_tools: "Edit(docs/secrets/**),Write(docs/secrets/**)"
+```
+
+Limits:
+
+- Headless agents can't ask for approval: **anything not allowed is refused**. If an agent says
+  "permission denied", add the missing rule.
+- `Edit(...)` rules don't restrict shell commands. A broad `Bash` rule could write anywhere —
+  keep Bash rules narrow. For hard isolation, run agentroom as its own Linux user that can only
+  write to `~/workspace`.
+- These rules apply to the chat agents. Noodle's coding agents follow Noodle's settings.
+
+---
+
+## 10. Run it
+
+### 10.1 First run (foreground)
+
+```sh
+cd ~/agentroom
+export TG_PRODUCT_TOKEN='…' TG_ENGINEER_TOKEN='…' TG_QA_TOKEN='…'
+go run . config.yaml
+```
+
+In the group: `/projects` (no Claude call) → then `/pm hello` (Claude call).
+
+### 10.2 As a service (survives logout/reboot)
+
+```sh
+cd ~/agentroom && go build -o agentroom .
+mkdir -p ~/.config/agentroom ~/.config/systemd/user
+cat > ~/.config/agentroom/env <<'EOF'
+TG_PRODUCT_TOKEN=…
+TG_ENGINEER_TOKEN=…
+TG_QA_TOKEN=…
+CLAUDE_CONFIG_DIR=/home/you/.claude-work   # absolute path; omit to use ~/.claude
+EOF
+chmod 600 ~/.config/agentroom/env
+```
+
+`~/.config/systemd/user/agentroom.service`:
+
+```ini
+[Unit]
+Description=agentroom Telegram bots
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/agentroom
+EnvironmentFile=%h/.config/agentroom/env
+Environment=PATH=%h/.local/bin:%h/go/bin:/usr/local/go/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/agentroom/agentroom config.yaml
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+```
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now agentroom
+loginctl enable-linger $USER
+journalctl --user -u agentroom -f
+```
+
+`PATH` must include where `claude` and `noodle` live (`which claude noodle`), or set `claude_bin`.
+
+### 10.3 Which Claude account
+
+Claude Code reads its login, settings and plugins from `CLAUDE_CONFIG_DIR` (default
+`~/.claude`). Each project's chat agents and Noodle loop (and through it, Noodle's agents)
+run on one account, picked in this order:
+
+1. `project_claude_config_dir.<project>` in `config.yaml`
+2. `claude_config_dir` in `config.yaml`
+3. the `CLAUDE_CONFIG_DIR` agentroom itself was started with
+
+```yaml
+claude_config_dir: ~/.claude-personal      # every project not listed below
+project_claude_config_dir:
+  s3gate: ~/.claude-work                   # work repos on the work account
+```
+
+agentroom refuses to start if a listed folder doesn't exist, so a typo can't send agents to a
+signed-out account. `/noodle start` says which account the loop runs on. When nothing is set in
+`config.yaml`, set the variable where agentroom starts:
+
+| How you run agentroom | Where to set it |
+|---|---|
+| Foreground shell | `export CLAUDE_CONFIG_DIR=$HOME/.claude-work` first, or in the project's `.envrc` |
+| systemd service | `CLAUDE_CONFIG_DIR=/home/you/.claude-work` in `~/.config/agentroom/env` (no `$HOME` there) |
+
+Check the account before starting: `CLAUDE_CONFIG_DIR=… claude auth status` should say
+`"loggedIn": true`. That folder also needs pstack installed (4.1).
+
+Noodle loops keep running across agentroom restarts with the account they started with. After
+switching a project's account, `/noodle stop` and `/noodle start` it. Chat sessions belong to
+an account, so each agent starts a fresh session there on its next message.
+
+---
+
+## 11. Using it from Telegram
+
+### Commands
+
+| Command | Does |
+|---|---|
+| `/projects` | List projects (▶ = active, shows which have Noodle running) |
+| `/use <name>` | Switch active project |
+| `/where` | Show active project |
+| `/new <name>` | Create folder + `git init` + `docs/features/`, switch to it |
+| `/noodle start` · `/noodle stop [name]` | Run/stop the Noodle loop for a project |
+| `/pm …` · `/eng …` · `/qa …` | Talk to an agent about the active project |
+| `#name` anywhere in a message | Target that project for this message only |
+| `/reset <agent> …` | Fresh Claude session for those agents (exact names) in the active project |
+
+Each agent keeps a **separate session per project**; contexts never mix. Every agent message is
+prefixed with `[project]`.
+
+### End-to-end example (illustrative)
+
+```
+You:      /use s3gate
+PM bot:   📂 Now working on s3gate
+You:      /noodle start
+PM bot:   🍜 Noodle started for s3gate. Log: …/.agentroom/noodle.log
+
+You:      /pm users need presigned PUT links too, max 10 minutes for the invoices bucket
+Product:  [s3gate] Two questions: allow overwriting an existing key? Content-Type fixed at signing?
+You:      no overwrite, content-type fixed
+Product:  [s3gate] Added #12 Presigned PUT with TTL policy.
+Product:  [s3gate] 📋 Plan for #12 Presigned PUT with TTL policy (docs/features/12-presign-put.md)
+          1. Presign endpoint for PUT with TTL policy, with tests
+          2. Reject overwrites and enforce Content-Type at upload
+          Approve to let Noodle build it.
+          [✅ Approve plan] [✏️ Change]
+You:      tap ✅ Approve plan
+Product:  [s3gate] ✅ Plan #12 approved by @you. Noodle picks it up on its next cycle.
+
+Engineer: [s3gate] Starting #12 · playbook: Feature
+Engineer: [s3gate] #12 committed. go test -race ✓ · s3-compat ✓ (PUT via raw http, 403 after expiry)
+QA:       [s3gate] PASS · Presigned PUT (order 12). Criteria 6/6.
+          [✅ Approve] [❌ Reject]
+You:      tap ✅ Approve
+QA:       [s3gate] ✅ 12 approved by @you. Noodle is merging it.
+
+You:      /eng #kebun-binatang why do idle agents stay at their desk?
+Engineer: [kebun-binatang] The idle timer resets on every heartbeat (src/state.rs:88) …
+```
+
+### Plan approval
+
+Every feature Product writes gets a `## Plan` in its doc: 1 step for a small item, at most 4
+for a large one, each a slice you can test, with no separate steps for tests, types or docs.
+Its backlog line carries `#awaiting-approval`, which keeps Noodle off it.
+
+After the agent run that wrote it, agentroom posts the plan with **✅ Approve plan** and
+**✏️ Change**. Approve removes the tag and Noodle schedules the item on its next cycle. Change
+keeps it held; tell Product what to change (`/pm change plan 12: …`) and the revised plan is
+posted again. Both buttons run inside agentroom and cost no tokens.
+
+How this keeps token use down:
+
+- The plan is written in the same Product call as the feature doc, not in a planning session.
+- Held items never reach Noodle's scheduler, so it spends nothing on them.
+- The whole plan is one build session; each extra stage would re-read the project.
+- QA's multi-model `/interrogate` review runs only for `~large` or `#risky` items.
+
+### Going faster
+
+After a few clean reviews: set `mode = "auto"` in `.noodle.toml` and raise `max_concurrency` above 2
+for features that don't depend on each other.
+
+---
+
+## 12. Runtime: process vs sprites
+
+| | `process` (default) | `sprites` |
+|---|---|---|
+| Where agents run | Your VM (child processes) | Isolated Fly.io cloud VMs |
+| Setup | None | Sprites token + sprite name + GitHub token |
+| Default `max_concurrent` | 4 | 50 |
+| Isolation | Shares your VM | Each agent in its own VM |
+| Cost | Claude usage | Claude usage + Fly.io billing |
+
+```toml
+[runtime]
+default = "process"
+
+[runtime.sprites]
+token_env = "SPRITES_TOKEN"
+sprite_name = "s3gate"
+git_token_env = "GITHUB_TOKEN"
+max_concurrent = 10
+```
+
+**Telegram impact:** agents in a sprite can't write to your VM's outbox, so their updates won't
+reach Telegram. If you use sprites, run `execute` on sprites and **keep `qa` on `process`** (tell
+the scheduler via your `schedule` skill) so QA's verdict and buttons still arrive. Sprites also
+need the repo on GitHub and your toolchain installed inside the sprite.
+
+Recommendation: stay on `process` until your VM is the bottleneck.
+
+---
+
+## 13. Troubleshooting
+
+### agentroom won't start
+
+| Symptom | Fix |
+|---|---|
+| `download go1.26 …: toolchain not available` | The `go` line in `go.mod` needs a patch number: `go 1.26.0`, not `go 1.26` |
+| `env TG_… is empty` | Export tokens in the same shell/user (or use the service env file) |
+| `workspace_root: no such file` | Create it or fix the path |
+| `chat_id and workspace_root are required` | Fill in `chat_id` (step 3); `setup-workspace.sh` leaves it at 0 |
+| `allowed_users is empty` | Add your numeric Telegram user ID (step 3) |
+| `listener "product" is not an agent` | `listener` must match a key under `agents:` |
+| `default_agent "…" is not an agent` | Fix the name or set `default_agent: ""` |
+| `agents X and Y both use /cmd` | Give each agent its own `command` and `username` |
+| `bot …: unauthorized` | Wrong token — test with `getMe` |
+| `Conflict: terminated by other getUpdates` | Another instance or a webhook — stop it / `deleteWebhook` |
+
+### Bots are silent
+
+- PM bot privacy mode: set **Disable**, then **remove and re-add** it to the group, re-admin.
+- `chat_id` changed after a supergroup upgrade → re-fetch.
+- `allowed_users` must be numeric IDs.
+- With `default_agent: ""`, plain messages get no reply — use `/pm …` or `@bot`.
+- Try `/projects` first (it doesn't call Claude).
+
+### Bot replies "⚠️ I hit an error: claude: …"
+
+- `executable file not found` → set `claude_bin` or fix the service `PATH`.
+- Auth error → the account in agentroom's `CLAUDE_CONFIG_DIR` isn't signed in (unset means
+  `~/.claude`). Check with `claude auth status`; see 10.3.
+- "permission denied" on a tool → add the rule to that agent's `allowed_tools`.
+
+### No Engineer/QA updates from Noodle
+
+- Files in `<project>/.agentroom/outbox/` but nothing in Telegram → agentroom isn't running, or
+  that bot isn't in the group. agentroom retries a message Telegram rejects every 2 seconds and
+  holds the later ones back so order is kept.
+- Files in `<project>/.agentroom/outbox/failed/` → the message was unreadable JSON, or Telegram
+  kept rejecting it for 10 minutes. The reason is in agentroom's log. Move a file back into
+  `outbox/` to retry it.
+- No files → the agent didn't find `telegram-post` or `AGENTROOM_OUTBOX`. Check
+  `.agentroom/noodle.log` and the `[skills] paths` in `.noodle.toml`.
+- Using sprites → see section 12.
+
+### Approve / Reject
+
+A tap appends a `merge` or `reject` command to `<project>/.noodle/control.ndjson` (the same
+file Noodle's web UI writes) and waits up to 60 s for Noodle's answer in
+`control-ack.ndjson`. QA then posts the result.
+
+- Nothing happens → your Telegram ID must be in `allowed_users`.
+- `Noodle isn't running for …` → `/noodle start <project>`, then tap again.
+- `no pending review for "…"` → already approved or rejected (a double tap lands here), or
+  the order isn't waiting for review.
+- `hasn't confirmed after 1m0s` → the loop is busy or stuck; check `noodle status` and
+  `.agentroom/noodle.log`.
+
+### Noodle
+
+- Loops keep running when agentroom restarts, and agentroom finds them again through
+  `<project>/.agentroom/noodle.pid`. Under the systemd unit in 10.2, stopping the service
+  also stops the loops (systemd's default `KillMode` stops everything the service started).
+- Fatal config diagnostics → check `.noodle.toml` against the configuration reference.
+- Leftover worktrees → `noodle worktree list`, `noodle worktree prune`.
+- Several loops each take a web UI port, 3000–3009 in start order (see 6.2). Past ten, or when
+  something else holds those ports, `noodle.log` says `no available port` and the loop runs
+  without a UI. Set `[server] enabled = false` or a fixed `port`.
+- Running out of usage → lower `max_concurrency`, `/noodle stop` idle projects.
+
+---
+
+## 14. Things to verify on your setup
+
+These parts are reasonable assumptions that the docs didn't fully confirm:
+
+1. **Environment inheritance** — that agents spawned by Noodle see `AGENTROOM_OUTBOX`. If not,
+   hard-code the outbox path in the `telegram-post` skill.
+2. **QA as a follow-up stage** — that the scheduler runs `qa` right after `execute` in the same
+   order, as its `schedule:` line asks.
+
+---
+
+## 15. Appendix: file map
+
+The skills' full text lives in agentroom's `skills/<name>/SKILL.md`; `setup-workspace.sh` copies
+them into the workspace. agentroom adds the project to button data automatically
+(`approve:<project>:<order-id>`) and tags every message with `[project]` based on which outbox
+it came from.
+
+
+| File | What it does |
+|---|---|
+| `main.go` | Loads config, starts the outbox watcher and the bots |
+| `config.go` | Config schema and validation |
+| `projects.go` | Workspace projects: safe path resolution, list, create |
+| `room.go` | Telegram handling: commands, routing, replies, buttons |
+| `claude.go` | Runs `claude -p` per agent/project with permissions and session resume |
+| `state.go` | Active project, sessions per agent+project, shared transcript |
+| `outbox.go` | Watches every project's outbox and posts messages as the right agent |
+| `noodle.go` | Starts/stops one Noodle loop per project, tracked in `.agentroom/noodle.pid` |
+| `prompts/*.md` | Role prompts for product, engineer, qa |
+| `skills/` | `telegram-post`, `schedule`, `execute` and `qa`, shared by every project |
+| `adapters/` | Noodle backlog adapters that read and tick `docs/todos.md` |
+| `agentroom_test.go` | Behavior tests against a fake Telegram server and a fake `claude` |
+| `scripts/make-installer.sh` | Builds `install-agentroom.sh` from the files git tracks |
+| `scripts/setup-workspace.sh` | Puts shared skills, adapters and the pstack link into the workspace |
+| `scripts/setup-project.sh` | Prepares one project: backlog, spec stub, `.noodle.toml`, ignores |

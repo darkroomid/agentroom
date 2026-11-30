@@ -1,0 +1,9 @@
+# Local config and secrets
+config.yaml
+.envrc
+# Runtime state and build output
+state.json*
+.agentroom/
+/agentroom
+.noodle/
+.worktrees/

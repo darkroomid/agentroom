@@ -1,0 +1,68 @@
+#!/bin/sh
+# Noodle backlog adapter: sync. Prints one JSON line per item in docs/todos.md.
+#
+#   ## Features
+#   12. [ ] [Presigned PUT with TTL policy](features/12-presign-put.md) #feature ~medium
+#   13. [x] Done items have an x #bug
+#
+# A Markdown link keeps its text in the title; the first link to a .md file becomes the
+# item's "plan" (project-relative path), so the scheduler can hand the spec to the agent.
+# #word becomes a tag, ~small|medium|large the estimate. Lines inside ``` fences are ignored.
+# Open items tagged #awaiting-approval are left out: their plan isn't approved yet, so Noodle
+# must not schedule them. agentroom's "Approve plan" button removes the tag.
+# NOODLE_TODOS_FILE overrides the file (default docs/todos.md).
+set -eu
+TODOS_FILE="${NOODLE_TODOS_FILE:-docs/todos.md}"
+[ -f "$TODOS_FILE" ] || exit 0
+
+exec "${AWK:-awk}" -v base="$(dirname "$TODOS_FILE")" '
+function esc(s) {
+	gsub(/\\/, "\\\\", s); gsub(/"/, "\\\"", s); gsub(/\t/, "\\t", s); gsub(/\r/, "", s)
+	return s
+}
+function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
+function planPath(url) {
+	sub(/#.*/, "", url); sub(/^\.\//, "", url)
+	if (url !~ /\.md$/ || url ~ /^[A-Za-z][A-Za-z0-9+.-]*:/) return ""
+	if (url ~ /^\//) return substr(url, 2)              # repo-root link
+	if (base == "." || index(url, base "/") == 1) return url
+	return base "/" url                                  # relative to the todos file
+}
+/^[ \t]*```/ { fence = !fence; next }
+fence { next }
+/^## / { section = trim(substr($0, 4)); next }
+match($0, /^[0-9]+\. \[[ xX]\] /) {
+	rest = substr($0, RLENGTH + 1)
+	id = $0; sub(/\..*/, "", id)
+	mark = substr($0, index($0, "[") + 1, 1)
+	plan = ""
+	while (match(rest, /\[[^]]*\]\([^)]*\)/)) {          # [text](url) -> text
+		link = substr(rest, RSTART, RLENGTH)
+		i = index(link, "](")
+		text = substr(link, 2, i - 2)
+		url = substr(link, i + 2, length(link) - i - 2)
+		if (plan == "") plan = planPath(url)
+		rest = substr(rest, 1, RSTART - 1) text substr(rest, RSTART + RLENGTH)
+	}
+	tags = ""; held = 0
+	while (match(rest, /(^|[ \t])#[A-Za-z0-9_-]+/)) {
+		tag = substr(rest, RSTART, RLENGTH); sub(/^[ \t]*#/, "", tag)
+		if (tag == "awaiting-approval") held = 1
+		tags = tags (tags == "" ? "" : ",") "\"" esc(tag) "\""
+		rest = substr(rest, 1, RSTART - 1) " " substr(rest, RSTART + RLENGTH)
+	}
+	estimate = ""
+	if (match(rest, /~(small|medium|large)/)) {
+		estimate = substr(rest, RSTART + 1, RLENGTH - 1)
+		rest = substr(rest, 1, RSTART - 1) substr(rest, RSTART + RLENGTH)
+	}
+	if (held && mark == " ") next   # plan not approved yet: Noodle must not see it
+	title = trim(rest); gsub(/[ \t]+/, " ", title)
+	printf "{\"id\":\"%s\",\"title\":\"%s\",\"status\":\"%s\"", id, esc(title), (mark == " " ? "open" : "done")
+	if (section != "") printf ",\"section\":\"%s\"", esc(section)
+	printf ",\"tags\":[%s]", tags
+	if (estimate != "") printf ",\"estimate\":\"%s\"", estimate
+	if (plan != "") printf ",\"plan\":\"%s\"", esc(plan)
+	printf "}\n"
+}
+' "$TODOS_FILE"

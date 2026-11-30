@@ -1,0 +1,49 @@
+chat_id: -1001234567890        # your group's ID
+allowed_users: [111111111]     # Telegram user IDs allowed to command the agents
+workspace_root: /home/you/workspace   # every direct subfolder is a project the bots can work on
+default_project: s3gate        # active project on first start (optional)
+state_file: /home/you/.agentroom/state.json
+listener: product              # this bot receives group messages (privacy mode OFF)
+default_agent: ""              # "" = only answer when addressed
+timeout_minutes: 20
+
+# Which Claude account (Claude Code config folder) each project uses, for its chat agents and
+# its Noodle loop. Leave both out to use agentroom's own CLAUDE_CONFIG_DIR.
+# claude_config_dir: ~/.claude-personal     # default for every project
+# project_claude_config_dir:                # per-project overrides
+#   s3gate: ~/.claude-work
+
+# How agentroom starts a Noodle loop in a project (/noodle start).
+noodle_cmd: ["noodle", "start"]
+# Approve/Reject buttons talk to the loop directly, so Noodle's web UI is optional.
+# To turn it off, put `[server]` / `enabled = false` in each project's .noodle.toml.
+
+# Permissions use Claude Code's rule syntax. Each agent runs with the project folder
+# as its working directory, so relative paths point inside the current project.
+#   Edit(docs/**)                  docs/ in the current project (any depth)
+#   Edit(//home/you/shared/**)     absolute path (note the double slash)
+#   Edit(~/notes/**)               path in your home folder
+# A folder OUTSIDE the project also needs add_dirs, or Claude Code won't touch it.
+# disallowed_tools always wins over allowed_tools.
+agents:
+  product:
+    token_env: TG_PRODUCT_TOKEN
+    username: team_pm_bot
+    command: pm
+    prompt_file: prompts/product.md
+    allowed_tools: "Read,Grep,Glob,Skill,Edit(docs/**),Write(docs/**),Bash(noodle:*)"
+    disallowed_tools: "Edit(docs/secrets/**),Write(docs/secrets/**)"
+    # add_dirs: ["/home/you/workspace/.shared-specs"]   # then allow Edit(//home/you/workspace/.shared-specs/**)
+  engineer:
+    token_env: TG_ENGINEER_TOKEN
+    username: team_eng_bot
+    command: eng
+    prompt_file: prompts/engineer.md
+    allowed_tools: "Read,Grep,Glob,Skill,Bash(git log:*),Bash(git diff:*),Bash(git show:*),Bash(noodle status:*),Bash(noodle worktree list:*)"
+  qa:
+    # Allow the test commands of every stack in your workspace, e.g. Bash(cargo test:*),Bash(npm test:*)
+    token_env: TG_QA_TOKEN
+    username: team_qa_bot
+    command: qa
+    prompt_file: prompts/qa.md
+    allowed_tools: "Read,Grep,Glob,Skill,Bash(go test:*),Bash(go vet:*),Bash(go build:*),Bash(git diff:*),Bash(noodle worktree list:*)"
