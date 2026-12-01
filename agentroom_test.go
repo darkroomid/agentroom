@@ -10,9 +10,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -21,12 +23,14 @@ import (
 	"github.com/go-telegram/bot/models"
 )
 
-// fakeTelegram records sendMessage texts. When failing is set it rejects them.
+// fakeTelegram records sendMessage texts and setMyCommands calls. When failing is set
+// it rejects both.
 type fakeTelegram struct {
-	mu      sync.Mutex
-	failing bool
-	sent    []string
-	markups []string // reply_markup of each sent message ("" if none)
+	mu         sync.Mutex
+	failing    bool
+	sent       []string
+	markups    []string            // reply_markup of each sent message ("" if none)
+	myCommands []map[string]string // form fields of each setMyCommands call
 }
 
 func (f *fakeTelegram) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -34,13 +38,17 @@ func (f *fakeTelegram) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	switch {
-	case strings.HasSuffix(r.URL.Path, "/sendMessage") && f.failing:
+	case (strings.HasSuffix(r.URL.Path, "/sendMessage") || strings.HasSuffix(r.URL.Path, "/setMyCommands")) && f.failing:
 		w.WriteHeader(http.StatusBadRequest)
 		w.Write([]byte(`{"ok":false,"error_code":400,"description":"Bad Request: boom"}`))
 	case strings.HasSuffix(r.URL.Path, "/sendMessage"):
 		f.sent = append(f.sent, r.FormValue("text"))
 		f.markups = append(f.markups, r.FormValue("reply_markup"))
 		w.Write([]byte(`{"ok":true,"result":{"message_id":1,"date":0,"chat":{"id":1,"type":"group"}}}`))
+	case strings.HasSuffix(r.URL.Path, "/setMyCommands"):
+		f.myCommands = append(f.myCommands, map[string]string{
+			"commands": r.FormValue("commands"), "scope": r.FormValue("scope")})
+		w.Write([]byte(`{"ok":true,"result":true}`))
 	default:
 		w.Write([]byte(`{"ok":true,"result":true}`))
 	}
@@ -427,6 +435,7 @@ func TestReviewReachesRealNoodle(t *testing.T) {
 	}
 	os.WriteFile(filepath.Join(dir, ".noodle.toml"), []byte("[server]\nenabled = false\n"), 0o644)
 	h.room.cfg.NoodleCmd = []string{"noodle", "start"}
+	t.Setenv("PATH", h.bin+string(os.PathListSeparator)+os.Getenv("PATH")) // its agents get the fake claude, not a paid one
 	startLoop(t, h)
 
 	start := time.Now()
@@ -459,9 +468,12 @@ func startLoop(t *testing.T, h *harness) {
 	if _, err := h.room.loops.Start(h.project); err != nil {
 		t.Fatal(err)
 	}
+	dir, outbox, _ := h.room.loops.paths(h.project)
+	pid := loopPID(dir, outbox)
 	t.Cleanup(func() {
 		h.room.loops.Stop(h.project)
 		waitFor(t, "the loop has stopped", func() bool { return !h.room.loops.Running(h.project) })
+		_ = syscall.Kill(-pid, syscall.SIGKILL) // Stop's own kill timer dies with the test binary
 	})
 }
 
@@ -1110,5 +1122,58 @@ func TestStagesWaitingForReviewAreAnnouncedOnce(t *testing.T) {
 	got = reviews()
 	if len(got) != 2 || !strings.Contains(got[1], "uncommitted changes") {
 		t.Fatalf("after a redo and one failed send, reviews = %q", got)
+	}
+}
+
+func TestStartupRegistersTheCommandMenu(t *testing.T) {
+	h := newHarness(t)
+	h.room.cfg.ChatID = -100123
+	h.room.cfg.Agents = map[string]*AgentConfig{
+		"product":  {Name: "product", Command: "pm"},
+		"engineer": {Name: "engineer", Command: "eng"},
+		"qa":       {Name: "qa", Command: "qa"},
+		"silent":   {Name: "silent"}, // no command: not in the menu
+	}
+
+	h.room.RegisterCommands(context.Background())
+
+	if len(h.tg.myCommands) != 1 {
+		t.Fatalf("setMyCommands calls = %d, want 1", len(h.tg.myCommands))
+	}
+	call := h.tg.myCommands[0]
+	var got []models.BotCommand
+	if err := json.Unmarshal([]byte(call["commands"]), &got); err != nil {
+		t.Fatalf("commands %q: %v", call["commands"], err)
+	}
+	want := []models.BotCommand{
+		{Command: "projects", Description: "List projects in the workspace"},
+		{Command: "use", Description: "Switch the active project: /use <name>"},
+		{Command: "where", Description: "Show the active project"},
+		{Command: "new", Description: "Create a new project: /new <name>"},
+		{Command: "noodle", Description: "Noodle status, or start/stop it: /noodle start|stop [project]"},
+		{Command: "reset", Description: "Give an agent a fresh session: /reset <agent>"},
+		{Command: "eng", Description: "Ask the engineer agent"},
+		{Command: "pm", Description: "Ask the product agent"},
+		{Command: "qa", Description: "Ask the qa agent"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("commands =\n%+v\nwant\n%+v", got, want)
+	}
+	var scope struct {
+		Type   string `json:"type"`
+		ChatID int64  `json:"chat_id"`
+	}
+	if err := json.Unmarshal([]byte(call["scope"]), &scope); err != nil || scope.Type != "chat" || scope.ChatID != -100123 {
+		t.Errorf("scope = %q, want chat scope for -100123", call["scope"])
+	}
+}
+
+func TestFailedCommandMenuDoesNotStopAgentroom(t *testing.T) {
+	h := newHarness(t)
+	h.tg.setFailing(true)
+	h.room.RegisterCommands(context.Background()) // must log and return, not panic or exit
+	h.tg.setFailing(false)
+	if err := h.room.Send(context.Background(), "product", "still here", nil, 0); err != nil {
+		t.Fatalf("room unusable after setMyCommands failed: %v", err)
 	}
 }

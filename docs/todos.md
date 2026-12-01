@@ -1,8 +1,9 @@
 # Todos
 
-<!-- next-id: 2 -->
+<!-- next-id: 3 -->
 
 ## Features
-1. [ ] [Register bot commands on startup](features/1-register-bot-commands.md) #feature ~small
+1. [x] [Register bot commands on startup](features/1-register-bot-commands.md) #feature ~small
 
 ## Bugs
+2. [ ] [Command beats @mention when routing](features/2-command-beats-mention-routing.md) #bug ~small

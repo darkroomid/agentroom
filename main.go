@@ -29,7 +29,8 @@ func main() {
 		log.Fatalf("room: %v", err)
 	}
 
-	go room.WatchOutbox(ctx) // messages written by Noodle agents -> Telegram
+	room.RegisterCommands(ctx) // the group's "/" menu
+	go room.WatchOutbox(ctx)   // messages written by Noodle agents -> Telegram
 	log.Printf("agentroom running for chat %d", cfg.ChatID)
 	room.Listen(ctx) // blocks: long-polls the listener bot
 }

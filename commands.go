@@ -1,0 +1,45 @@
+package main
+
+import (
+	"context"
+	"log"
+	"sort"
+
+	"github.com/go-telegram/bot"
+	"github.com/go-telegram/bot/models"
+)
+
+// workspaceCommands are the commands the listener bot answers itself, in menu order.
+var workspaceCommands = []models.BotCommand{
+	{Command: "projects", Description: "List projects in the workspace"},
+	{Command: "use", Description: "Switch the active project: /use <name>"},
+	{Command: "where", Description: "Show the active project"},
+	{Command: "new", Description: "Create a new project: /new <name>"},
+	{Command: "noodle", Description: "Noodle status, or start/stop it: /noodle start|stop [project]"},
+	{Command: "reset", Description: "Give an agent a fresh session: /reset <agent>"},
+}
+
+// botCommands is the "/" menu: the workspace commands, then one entry per agent
+// that has a command, sorted by command.
+func botCommands(cfg *Config) []models.BotCommand {
+	var agents []models.BotCommand
+	for name, a := range cfg.Agents {
+		if a.Command != "" {
+			agents = append(agents, models.BotCommand{Command: a.Command, Description: "Ask the " + name + " agent"})
+		}
+	}
+	sort.Slice(agents, func(i, j int) bool { return agents[i].Command < agents[j].Command })
+	return append(append([]models.BotCommand(nil), workspaceCommands...), agents...)
+}
+
+// RegisterCommands sets the listener bot's "/" menu for the group chat. A failure
+// only costs the menu, so it is logged and agentroom keeps running.
+func (r *Room) RegisterCommands(ctx context.Context) {
+	_, err := r.bots[r.cfg.Listener].SetMyCommands(ctx, &bot.SetMyCommandsParams{
+		Commands: botCommands(r.cfg),
+		Scope:    &models.BotCommandScopeChat{ChatID: r.cfg.ChatID},
+	})
+	if err != nil {
+		log.Printf("setMyCommands: %v", err)
+	}
+}
