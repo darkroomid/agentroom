@@ -7,4 +7,4 @@
 3. [ ] [/todos command: backlog status in Telegram](features/3-todos-command.md) #feature ~small
 
 ## Bugs
-2. [ ] [Command beats @mention when routing](features/2-command-beats-mention-routing.md) #bug ~small
+2. [x] [Command beats @mention when routing](features/2-command-beats-mention-routing.md) #bug ~small
