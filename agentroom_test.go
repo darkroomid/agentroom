@@ -1151,6 +1151,7 @@ func TestStartupRegistersTheCommandMenu(t *testing.T) {
 		{Command: "where", Description: "Show the active project"},
 		{Command: "new", Description: "Create a new project: /new <name>"},
 		{Command: "noodle", Description: "Noodle status, or start/stop it: /noodle start|stop [project]"},
+		{Command: "todos", Description: "Show the backlog: /todos [project]"},
 		{Command: "reset", Description: "Give an agent a fresh session: /reset <agent>"},
 		{Command: "eng", Description: "Ask the engineer agent"},
 		{Command: "pm", Description: "Ask the product agent"},
@@ -1200,5 +1201,69 @@ func TestCommandBeatsMentionWhenRouting(t *testing.T) {
 				t.Fatalf("route(%q) = %q on try %d, want %q", text, got, i, want)
 			}
 		}
+	}
+}
+
+func TestTodosCommandShowsTheBacklog(t *testing.T) {
+	h := newHarness(t)
+	h.room.cfg.AllowedUsers = []int64{7}
+	dir, _ := h.room.cfg.ProjectDir(h.project)
+	other := filepath.Join(h.room.cfg.WorkspaceRoot, "other")
+	os.MkdirAll(filepath.Join(other, "docs"), 0o755)
+	os.WriteFile(filepath.Join(other, "docs", "todos.md"), []byte("# Todos\n\n## Features\n"), 0o644)
+	say := func(text string) string {
+		h.room.onMessage(context.Background(), &models.Message{ID: 1, Chat: models.Chat{ID: 1},
+			From: &models.User{ID: 7, Username: "me"}, Text: text})
+		msgs := h.tg.messages()
+		if len(msgs) == 0 {
+			t.Fatalf("%q got no reply", text)
+		}
+		return msgs[len(msgs)-1]
+	}
+
+	if got := say("/todos"); got != "No active project. Use /use <name> first." {
+		t.Errorf("no active project: %q", got)
+	}
+
+	h.room.state.SetActive(h.project)
+	if got := say("/todos"); !strings.Contains(got, "proj has no docs/todos.md") {
+		t.Errorf("missing todos.md: %q", got)
+	}
+
+	os.MkdirAll(filepath.Join(dir, "docs"), 0o755)
+	os.WriteFile(filepath.Join(dir, "docs", "todos.md"), []byte("# Todos\n\n<!-- next-id: 8 -->\n\n## Features\n"+
+		"1. [x] [Register bot commands](features/1-register.md) #feature ~small\n"+
+		"3. [ ] [Export CSV](features/3-export.md) #feature ~medium #awaiting-approval\n"+
+		"4. [ ] Approved one #feature ~small\n"+
+		"```\n9. [ ] not a real item\n```\n"+
+		"## Bugs\n"+
+		"2. [ ] [Command beats mention](features/2-cmd.md) #bug ~small\n"+
+		"5. [x] Old crash #bug\n"+
+		"6. [ ] Untagged chore\n"), 0o644)
+	want := "📋 Backlog for proj\n\n" +
+		"Awaiting approval\n3. Export CSV #feature\n\n" +
+		"Queued\n4. Approved one #feature\n2. Command beats mention #bug\n6. Untagged chore\n\n" +
+		"Done\n1. Register bot commands #feature\n5. Old crash #bug"
+	for _, text := range []string{"/todos", "/todos@pm_bot", "/todos proj", "/todos #proj", "/todos@pm_bot #proj", "/todos please for #proj"} {
+		if got := say(text); got != want {
+			t.Errorf("%s:\n%s\nwant\n%s", text, got, want)
+		}
+	}
+
+	if got := say("/todos other"); got != "📋 The other backlog has no items." {
+		t.Errorf("empty backlog: %q", got)
+	}
+	if got := say("/todos nope"); !strings.Contains(got, `project "nope" not found`) {
+		t.Errorf("unknown project: %q", got)
+	}
+	if h.prompts() != "" {
+		t.Errorf("/todos called Claude:\n%s", h.prompts())
+	}
+}
+
+func TestTodosGroupsOnlyNonEmptySections(t *testing.T) {
+	got := formatBacklog("p", []backlogItem{{ID: "1", Title: "Done thing", Kind: "#bug", Stage: stageDone}})
+	if got != "📋 Backlog for p\n\nDone\n1. Done thing #bug" {
+		t.Errorf("got %q", got)
 	}
 }

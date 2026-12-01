@@ -108,6 +108,9 @@ func (r *Room) onMessage(ctx context.Context, m *models.Message) {
 	case "/noodle":
 		r.noodleCmd(ctx, arg, m.ID)
 		return
+	case "/todos":
+		r.todosCmd(ctx, arg, text, m.ID)
+		return
 	}
 
 	project := r.state.ActiveProject()

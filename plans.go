@@ -40,6 +40,12 @@ func hasAwaitingTag(line string) bool {
 	return false
 }
 
+// itemTitle is an item's text with links reduced to their text and #tags and ~estimates removed.
+func itemTitle(text string) string {
+	text = mdLink.ReplaceAllString(text, "$1")
+	return strings.Join(strings.Fields(tagWord.ReplaceAllString(text, " ")), " ")
+}
+
 // pendingPlans lists open items tagged #awaiting-approval, with each one's plan steps.
 func pendingPlans(dir string) []pendingPlan {
 	raw, err := os.ReadFile(todosPath(dir))
@@ -57,8 +63,7 @@ func pendingPlans(dir string) []pendingPlan {
 		if l := mdLink.FindStringSubmatch(rest); l != nil && strings.HasSuffix(l[2], ".md") {
 			p.Doc = filepath.ToSlash(filepath.Join("docs", strings.TrimPrefix(l[2], "docs/")))
 		}
-		rest = mdLink.ReplaceAllString(rest, "$1")
-		p.Title = strings.Join(strings.Fields(tagWord.ReplaceAllString(rest, " ")), " ")
+		p.Title = itemTitle(rest)
 		if p.Doc != "" {
 			p.Steps = planSection(filepath.Join(dir, p.Doc))
 		}
