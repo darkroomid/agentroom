@@ -1177,3 +1177,28 @@ func TestFailedCommandMenuDoesNotStopAgentroom(t *testing.T) {
 		t.Fatalf("room unusable after setMyCommands failed: %v", err)
 	}
 }
+
+func TestCommandBeatsMentionWhenRouting(t *testing.T) {
+	h := newHarness(t)
+	h.room.cfg.DefaultAgent = "product"
+	h.room.cfg.Agents = map[string]*AgentConfig{
+		"product":  {Name: "product", Command: "pm", Username: "pm_bot"},
+		"engineer": {Name: "engineer", Command: "eng", Username: "eng_bot"},
+		"qa":       {Name: "qa", Command: "qa", Username: "qa_bot"},
+	}
+	cases := map[string]string{
+		"/eng@pm_bot fix it":   "engineer",
+		"/ENG@PM_Bot":          "engineer",
+		"/qa@pm_bot check":     "qa",
+		"hey @eng_bot fix it":  "engineer",
+		"/unknown @qa_bot yes": "qa",
+		"just chatting":        "product",
+	}
+	for text, want := range cases {
+		for i := 0; i < 200; i++ {
+			if got := h.room.route(text); got != want {
+				t.Fatalf("route(%q) = %q on try %d, want %q", text, got, i, want)
+			}
+		}
+	}
+}

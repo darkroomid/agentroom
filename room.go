@@ -260,7 +260,9 @@ func (r *Room) noodleCmd(ctx context.Context, arg string, replyTo int) {
 	}
 }
 
-// route picks the addressed agent: /pm, /eng, /qa or an @mention. Else the default agent.
+// route picks the addressed agent: /pm, /eng, /qa, else an @mention, else the default agent.
+// Commands are checked first because Telegram appends the listener bot's @username to a
+// command tapped from the "/" menu ("/eng@pm_bot").
 func (r *Room) route(text string) string {
 	lower := strings.ToLower(text)
 	cmd, _ := splitCommand(lower)
@@ -268,6 +270,8 @@ func (r *Room) route(text string) string {
 		if a.Command != "" && cmd == "/"+a.Command {
 			return name
 		}
+	}
+	for name, a := range r.cfg.Agents {
 		if a.Username != "" && strings.Contains(lower, "@"+strings.ToLower(a.Username)) {
 			return name
 		}
