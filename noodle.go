@@ -68,6 +68,11 @@ func (l *Loops) Start(project string) (string, error) {
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) // untracked loops are worse than none
 		return "", fmt.Errorf("record noodle pid: %w", err)
 	}
+	// Until the child has exec'd, /proc still shows agentroom's own environment, so loopPID
+	// can't recognize the loop yet. Return once it can, so Running is true right after Start.
+	for deadline := time.Now().Add(2 * time.Second); loopPID(dir, outbox) == 0 && time.Now().Before(deadline); {
+		time.Sleep(5 * time.Millisecond)
+	}
 	return logPath, nil
 }
 
