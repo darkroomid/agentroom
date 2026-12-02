@@ -1,6 +1,6 @@
 # Todos
 
-<!-- next-id: 8 -->
+<!-- next-id: 14 -->
 
 ## Features
 1. [x] [Register bot commands on startup](features/1-register-bot-commands.md) #feature ~small
@@ -12,3 +12,9 @@
 ## Bugs
 2. [x] [Command beats @mention when routing](features/2-command-beats-mention-routing.md) #bug ~small
 7. [x] [/todos is reserved like the other workspace commands](features/7-reserve-todos-command.md) #bug ~small
+8. [x] [A read-only turn loads a safe account with its skills](features/8-read-only-turn-loads-safe-account.md) #bug ~small
+9. [x] [A read-only turn runs the project's hooks](features/9-read-only-turn-runs-project-hooks.md) #bug ~small
+10. [x] [A read-only turn gets every instruction file the project loads](features/10-read-only-turn-instruction-files.md) #bug ~medium
+11. [x] [A duplicate handoff is dropped only within its chain](features/11-duplicate-handoff-per-chain.md) #bug ~small
+12. [x] [Answers stay in the forum topic they were asked in](features/12-answers-stay-in-their-topic.md) #bug ~small
+13. [x] [Shutdown waits for the turns the outbox started](features/13-shutdown-waits-for-outbox-turns.md) #bug ~small

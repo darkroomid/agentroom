@@ -132,7 +132,8 @@ leftover `<…>` placeholder, extra slash or whitespace).
 ## 3. Create the group and get IDs
 
 1. Create a group; add yourself and all three bots.
-2. **Don't enable Topics** (agentroom doesn't post into topics; everything would land in "General").
+2. **Topics are optional.** An agent answers in the topic you asked in, but outbox posts and plan
+   and review announcements land in "General".
 3. Make the **PM bot an admin**.
 4. **Only now**, send a test message in the group and fetch updates
    (agentroom must *not* be running, or it will consume them):
@@ -691,27 +692,37 @@ prefixed with `[project]`.
   agent, even with `default_agent` set. The agent sees the message you replied to, quoted.
   In a group with Topics on, Telegram marks each message in a topic as a reply to the topic's
   first message. agentroom ignores that mark, so a plain message in a topic goes to
-  `default_agent`.
+  `default_agent`. An agent posts its answer in the topic of the message it replies to, so the
+  answer and any handoff it starts stay in your topic. Outbox posts and plan and review
+  announcements reply to no message, so they go to "General".
 - **Agents can hand a question to each other.** When an agent's reply @mentions another agent's
   bot, agentroom runs that agent next, with the reply in its new messages. Telegram never shows
   one bot's messages to another, so agentroom passes them on itself. An agent that mentions
   itself starts nothing. A chain stops after 2 handoffs. Messages posted through the outbox
   hand off too. A file that an agent or Noodle writes there starts a new chain. A reply that
   agentroom retries through the outbox after a failed send still counts toward its chain's 2
-  handoffs. The same text from the same agent reaches a given agent at most once a minute, and
-  the group gets at most 6 handoffs a minute.
+  handoffs. A person's message starts a chain too. Within one chain, the same text from the same
+  agent reaches a given agent at most once a minute, so two requests that lead to the same
+  question both hand it off. The group gets at most 6 handoffs a minute.
 - **A turn that another agent started is read-only.** For that turn agentroom keeps only these
   `allowed_tools` entries: `Read`, `Grep`, `Glob`, `Skill`, and the `Bash` rules for `git log`,
   `git diff`, `git show`, `git status`, `noodle status`, `noodle worktree list`, `go test` and
   `go vet`. It drops every other entry, including ones it doesn't recognize, and denies `Edit`,
   `Write` and `NotebookEdit`. If the request needs a change, the agent says that a person has
-  to ask for it. Allow rules from Claude settings files don't apply on that turn. agentroom
-  passes the account's `settings.json` (plugins, hooks, model) and every deny rule from the
-  account's and the project's settings files, but no allow rules and no permission mode.
-  Skills in the account's `skills/` folder and skills that come with your claude.ai account
-  don't load on that turn. Claude Code loads CLAUDE.md only with the project's settings, so
-  agentroom adds the account's `CLAUDE.md` and the project's `CLAUDE.md` and
-  `.claude/CLAUDE.md` to the system prompt itself. `@imports` inside them are not followed.
+  to ask for it. The turn skips the project's settings files, so their allow rules don't apply.
+  agentroom passes their deny rules and hooks to the turn itself.
+- **A read-only turn loads your account when its settings can't add tools.** If the account's
+  `settings.json` has no allow rules and no `defaultMode`, or doesn't exist, Claude Code loads
+  the account's settings, skills, `CLAUDE.md` and rules as usual. Otherwise the turn skips the
+  account's settings too, account skills don't load, and agentroom logs that. agentroom then
+  passes the account's `settings.json` without its allow rules and permission mode, and adds
+  the account's `CLAUDE.md` and `rules/*.md` to the system prompt. To get account skills on
+  these turns, keep allow rules out of the account's `settings.json`.
+- **A read-only turn gets the project's instruction files.** Claude Code loads them only with
+  the project's settings, so agentroom adds them to the system prompt: `CLAUDE.md` in each
+  parent folder, the project's `CLAUDE.md`, `.claude/CLAUDE.md` and `CLAUDE.local.md`, and each
+  `.claude/rules/**/*.md` without `paths:` in its frontmatter. It follows `@path` imports in
+  them the way Claude Code does, up to 5 deep. An `@mention` that names no file stays text.
 
 ### End-to-end example (illustrative)
 
