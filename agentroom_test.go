@@ -1783,9 +1783,16 @@ func TestHandedOffAnswerRepliesToThePostThatAskedIt(t *testing.T) {
 }
 
 // sameJSON reports whether raw holds the same JSON value as want.
+// sameJSON compares a read-only turn's --settings with want, leaving out the sandbox block,
+// which TestReadOnlyTurnRunsShellInASandbox checks.
 func sameJSON(raw []byte, want string) bool {
-	var got, w any
-	return json.Unmarshal(raw, &got) == nil && json.Unmarshal([]byte(want), &w) == nil && reflect.DeepEqual(got, w)
+	var got map[string]any
+	var w any
+	if json.Unmarshal(raw, &got) != nil || json.Unmarshal([]byte(want), &w) != nil {
+		return false
+	}
+	delete(got, "sandbox")
+	return reflect.DeepEqual(any(got), w)
 }
 
 // readOnlyTurn runs product as handed off by engineer and returns the --setting-sources value,
@@ -1987,5 +1994,37 @@ func TestShutdownWaitsForAHandoffTheOutboxStarted(t *testing.T) {
 		}
 	case <-time.After(15 * time.Second):
 		t.Fatal("Listen didn't return within 15s of shutdown")
+	}
+}
+
+func TestReadOnlyTurnRunsShellInASandbox(t *testing.T) {
+	h := newHarness(t)
+	t.Setenv("GOCACHE", "/cache/go-build")
+	account := t.TempDir()
+	h.room.cfg.ClaudeConfigDir = account
+	h.room.cfg.Agents["product"].AddDirs = []string{"/shared/specs"}
+	proj, _ := h.room.cfg.ProjectDir(h.project)
+
+	sources, settings, _ := h.readOnlyTurn()
+	var got struct {
+		Sandbox map[string]any `json:"sandbox"`
+	}
+	json.Unmarshal(settings, &got)
+	want := map[string]any{
+		"enabled": true, "failIfUnavailable": true, "allowUnsandboxedCommands": false, "autoAllowBashIfSandboxed": false,
+		"filesystem": map[string]any{"denyWrite": []any{proj, "/shared/specs"}, "allowWrite": []any{"/cache/go-build"}},
+	}
+	if !reflect.DeepEqual(got.Sandbox, want) {
+		t.Errorf("read-only turn's sandbox = %v, want %v", got.Sandbox, want)
+	}
+	if sources != "user" {
+		t.Errorf("an account without settings should still load as the user source, got %q", sources)
+	}
+
+	// An account with its own sandbox settings could widen the write paths, so agentroom
+	// stops Claude Code from loading it.
+	os.WriteFile(filepath.Join(account, "settings.json"), []byte(`{"sandbox":{"filesystem":{"allowWrite":["."]}}}`), 0o644)
+	if sources, _, _ := h.readOnlyTurn(); sources != "" {
+		t.Errorf("an account with sandbox settings loaded as source %q, want none", sources)
 	}
 }

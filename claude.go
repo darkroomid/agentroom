@@ -50,7 +50,7 @@ func AskClaude(ctx context.Context, cfg *Config, a *AgentConfig, project, sessio
 	var readOnly []string
 	if a.ReadOnly {
 		account := accountDir(cfg, project)
-		settings, accountSafe, err := readOnlySettings(account, dir)
+		settings, accountSafe, err := readOnlySettings(account, dir, a.AddDirs)
 		if err != nil {
 			return out, err
 		}
@@ -115,7 +115,7 @@ func AskClaude(ctx context.Context, cfg *Config, a *AgentConfig, project, sessio
 // so it can't add tools. A missing file is safe. An unsafe one goes into the JSON without its
 // allow rules and permission mode. The JSON also carries every deny rule and hook of the
 // project's settings files, which the turn doesn't load, so --allowedTools alone decides what may run.
-func readOnlySettings(account, dir string) (string, bool, error) {
+func readOnlySettings(account, dir string, addDirs []string) (string, bool, error) {
 	settings := map[string]any{}
 	deny := []any{}
 	hooks := map[string][]any{} // event -> its hooks, from each file in turn
@@ -137,7 +137,8 @@ func readOnlySettings(account, dir string) (string, bool, error) {
 		if i == 0 {
 			allow, _ := p["allow"].([]any)
 			_, mode := p["defaultMode"]
-			if accountSafe = len(allow) == 0 && !mode; accountSafe {
+			_, sandbox := s["sandbox"] // its write paths would merge with the sandbox below
+			if accountSafe = len(allow) == 0 && !mode && !sandbox; accountSafe {
 				continue // Claude Code loads it
 			}
 			settings = s
@@ -152,11 +153,37 @@ func readOnlySettings(account, dir string) (string, bool, error) {
 		}
 	}
 	settings["permissions"] = map[string]any{"deny": deny}
+	settings["sandbox"] = readOnlySandbox(dir, addDirs)
 	if len(hooks) > 0 {
 		settings["hooks"] = hooks
 	}
 	raw, err := json.Marshal(settings)
 	return string(raw), accountSafe, err
+}
+
+// readOnlySandbox runs a read-only turn's shell commands where they can't write to the project
+// or the agent's add_dirs, so a test or a flag like `git diff --output` can't change files.
+// Go's build cache stays writable for `go test`. Without bubblewrap the turn fails instead of
+// running unsandboxed, and the sandbox never approves a command --allowedTools doesn't.
+// Paths are absolute: Claude Code resolves a relative path in inline --settings JSON against
+// its own temp folder, not the project, so "." would leave the project writable.
+func readOnlySandbox(dir string, addDirs []string) map[string]any {
+	deny := []any{dir}
+	for _, d := range addDirs {
+		deny = append(deny, expandHome(d))
+	}
+	cache := os.Getenv("GOCACHE")
+	if cache == "" {
+		if d, err := os.UserCacheDir(); err == nil {
+			cache = filepath.Join(d, "go-build")
+		}
+	}
+	fs := map[string]any{"denyWrite": deny}
+	if cache != "" {
+		fs["allowWrite"] = []any{cache}
+	}
+	return map[string]any{"enabled": true, "failIfUnavailable": true, "allowUnsandboxedCommands": false,
+		"autoAllowBashIfSandboxed": false, "filesystem": fs}
 }
 
 // accountDir is the Claude Code config folder the project's agents run on.
