@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -19,6 +20,8 @@ type AgentConfig struct {
 	DisallowedTools string   `yaml:"disallowed_tools"` // passed to claude --disallowedTools (deny wins)
 	AddDirs         []string `yaml:"add_dirs"`         // extra folders outside the project (claude --add-dir)
 	Token           string   `yaml:"-"`
+	ID              int64    `yaml:"-"` // the bot's user ID, the token's "<bot id>:" prefix
+	ReadOnly        bool     `yaml:"-"` // a turn another agent started: ignore settings files' allow rules
 }
 
 type Config struct {
@@ -76,9 +79,9 @@ func LoadConfig(path string) (*Config, error) {
 	}
 	// Routing matches commands and @mentions case-insensitively, so each must point to
 	// exactly one agent; otherwise which agent answers would depend on map order.
-	owner := map[string]string{ // "/ops" or "@team_ops_bot" -> agent
-		"/projects": "agentroom", "/use": "agentroom", "/where": "agentroom",
-		"/new": "agentroom", "/noodle": "agentroom", "/reset": "agentroom",
+	owner := map[string]string{} // "/ops" or "@team_ops_bot" -> agent
+	for _, c := range workspaceCommands {
+		owner["/"+c.Command] = "agentroom"
 	}
 	for name, a := range cfg.Agents {
 		a.Name = name
@@ -96,6 +99,10 @@ func LoadConfig(path string) (*Config, error) {
 		a.Token = os.Getenv(a.TokenEnv)
 		if a.Token == "" {
 			return nil, fmt.Errorf("agent %s: env %s is empty", name, a.TokenEnv)
+		}
+		id, _, _ := strings.Cut(a.Token, ":")
+		if a.ID, err = strconv.ParseInt(id, 10, 64); err != nil || a.ID <= 0 {
+			return nil, fmt.Errorf("agent %s: env %s doesn't hold a bot token (<bot id>:<secret>)", name, a.TokenEnv)
 		}
 		for _, k := range []string{"/" + a.Command, "@" + strings.ToLower(a.Username)} {
 			if k == "/" || k == "@" {

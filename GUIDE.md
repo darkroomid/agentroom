@@ -684,6 +684,35 @@ an account, so each agent starts a fresh session there on its next message.
 Each agent keeps a **separate session per project**; contexts never mix. Every agent message is
 prefixed with `[project]`.
 
+### Replies and handoffs
+
+- **A reply to an agent's message addresses that agent**, the same as an @mention. A command or
+  an @mention in the reply wins over the reply target. A reply to a person's message reaches no
+  agent, even with `default_agent` set. The agent sees the message you replied to, quoted.
+  In a group with Topics on, Telegram marks each message in a topic as a reply to the topic's
+  first message. agentroom ignores that mark, so a plain message in a topic goes to
+  `default_agent`.
+- **Agents can hand a question to each other.** When an agent's reply @mentions another agent's
+  bot, agentroom runs that agent next, with the reply in its new messages. Telegram never shows
+  one bot's messages to another, so agentroom passes them on itself. An agent that mentions
+  itself starts nothing. A chain stops after 2 handoffs. Messages posted through the outbox
+  hand off too. A file that an agent or Noodle writes there starts a new chain. A reply that
+  agentroom retries through the outbox after a failed send still counts toward its chain's 2
+  handoffs. The same text from the same agent reaches a given agent at most once a minute, and
+  the group gets at most 6 handoffs a minute.
+- **A turn that another agent started is read-only.** For that turn agentroom keeps only these
+  `allowed_tools` entries: `Read`, `Grep`, `Glob`, `Skill`, and the `Bash` rules for `git log`,
+  `git diff`, `git show`, `git status`, `noodle status`, `noodle worktree list`, `go test` and
+  `go vet`. It drops every other entry, including ones it doesn't recognize, and denies `Edit`,
+  `Write` and `NotebookEdit`. If the request needs a change, the agent says that a person has
+  to ask for it. Allow rules from Claude settings files don't apply on that turn. agentroom
+  passes the account's `settings.json` (plugins, hooks, model) and every deny rule from the
+  account's and the project's settings files, but no allow rules and no permission mode.
+  Skills in the account's `skills/` folder and skills that come with your claude.ai account
+  don't load on that turn. Claude Code loads CLAUDE.md only with the project's settings, so
+  agentroom adds the account's `CLAUDE.md` and the project's `CLAUDE.md` and
+  `.claude/CLAUDE.md` to the system prompt itself. `@imports` inside them are not followed.
+
 ### End-to-end example (illustrative)
 
 ```
@@ -778,6 +807,7 @@ Recommendation: stay on `process` until your VM is the bottleneck.
 |---|---|
 | `download go1.26 …: toolchain not available` | The `go` line in `go.mod` needs a patch number: `go 1.26.0`, not `go 1.26` |
 | `env TG_… is empty` | Export tokens in the same shell/user (or use the service env file) |
+| `env TG_… doesn't hold a bot token` | Copy the whole token from BotFather, `<bot id>:<secret>` |
 | `workspace_root: no such file` | Create it or fix the path |
 | `chat_id and workspace_root are required` | Fill in `chat_id` (step 3); `setup-workspace.sh` leaves it at 0 |
 | `allowed_users is empty` | Add your numeric Telegram user ID (step 3) |
@@ -792,7 +822,9 @@ Recommendation: stay on `process` until your VM is the bottleneck.
 - PM bot privacy mode: set **Disable**, then **remove and re-add** it to the group, re-admin.
 - `chat_id` changed after a supergroup upgrade → re-fetch.
 - `allowed_users` must be numeric IDs.
-- With `default_agent: ""`, plain messages get no reply — use `/pm …` or `@bot`.
+- With `default_agent: ""`, plain messages get no reply — use `/pm …` or `@bot`, or reply to the
+  agent's message.
+- A reply to a person's message reaches no agent, even with `default_agent` set.
 - Try `/projects` first (it doesn't call Claude).
 
 ### Bot replies "⚠️ I hit an error: claude: …"
@@ -800,7 +832,8 @@ Recommendation: stay on `process` until your VM is the bottleneck.
 - `executable file not found` → set `claude_bin` or fix the service `PATH`.
 - Auth error → the account in agentroom's `CLAUDE_CONFIG_DIR` isn't signed in (unset means
   `~/.claude`). Check with `claude auth status`; see 10.3.
-- "permission denied" on a tool → add the rule to that agent's `allowed_tools`.
+- "permission denied" on a tool → add the rule to that agent's `allowed_tools`. A turn that
+  another agent started drops write rules from `allowed_tools` (see 11).
 
 ### No Engineer/QA updates from Noodle
 
@@ -866,6 +899,7 @@ it came from.
 | `config.go` | Config schema and validation |
 | `projects.go` | Workspace projects: safe path resolution, list, create |
 | `room.go` | Telegram handling: commands, routing, replies, buttons |
+| `relay.go` | Agent-to-agent handoffs, their guards, and read-only tools for those turns |
 | `claude.go` | Runs `claude -p` per agent/project with permissions and session resume |
 | `state.go` | Active project, sessions per agent+project, shared transcript |
 | `outbox.go` | Watches every project's outbox and posts messages as the right agent |
