@@ -7,3 +7,4 @@ state.json*
 /agentroom
 .noodle/
 .worktrees/
+/dist/
