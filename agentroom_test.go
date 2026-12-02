@@ -1838,3 +1838,62 @@ func TestReadOnlyTurnKeepsTheProjectsHooks(t *testing.T) {
 		t.Errorf("account that allows tools: --settings %s\nwant %s", settings, want)
 	}
 }
+
+// A read-only turn skips the project source, so agentroom inlines every instruction file it
+// would have loaded, and the account's when Claude Code doesn't load the account either.
+func TestReadOnlyTurnGetsTheInstructionFilesClaudeCodeWouldLoad(t *testing.T) {
+	h := newHarness(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	account := t.TempDir()
+	h.room.cfg.ClaudeConfigDir = account
+	proj, _ := h.room.cfg.ProjectDir(h.project)
+	write := func(path, text string) {
+		os.MkdirAll(filepath.Dir(path), 0o755)
+		os.WriteFile(path, []byte(text), 0o644)
+	}
+	write(filepath.Join(account, "settings.json"), `{"permissions":{"allow":["Read"]}}`)
+	write(filepath.Join(account, "CLAUDE.md"), "account rule: be brief")
+	write(filepath.Join(account, "rules", "tone.md"), "account rule: no emoji")
+	write(filepath.Join(h.room.cfg.WorkspaceRoot, "CLAUDE.md"), "parent rule: workspace")
+	write(filepath.Join(proj, "CLAUDE.md"), "project rule: run make check\nSee @docs/guide.md and ask @eng_bot.\n"+
+		"```\n@docs/fenced.md\n```\n")
+	write(filepath.Join(proj, "docs", "guide.md"), "guide: imported\n@../notes/deep.md\n")
+	write(filepath.Join(proj, "notes", "deep.md"), "deep: nested import\nback to @../CLAUDE.md\n")
+	write(filepath.Join(proj, "docs", "fenced.md"), "fenced: must not load")
+	write(filepath.Join(proj, ".claude", "CLAUDE.md"), "project rule: never touch vendor/")
+	write(filepath.Join(proj, "CLAUDE.local.md"), "local rule: mine\n@~/personal.md\n")
+	write(filepath.Join(home, "personal.md"), "home import: mine too")
+	write(filepath.Join(proj, ".claude", "rules", "style.md"), "rule: always")
+	write(filepath.Join(proj, ".claude", "rules", "docs", "tone.md"), "---\ndescription: docs\n---\nrule: nested, no paths")
+	write(filepath.Join(proj, ".claude", "rules", "go", "tests.md"), "---\npaths:\n  - \"**/*.go\"\n---\nrule: go files only")
+	project := []string{"parent rule: workspace", "project rule: run make check", "ask @eng_bot.", "guide: imported",
+		"deep: nested import", "project rule: never touch vendor/", "local rule: mine", "home import: mine too",
+		"rule: always", "rule: nested, no paths"}
+
+	_, _, system := h.readOnlyTurn()
+	for _, want := range append([]string{"account rule: be brief", "account rule: no emoji"}, project...) {
+		if n := strings.Count(system, want); n != 1 {
+			t.Errorf("system prompt has %q %d times, want once", want, n)
+		}
+	}
+	for _, skip := range []string{"fenced: must not load", "rule: go files only"} {
+		if strings.Contains(system, skip) {
+			t.Errorf("system prompt has %q", skip)
+		}
+	}
+	if n := strings.Count(system, "\n\nContents of "); n != 11 {
+		t.Errorf("system prompt inlines %d files, want 11:\n%s", n, system)
+	}
+
+	os.Remove(filepath.Join(account, "settings.json")) // now Claude Code loads the account itself
+	_, _, system = h.readOnlyTurn()
+	for _, want := range project {
+		if !strings.Contains(system, want) {
+			t.Errorf("safe account: system prompt lacks %q", want)
+		}
+	}
+	if strings.Contains(system, "account rule") {
+		t.Errorf("safe account: agentroom inlined the account's files, which Claude Code loads itself:\n%s", system)
+	}
+}

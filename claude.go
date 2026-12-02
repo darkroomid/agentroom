@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -168,17 +170,95 @@ func accountDir(cfg *Config, project string) string {
 	return expandHome("~/.claude")
 }
 
-// claudeMdFiles is the account's CLAUDE.md, unless account is "", and the project's CLAUDE.md,
-// as Claude Code would load them. @imports inside them are not followed.
+// claudeMdFiles is the instruction files the project setting source loads, which a read-only
+// turn skips: CLAUDE.md in each parent folder, the project's CLAUDE.md, .claude/CLAUDE.md,
+// CLAUDE.local.md and .claude/rules, and the files they @import. Unless account is "", it
+// starts with the account's CLAUDE.md and rules, which only the user source loads.
 func claudeMdFiles(account, dir string) string {
-	var out string
-	files := []string{filepath.Join(dir, "CLAUDE.md"), filepath.Join(dir, ".claude", "CLAUDE.md")}
+	var files []string
 	if account != "" {
-		files = append([]string{filepath.Join(account, "CLAUDE.md")}, files...)
+		files = append([]string{filepath.Join(account, "CLAUDE.md")}, ruleFiles(filepath.Join(account, "rules"))...)
+	}
+	var parents []string
+	for p := dir; p != filepath.Dir(p); {
+		p = filepath.Dir(p)
+		parents = append(parents, filepath.Join(p, "CLAUDE.md"))
+	}
+	slices.Reverse(parents) // from / down, as Claude Code loads them
+	files = append(files, parents...)
+	files = append(files, filepath.Join(dir, "CLAUDE.md"), filepath.Join(dir, ".claude", "CLAUDE.md"),
+		filepath.Join(dir, "CLAUDE.local.md"))
+	files = append(files, ruleFiles(filepath.Join(dir, ".claude", "rules"))...)
+
+	var out strings.Builder
+	seen := map[string]bool{}
+	var add func(f string, depth int)
+	add = func(f string, depth int) {
+		if seen[f] {
+			return
+		}
+		raw, err := os.ReadFile(f)
+		if err != nil {
+			return
+		}
+		seen[f] = true
+		out.WriteString("\n\nContents of " + f + ":\n\n" + string(raw))
+		if depth < 5 { // Claude Code follows imports 5 deep
+			for _, imp := range imports(f, string(raw)) {
+				add(imp, depth+1)
+			}
+		}
 	}
 	for _, f := range files {
-		if raw, err := os.ReadFile(f); err == nil {
-			out += "\n\nContents of " + f + ":\n\n" + string(raw)
+		add(f, 0)
+	}
+	return out.String()
+}
+
+// ruleFiles is the .md files under a rules folder that always load. A rule whose frontmatter
+// has paths: loads only once Claude works on those paths, so it's left out.
+func ruleFiles(dir string) []string {
+	var out []string
+	filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(p, ".md") {
+			return nil
+		}
+		raw, err := os.ReadFile(p)
+		front, ok := strings.CutPrefix(string(raw), "---\n")
+		front, _, _ = strings.Cut("\n"+front, "\n---")
+		if err == nil && !(ok && strings.Contains(front, "\npaths:")) {
+			out = append(out, p)
+		}
+		return nil
+	})
+	return out
+}
+
+// imports is the files that text, read from file f, @imports: each @path token at the start
+// of a line or after whitespace, outside ``` fences, that names an existing file. A relative
+// path starts at f's folder. A token that names no file, like an @mention, is no import.
+func imports(f, text string) []string {
+	var out []string
+	fenced := false
+	for _, line := range strings.Split(text, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "```") {
+			fenced = !fenced
+			continue
+		}
+		if fenced {
+			continue
+		}
+		for _, token := range strings.Fields(line) {
+			p, ok := strings.CutPrefix(token, "@")
+			if !ok || p == "" {
+				continue
+			}
+			if p = expandHome(p); !filepath.IsAbs(p) {
+				p = filepath.Join(filepath.Dir(f), p)
+			}
+			if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() {
+				out = append(out, p)
+			}
 		}
 	}
 	return out
