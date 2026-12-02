@@ -46,9 +46,11 @@ if ! git show "HEAD:$BACKLOG_BUILT" 2>/dev/null | grep -q "^$id\. \[[xX]\] "; th
 	backlog_put "$BACKLOG_BUILT" "$section" "$(backlog_ticked "$line")"
 	lock=$(git rev-parse --git-path index.lock 2>/dev/null || echo .git/index.lock)
 	tries=1
-	# $paths is unquoted on purpose: two paths without spaces (backlog_doc allows none).
+	# $paths is unquoted on purpose: two paths without spaces (backlog_doc allows none). The doc
+	# is new to git, and commit --only takes only paths git knows, hence the add.
 	until git add -- $paths && git commit -q --only -m "chore(todos): tick item $id" -- $paths >&2; do
 		if [ ! -e "$lock" ] || [ "$tries" -ge 5 ]; then
+			git reset -q -- $paths 2>/dev/null || true # Noodle refuses to merge with anything staged
 			note "couldn't commit $paths; commit them by hand"
 			post "Item $id merged without backlog-bundle, and committing its todo and doc failed. Commit $paths in the main checkout."
 			paths=

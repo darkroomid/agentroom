@@ -153,7 +153,7 @@ if [ -n "$open" ]; then
 			mkdir -p "$(dirname ".agentroom/backlog/$doc")"
 			mv "docs/$doc" ".agentroom/backlog/$doc"
 			moved_docs="$moved_docs $doc"
-			! git ls-files --error-unmatch -- "docs/$doc" >/dev/null 2>&1 || commit="$commit docs/$doc"
+			if git ls-files --error-unmatch -- "docs/$doc" >/dev/null 2>&1; then commit="$commit docs/$doc"; fi
 		fi
 		moved=$((moved + 1))
 	done <<EOF

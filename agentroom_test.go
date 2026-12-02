@@ -863,6 +863,38 @@ func TestBacklogDoneCommitsAnItemTheBuildDidNotBundle(t *testing.T) {
 	}
 }
 
+func TestBacklogDoneLeavesNothingStagedWhenItCannotCommit(t *testing.T) {
+	repo := newBacklogRepo(t)
+	wt := newItemWorktree(t, repo, "14-0-execute")
+	commitStep(t, wt, "fix(store): reject empty keys", map[string]string{"store.txt": "no empty keys\n"})
+	mergeLikeNoodle(t, repo, wt)
+	outbox := t.TempDir()
+	t.Setenv("AGENTROOM_OUTBOX", outbox)
+	writeFiles(t, repo, map[string]string{".git/hooks/pre-commit": "#!/bin/sh\nexit 1\n"})
+	os.Chmod(filepath.Join(repo, ".git", "hooks", "pre-commit"), 0o755)
+	head := gitIn(t, repo, "rev-parse", "HEAD")
+
+	if _, stderr, err := runAdapter(t, "awk", repo, "backlog-done", "14"); err != nil {
+		t.Fatalf("done must exit 0 even when it can't commit: %v: %s", err, stderr)
+	}
+	if gitIn(t, repo, "rev-parse", "HEAD") != head {
+		t.Fatal("committed despite the hook")
+	}
+	if staged := gitIn(t, repo, "diff", "--cached", "--name-only"); staged != "" {
+		t.Errorf("left staged, which Noodle refuses to merge with:\n%s", staged)
+	}
+	if raw, _ := os.ReadFile(filepath.Join(repo, "docs", "todos.md")); !strings.Contains(string(raw), "14. [x] ") {
+		t.Errorf("the ticked line should stay in the working tree for a hand commit:\n%s", raw)
+	}
+	files, _ := filepath.Glob(filepath.Join(outbox, "*.json"))
+	if len(files) != 1 {
+		t.Fatalf("outbox has %v; want one message", files)
+	}
+	if raw, _ := os.ReadFile(files[0]); !strings.Contains(string(raw), "committing its todo and doc failed") {
+		t.Errorf("message = %s", raw)
+	}
+}
+
 func TestBacklogAddAndEditRefuseClearly(t *testing.T) {
 	for _, name := range []string{"backlog-add", "backlog-edit"} {
 		_, stderr, err := runAdapter(t, "awk", t.TempDir(), name, "1")
