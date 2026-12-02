@@ -760,6 +760,212 @@ func TestBacklogAddAndEditRefuseClearly(t *testing.T) {
 	}
 }
 
+// gitIn runs git in dir as a fixed identity and returns its trimmed output.
+func gitIn(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	out, err := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@t"}, args...)...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func writeFiles(t *testing.T, dir string, files map[string]string) {
+	t.Helper()
+	for name, body := range files {
+		path := filepath.Join(dir, name)
+		os.MkdirAll(filepath.Dir(path), 0o755)
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+const (
+	builtTodos = "# Todos\n\n## Features\n1. [x] [Old thing](features/1-old.md) #feature ~small\n\n" +
+		"## Bugs\n2. [x] Old bug #bug\n"
+	pendingTodos = "# Todos\n\n<!-- next-id: 15 -->\n\n## Features\n" +
+		"12. [ ] [Presigned PUT](features/12-presign-put.md) #feature ~medium\n" +
+		"13. [ ] [Export CSV](features/13-export.md) #feature #awaiting-approval\n\n" +
+		"## Bugs\n14. [ ] [Crash on empty key](features/14-crash.md) #bug ~small\n"
+)
+
+// newBacklogRepo is a project's main checkout on branch main: built items committed in
+// docs/todos.md, pending ones in the ignored .agentroom/backlog, as Product leaves them.
+func newBacklogRepo(t *testing.T) string {
+	t.Helper()
+	dir, _ := filepath.EvalSymlinks(t.TempDir())
+	t.Setenv("GIT_AUTHOR_NAME", "t") // the adapters commit too
+	t.Setenv("GIT_AUTHOR_EMAIL", "t@t")
+	t.Setenv("GIT_COMMITTER_NAME", "t")
+	t.Setenv("GIT_COMMITTER_EMAIL", "t@t")
+	gitIn(t, dir, "init", "-q", "-b", "main")
+	writeFiles(t, dir, map[string]string{
+		".gitignore":             ".agentroom/\n.worktrees/\n",
+		"app.txt":                "v0\n",
+		"docs/spec.md":           "# spec\n",
+		"docs/todos.md":          builtTodos,
+		"docs/features/1-old.md": "# 1. Old thing\n",
+	})
+	gitIn(t, dir, "add", ".")
+	gitIn(t, dir, "commit", "-q", "-m", "init")
+	writeFiles(t, dir, map[string]string{
+		".agentroom/backlog/todos.md":                   pendingTodos,
+		".agentroom/backlog/features/12-presign-put.md": "# 12. Presigned PUT\n\n## Plan\n1. Endpoint\n",
+		".agentroom/backlog/features/13-export.md":      "# 13. Export CSV\n",
+		".agentroom/backlog/features/14-crash.md":       "# 14. Crash on empty key\n",
+	})
+	return dir
+}
+
+// newItemWorktree is the worktree Noodle gives a build stage, branched from main.
+func newItemWorktree(t *testing.T, repo, name string) string {
+	t.Helper()
+	wt := filepath.Join(repo, ".worktrees", name)
+	gitIn(t, repo, "worktree", "add", "-q", wt, "-b", "noodle/"+name, "main")
+	return wt
+}
+
+func commitStep(t *testing.T, wt, msg string, files map[string]string) {
+	t.Helper()
+	writeFiles(t, wt, files)
+	gitIn(t, wt, "add", ".")
+	gitIn(t, wt, "commit", "-q", "-m", msg)
+}
+
+// mergeLikeNoodle merges a stage the way Noodle's worktree merge does: rebase the stage's
+// branch onto main, then merge it from the main checkout.
+func mergeLikeNoodle(t *testing.T, repo, wt string) {
+	t.Helper()
+	gitIn(t, wt, "rebase", "-q", "main")
+	gitIn(t, repo, "merge", "-q", gitIn(t, wt, "branch", "--show-current"))
+}
+
+func TestBacklogBundleMakesOneCommitPerItem(t *testing.T) {
+	eachAwk(t, func(t *testing.T, awk string) {
+		repo := newBacklogRepo(t)
+		wt := newItemWorktree(t, repo, "12-0-execute")
+		trailer := "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
+		commitStep(t, wt, "feat(api): presign endpoint", map[string]string{"app.txt": "v1\n"})
+		commitStep(t, wt, "docs(spec): document presign\n\n"+trailer, map[string]string{"docs/spec.md": "# spec\nPresign: PUT only.\n"})
+		commitStep(t, wt, "test(api): cover TTL\n\nRan go test.\n\n"+trailer+"\nCo-authored-by: Someone <s@x>",
+			map[string]string{"app_test.txt": "ttl\n"})
+
+		if _, stderr, err := runAdapter(t, awk, wt, "backlog-bundle", "12"); err != nil {
+			t.Fatalf("%v: %s", err, stderr)
+		}
+		if n := gitIn(t, wt, "rev-list", "--count", "main..HEAD"); n != "1" {
+			t.Fatalf("%s commits on the branch; want one", n)
+		}
+		wantMsg := "feat(12): Presigned PUT\n\n- feat(api): presign endpoint\n- docs(spec): document presign\n" +
+			"- test(api): cover TTL\n\n" + trailer + "\nCo-authored-by: Someone <s@x>"
+		if msg := gitIn(t, wt, "log", "-1", "--format=%B"); msg != wantMsg {
+			t.Errorf("commit message:\n%s\nwant\n%s", msg, wantMsg)
+		}
+		for path, want := range map[string]string{
+			"app.txt":                         "v1",
+			"app_test.txt":                    "ttl",
+			"docs/spec.md":                    "# spec\nPresign: PUT only.",
+			"docs/features/12-presign-put.md": "# 12. Presigned PUT\n\n## Plan\n1. Endpoint",
+			"docs/todos.md": "# Todos\n\n## Features\n1. [x] [Old thing](features/1-old.md) #feature ~small\n" +
+				"12. [x] [Presigned PUT](features/12-presign-put.md) #feature ~medium\n\n## Bugs\n2. [x] Old bug #bug",
+		} {
+			if got := gitIn(t, wt, "show", "HEAD:"+path); got != want {
+				t.Errorf("%s in the commit:\n%s\nwant\n%s", path, got, want)
+			}
+		}
+		if st := gitIn(t, wt, "status", "--porcelain"); st != "" {
+			t.Errorf("worktree left dirty:\n%s", st)
+		}
+		if st := gitIn(t, repo, "status", "--porcelain"); st != "" {
+			t.Errorf("main checkout changed:\n%s", st)
+		}
+		if raw, _ := os.ReadFile(filepath.Join(repo, ".agentroom", "backlog", "todos.md")); string(raw) != pendingTodos {
+			t.Errorf("pending backlog changed:\n%s", raw)
+		}
+
+		// Items built side by side from the same base all land, though each adds a line to
+		// docs/todos.md, two of them in the same section.
+		others := map[string]string{"13": "feat(csv): export", "14": "fix(store): reject empty keys"}
+		wts := []string{wt}
+		for _, id := range []string{"13", "14"} {
+			w := newItemWorktree(t, repo, id+"-0-execute")
+			commitStep(t, w, others[id], map[string]string{id + ".txt": id + "\n"})
+			if _, stderr, err := runAdapter(t, awk, w, "backlog-bundle", id); err != nil {
+				t.Fatalf("%v: %s", err, stderr)
+			}
+			wts = append(wts, w)
+		}
+		for _, w := range wts {
+			mergeLikeNoodle(t, repo, w)
+		}
+		if log := gitIn(t, repo, "log", "--format=%s", "-4"); log != "fix(14): Crash on empty key\nfeat(13): Export CSV\nfeat(12): Presigned PUT\ninit" {
+			t.Errorf("main's history:\n%s", log)
+		}
+		want := "# Todos\n\n## Features\n1. [x] [Old thing](features/1-old.md) #feature ~small\n" +
+			"12. [x] [Presigned PUT](features/12-presign-put.md) #feature ~medium\n" +
+			"13. [x] [Export CSV](features/13-export.md) #feature\n\n" +
+			"## Bugs\n2. [x] Old bug #bug\n14. [x] [Crash on empty key](features/14-crash.md) #bug ~small\n"
+		if raw, _ := os.ReadFile(filepath.Join(repo, "docs", "todos.md")); string(raw) != want {
+			t.Errorf("docs/todos.md after both merges:\n%s\nwant\n%s", raw, want)
+		}
+		if st := gitIn(t, repo, "status", "--porcelain"); st != "" {
+			t.Errorf("main checkout dirty after the merges:\n%s", st)
+		}
+	})
+}
+
+func TestBacklogBundleIsIdempotentAndRefusesUnfinishedWork(t *testing.T) {
+	repo := newBacklogRepo(t)
+	wt := newItemWorktree(t, repo, "12-0-execute")
+	run := func(id string) (string, error) {
+		_, stderr, err := runAdapter(t, "awk", wt, "backlog-bundle", id)
+		return stderr, err
+	}
+
+	if stderr, err := run("12"); err == nil || !strings.Contains(stderr, "no commits") {
+		t.Errorf("a branch with no commits: err=%v stderr=%q, want a refusal", err, stderr)
+	}
+	commitStep(t, wt, "feat(api): presign endpoint", map[string]string{"app.txt": "v1\n"})
+	os.WriteFile(filepath.Join(wt, "app.txt"), []byte("half done\n"), 0o644)
+	if stderr, err := run("12"); err == nil || !strings.Contains(stderr, "uncommitted") {
+		t.Errorf("a dirty worktree: err=%v stderr=%q, want a refusal", err, stderr)
+	}
+	gitIn(t, wt, "checkout", "--", "app.txt")
+	if stderr, err := run("99"); err == nil || !strings.Contains(stderr, ".agentroom/backlog/todos.md") {
+		t.Errorf("an item that isn't pending: err=%v stderr=%q, want a refusal naming the pending file", err, stderr)
+	}
+	if stderr, err := run("infra-x"); err != nil || stderr == "" {
+		t.Errorf("a non-numeric order: err=%v stderr=%q, want a note and success", err, stderr)
+	}
+	if gitIn(t, wt, "rev-list", "--count", "main..HEAD") != "1" || gitIn(t, wt, "log", "-1", "--format=%s") != "feat(api): presign endpoint" {
+		t.Fatal("a refused run changed the branch")
+	}
+
+	if stderr, err := run("12"); err != nil {
+		t.Fatalf("%v: %s", err, stderr)
+	}
+	head := gitIn(t, wt, "rev-parse", "HEAD")
+	if stderr, err := run("12"); err != nil {
+		t.Fatalf("second run: %v: %s", err, stderr)
+	}
+	if gitIn(t, wt, "rev-parse", "HEAD") != head {
+		t.Error("a second run changed the bundled commit")
+	}
+
+	// A step committed after bundling is folded in, and the item's line isn't added twice.
+	commitStep(t, wt, "fix(api): typo", map[string]string{"app.txt": "v2\n"})
+	if stderr, err := run("12"); err != nil {
+		t.Fatalf("rebundle: %v: %s", err, stderr)
+	}
+	if n := gitIn(t, wt, "rev-list", "--count", "main..HEAD"); n != "1" {
+		t.Errorf("%s commits after rebundling; want one", n)
+	}
+	if todos := gitIn(t, wt, "show", "HEAD:docs/todos.md"); strings.Count(todos, "12. [x]") != 1 {
+		t.Errorf("rebundled docs/todos.md:\n%s", todos)
+	}
+}
+
 // setupEnv runs the setup scripts against a sandbox HOME, so they never see the real ~/.claude*.
 type setupEnv struct {
 	t             *testing.T
