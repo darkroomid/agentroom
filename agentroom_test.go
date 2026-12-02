@@ -1712,3 +1712,26 @@ func TestReadOnlyTurnStillGetsTheProjectsClaudeMd(t *testing.T) {
 		t.Errorf("a human's turn loads CLAUDE.md itself; agentroom shouldn't add it twice:\n%s", system())
 	}
 }
+
+func TestBusyAgentDoesNotAnnounceAHandoffItQueues(t *testing.T) {
+	h := newHarness(t)
+	lock := h.room.lock("product", h.project)
+	lock.Lock()
+	done := make(chan struct{})
+	go func() {
+		h.room.runAgent(context.Background(), "product", h.project, 0, caller{agent: "engineer", hops: 1})
+		close(done)
+	}()
+	time.Sleep(100 * time.Millisecond) // let the handoff find the agent busy
+	lock.Unlock()
+	<-done
+
+	for _, m := range h.tg.messages() {
+		if strings.Contains(m, "Still working") {
+			t.Errorf("a handed-off turn told the group the agent is busy: %q", m)
+		}
+	}
+	if n := len(h.turns()); n != 1 {
+		t.Errorf("%d turns ran, want the queued handoff to run once the agent is free", n)
+	}
+}

@@ -323,7 +323,9 @@ func (r *Room) sender(u *models.User) string {
 func (r *Room) runAgent(ctx context.Context, agent, project string, replyTo int, by caller) {
 	lock := r.lock(agent, project)
 	if !lock.TryLock() {
-		r.Send(ctx, agent, "Still working on the previous "+project+" request, I'll pick this up next.", nil, replyTo)
+		if by.agent == "" { // only a person waits on this; a handoff just queues
+			r.Send(ctx, agent, "Still working on the previous "+project+" request, I'll pick this up next.", nil, replyTo)
+		}
 		lock.Lock()
 	}
 	defer lock.Unlock()

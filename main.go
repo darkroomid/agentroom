@@ -30,7 +30,11 @@ func main() {
 	}
 
 	room.RegisterCommands(ctx) // the group's "/" menu
-	go room.WatchOutbox(ctx)   // messages written by Noodle agents -> Telegram
+	room.runs.Add(1)           // the watcher starts handoffs, so Listen waits for it too
+	go func() {
+		defer room.runs.Done()
+		room.WatchOutbox(ctx) // messages written by Noodle agents -> Telegram
+	}()
 	log.Printf("agentroom running for chat %d", cfg.ChatID)
 	room.Listen(ctx) // blocks: long-polls the listener bot
 }
