@@ -718,37 +718,107 @@ func TestBacklogSyncWithoutTodosPrintsNothing(t *testing.T) {
 	}
 }
 
-func TestBacklogDoneTicksOnlyThatItem(t *testing.T) {
-	eachAwk(t, func(t *testing.T, awk string) {
-		project := newTodosProject(t)
-		todos := filepath.Join(project, "docs", "todos.md")
-		read := func() string { raw, _ := os.ReadFile(todos); return string(raw) }
+// pendingWithout is pendingTodos with item id's line removed.
+func pendingWithout(id string) string {
+	var kept []string
+	for _, l := range strings.SplitAfter(pendingTodos, "\n") {
+		if !strings.HasPrefix(l, id+". [") {
+			kept = append(kept, l)
+		}
+	}
+	return strings.Join(kept, "")
+}
 
-		if _, stderr, err := runAdapter(t, awk, project, "backlog-done", "12"); err != nil {
+func TestBacklogDoneRemovesThePendingCopy(t *testing.T) {
+	eachAwk(t, func(t *testing.T, awk string) {
+		repo := newBacklogRepo(t)
+		wt := newItemWorktree(t, repo, "12-0-execute")
+		commitStep(t, wt, "feat(api): presign endpoint", map[string]string{"app.txt": "v1\n"})
+		if _, stderr, err := runAdapter(t, awk, wt, "backlog-bundle", "12"); err != nil {
 			t.Fatalf("%v: %s", err, stderr)
 		}
-		want := strings.Replace(sampleTodos, "12. [ ] [Presigned", "12. [x] [Presigned", 1)
-		if read() != want {
-			t.Fatalf("after done 12:\n%s", read())
-		}
-		// Anything that isn't an open item leaves the file alone and still succeeds:
-		// Noodle calls done for every order, and a failure breaks order completion.
-		for _, id := range []string{"12", "13", "99", "schedule", "ord-31", ""} {
-			_, stderr, err := runAdapter(t, awk, project, "backlog-done", id)
+		mergeLikeNoodle(t, repo, wt)
+		head := gitIn(t, repo, "rev-parse", "HEAD")
+		pending := filepath.Join(repo, ".agentroom", "backlog", "todos.md")
+		read := func() string { raw, _ := os.ReadFile(pending); return string(raw) }
+
+		// Noodle calls done for every finished order, and a failing done command fails the
+		// order, so every call succeeds; anything that isn't a pending item gets a note.
+		for _, id := range []string{"12", "12", "99", "schedule", "ord-31", ""} {
+			_, stderr, err := runAdapter(t, awk, repo, "backlog-done", id)
 			if err != nil {
-				t.Errorf("done %q failed: %v", id, err)
+				t.Fatalf("done %q failed: %v: %s", id, err, stderr)
 			}
-			if stderr == "" {
+			if read() != pendingWithout("12") {
+				t.Fatalf("after done %q the pending backlog is:\n%s", id, read())
+			}
+			if id != "12" && stderr == "" {
 				t.Errorf("done %q: want a note on stderr", id)
 			}
-			if read() != want {
-				t.Fatalf("done %q changed the file:\n%s", id, read())
-			}
 		}
-		if leftovers, _ := filepath.Glob(todos + ".done-*"); len(leftovers) > 0 {
+		if exists(filepath.Join(repo, ".agentroom", "backlog", "features", "12-presign-put.md")) {
+			t.Error("the pending doc is still there")
+		}
+		if gitIn(t, repo, "rev-parse", "HEAD") != head {
+			t.Error("done committed although the build was bundled")
+		}
+		if st := gitIn(t, repo, "status", "--porcelain"); st != "" {
+			t.Errorf("main checkout dirty:\n%s", st)
+		}
+		if leftovers, _ := filepath.Glob(pending + ".*"); len(leftovers) > 0 {
 			t.Errorf("temp files left behind: %v", leftovers)
 		}
 	})
+}
+
+func TestBacklogDoneCommitsAnItemTheBuildDidNotBundle(t *testing.T) {
+	repo := newBacklogRepo(t)
+	wt := newItemWorktree(t, repo, "14-0-execute")
+	commitStep(t, wt, "fix(store): reject empty keys", map[string]string{"store.txt": "no empty keys\n"})
+	mergeLikeNoodle(t, repo, wt)
+	outbox := t.TempDir()
+	t.Setenv("AGENTROOM_OUTBOX", outbox)
+	os.WriteFile(filepath.Join(repo, "app.txt"), []byte("my local edit\n"), 0o644)
+	head := gitIn(t, repo, "rev-parse", "HEAD")
+
+	// Another git command holds the index for a moment: done waits for it.
+	lock := filepath.Join(repo, ".git", "index.lock")
+	os.WriteFile(lock, nil, 0o644)
+	time.AfterFunc(300*time.Millisecond, func() { os.Remove(lock) })
+	if _, stderr, err := runAdapter(t, "awk", repo, "backlog-done", "14"); err != nil {
+		t.Fatalf("%v: %s", err, stderr)
+	}
+	if got := gitIn(t, repo, "rev-list", "--count", head+"..HEAD"); got != "1" {
+		t.Fatalf("%s new commits; want one", got)
+	}
+	if files := gitIn(t, repo, "show", "--name-only", "--format=", "HEAD"); files != "docs/features/14-crash.md\ndocs/todos.md" {
+		t.Errorf("the commit holds:\n%s", files)
+	}
+	want := builtTodos + "14. [x] [Crash on empty key](features/14-crash.md) #bug ~small"
+	if got := gitIn(t, repo, "show", "HEAD:docs/todos.md"); got != want {
+		t.Errorf("committed docs/todos.md:\n%s\nwant\n%s", got, want)
+	}
+	if st := gitIn(t, repo, "status", "--porcelain"); st != "M app.txt" {
+		t.Errorf("want only the unrelated edit left uncommitted, got:\n%s", st)
+	}
+	if raw, _ := os.ReadFile(filepath.Join(repo, ".agentroom", "backlog", "todos.md")); string(raw) != pendingWithout("14") {
+		t.Errorf("pending backlog:\n%s", raw)
+	}
+	posted := func() []string { files, _ := filepath.Glob(filepath.Join(outbox, "*.json")); return files }
+	if files := posted(); len(files) != 1 {
+		t.Fatalf("outbox has %v; want one message", files)
+	} else if raw, _ := os.ReadFile(files[0]); !sameJSON(raw,
+		`{"agent":"engineer","text":"Item 14 merged without backlog-bundle; its todo and doc were committed separately."}`) {
+		t.Errorf("message = %s", raw)
+	}
+
+	head = gitIn(t, repo, "rev-parse", "HEAD")
+	if _, stderr, err := runAdapter(t, "awk", repo, "backlog-done", "14"); err != nil {
+		t.Fatalf("second run: %v: %s", err, stderr)
+	}
+	if gitIn(t, repo, "rev-parse", "HEAD") != head || len(posted()) != 1 {
+		t.Error("a second run committed or posted again")
+	}
 }
 
 func TestBacklogAddAndEditRefuseClearly(t *testing.T) {
