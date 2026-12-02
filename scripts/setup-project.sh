@@ -1,8 +1,10 @@
 #!/bin/sh
-# Prepares one project for agentroom + Noodle: a git repo with the docs/todos.md backlog,
-# feature docs folder, spec stub, ignore rules and a .noodle.toml wired to the workspace's
-# shared skills and adapters. Safe to rerun: it only adds what's missing, never rewrites your
-# files, and warns about anything it won't touch. Run scripts/setup-workspace.sh first.
+# Prepares one project for agentroom + Noodle: a git repo with the backlog (pending items in
+# the ignored .agentroom/backlog/, built ones in docs/todos.md), feature docs folder, spec stub,
+# ignore rules and a .noodle.toml wired to the workspace's shared skills and adapters. Safe to
+# rerun: it only adds what's missing, and warns about anything it won't touch. The one rewrite
+# is a move: open items left in docs/todos.md, and their docs, go to the pending backlog, and
+# their removal from docs/ is committed on its own. Run scripts/setup-workspace.sh first.
 #
 #   scripts/setup-project.sh <name|path> [--model <model>]
 #
@@ -46,6 +48,9 @@ ws=$(cd "$(dirname "$dir")" 2>/dev/null && pwd) ||
 	{ echo "workspace folder $(dirname "$dir") doesn't exist; run scripts/setup-workspace.sh first" >&2; exit 1; }
 [ -d "$ws/.shared-skills" ] && [ -d "$ws/.shared-adapters" ] ||
 	{ echo "$ws has no .shared-skills/.shared-adapters; run scripts/setup-workspace.sh $ws first" >&2; exit 1; }
+[ -f "$ws/.shared-adapters/backlog-lib" ] ||
+	{ echo "$ws/.shared-adapters is out of date; rerun scripts/setup-workspace.sh $ws first" >&2; exit 1; }
+. "$ws/.shared-adapters/backlog-lib"
 case "$ws" in *[[:space:]]*)
 	echo "workspace path '$ws' contains whitespace: Noodle runs adapter paths through sh -c, which would split it" >&2
 	exit 1 ;;
@@ -77,8 +82,6 @@ mkdir -p docs/features
 create docs/todos.md <<'MD'
 # Todos
 
-<!-- next-id: 1 -->
-
 ## Features
 
 ## Bugs
@@ -108,6 +111,66 @@ for line in .agentroom/ .noodle/; do
 		echo "$line" >>.gitignore && echo "  + .gitignore: $line"
 	fi
 done
+
+# The pending backlog numbers new items after every item docs/todos.md has seen.
+next_id=$("${AWK:-awk}" '
+	/^[ \t]*```/ { fence = !fence; next }
+	fence { next }
+	/^<!-- next-id: [0-9]+ -->/ && $3 + 0 > n { n = $3 + 0 }
+	/^[0-9]+\. \[[ xX]\] / && $0 + 1 > n { n = $0 + 1 }
+	END { print (n > 0 ? n : 1) }' "$BACKLOG_BUILT")
+mkdir -p .agentroom/backlog/features
+create "$BACKLOG_PENDING" <<MD
+# Todos
+
+<!-- next-id: $next_id -->
+
+## Features
+
+## Bugs
+MD
+
+# Open items left in docs/todos.md move, with their docs, to the pending backlog. Only their
+# removal from docs/ is committed, so the main checkout stays clean for Noodle's merges.
+open=$("${AWK:-awk}" '
+	{ sub(/\r$/, "") }
+	/^[ \t]*```/ { fence = !fence; next }
+	fence { next }
+	/^## / { section = substr($0, 4); sub(/[ \t]+$/, "", section); next }
+	/^[0-9]+\. \[ \] / { print section "\t" $0 }' "$BACKLOG_BUILT")
+if [ -n "$open" ]; then
+	cp "$BACKLOG_BUILT" "$BACKLOG_BUILT.bak-$$"
+	moved=0 moved_docs= commit=
+	git ls-files --error-unmatch -- "$BACKLOG_BUILT" >/dev/null 2>&1 && commit=$BACKLOG_BUILT
+	while IFS= read -r entry; do
+		section=${entry%%"$TAB"*} line=${entry#*"$TAB"}
+		backlog_put "$BACKLOG_PENDING" "$section" "$line"
+		backlog_remove "$BACKLOG_BUILT" "${line%%.*}"
+		doc=$(backlog_doc "$line")
+		if [ -n "$doc" ] && [ -f "docs/$doc" ]; then
+			mkdir -p "$(dirname ".agentroom/backlog/$doc")"
+			mv "docs/$doc" ".agentroom/backlog/$doc"
+			moved_docs="$moved_docs $doc"
+			! git ls-files --error-unmatch -- "docs/$doc" >/dev/null 2>&1 || commit="$commit docs/$doc"
+		fi
+		moved=$((moved + 1))
+	done <<EOF
+$open
+EOF
+	# next-id lives in the pending backlog only.
+	"${AWK:-awk}" 'skip && /^[ \t]*$/ { skip = 0; next } { skip = 0 }
+		/^<!-- next-id: [0-9]+ -->/ { skip = 1; next } { print }' "$BACKLOG_BUILT" >"$BACKLOG_BUILT.tmp-$$" &&
+		mv "$BACKLOG_BUILT.tmp-$$" "$BACKLOG_BUILT"
+	# $commit and $moved_docs are unquoted on purpose: paths without spaces (backlog_doc).
+	if [ -n "$commit" ] && ! git commit -q --only -m "chore(todos): move open items to .agentroom/backlog" -- $commit; then
+		mv "$BACKLOG_BUILT.bak-$$" "$BACKLOG_BUILT"
+		for doc in $moved_docs; do mv ".agentroom/backlog/$doc" "docs/$doc"; done
+		echo "git commit failed, so docs/ is back as it was; fix it and rerun" >&2
+		exit 1
+	fi
+	rm -f "$BACKLOG_BUILT.bak-$$"
+	echo "  + moved $moved open item(s) from $BACKLOG_BUILT to $BACKLOG_PENDING${commit:+ (committed)}"
+fi
 
 adapters_block="[adapters.backlog]
 skill = \"backlog\"
@@ -149,9 +212,9 @@ else
 	echo "  = .noodle.toml (kept as is)"
 	if grep -q '^\[adapters\.backlog' .noodle.toml; then
 		grep -qF "$ws/.shared-adapters/backlog-sync" .noodle.toml ||
-			warn ".noodle.toml has its own [adapters.backlog]; point it at $ws/.shared-adapters to use docs/todos.md"
+			warn ".noodle.toml has its own [adapters.backlog]; point it at $ws/.shared-adapters to use agentroom's backlog"
 	else
-		printf '\n%s\n' "$adapters_block" >>.noodle.toml && echo "  + .noodle.toml: [adapters.backlog] → docs/todos.md"
+		printf '\n%s\n' "$adapters_block" >>.noodle.toml && echo "  + .noodle.toml: [adapters.backlog] → agentroom's backlog"
 	fi
 	grep -qF "$ws/.shared-skills" .noodle.toml ||
 		warn ".noodle.toml [skills] paths lacks \"$ws/.shared-skills\" (and \"$ws/.shared-pstack\"); add them after \".agents/skills\""
@@ -159,14 +222,14 @@ fi
 
 [ -e .agents/skills/schedule/SKILL.md ] &&
 	warn ".agents/skills/schedule overrides the shared schedule skill (order ID = item number). Remove it: rm -r .agents/skills/schedule"
-[ -e todos.md ] && warn "todos.md at the root is unused; the backlog is docs/todos.md"
+[ -e todos.md ] && warn "todos.md at the root is unused; the backlog is $BACKLOG_PENDING (pending) and $BACKLOG_BUILT (built)"
 [ -d adapters ] && warn "adapters/ at the root is unused; .noodle.toml points at $ws/.shared-adapters"
 [ -e .agents/skills/execute/SKILL.md ] &&
 	echo "  i .agents/skills/execute overrides the shared execute skill (fine if it's tailored to this project)"
 
 # Check the result with the real tools.
 n=$("$ws/.shared-adapters/backlog-sync" | wc -l | tr -d ' ')
-echo "  ✓ backlog-sync reads $n item(s) from docs/todos.md"
+echo "  ✓ backlog-sync reads $n item(s) from $BACKLOG_PENDING and $BACKLOG_BUILT"
 if command -v noodle >/dev/null 2>&1; then
 	if skills=$(noodle skills list 2>&1); then
 		for s in schedule execute qa; do

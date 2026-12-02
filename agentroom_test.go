@@ -1183,9 +1183,17 @@ func TestSetupProjectCreatesAWorkingProject(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	for _, f := range []string{".git", "docs/todos.md", "docs/spec.md", "docs/features", ".noodle.toml"} {
+	for _, f := range []string{".git", "docs/spec.md", "docs/features", ".noodle.toml", ".agentroom/backlog/features"} {
 		if _, err := os.Stat(filepath.Join(proj, f)); err != nil {
 			t.Errorf("missing %s", f)
+		}
+	}
+	for path, want := range map[string]string{
+		"docs/todos.md":               "# Todos\n\n## Features\n\n## Bugs\n",
+		".agentroom/backlog/todos.md": "# Todos\n\n<!-- next-id: 1 -->\n\n## Features\n\n## Bugs\n",
+	} {
+		if got, _ := os.ReadFile(filepath.Join(proj, path)); string(got) != want {
+			t.Errorf("%s = %q, want %q", path, got, want)
 		}
 	}
 	gi, _ := os.ReadFile(filepath.Join(proj, ".gitignore"))
@@ -1239,8 +1247,12 @@ func TestSetupProjectKeepsAnInstalledProjectsFiles(t *testing.T) {
 	if !strings.HasPrefix(string(toml), installer) || !strings.Contains(string(toml), e.ws+"/.shared-adapters/backlog-sync") {
 		t.Errorf("want the installer's .noodle.toml kept with the adapters appended, got:\n%s", toml)
 	}
-	if todos, _ := os.ReadFile(filepath.Join(proj, "docs", "todos.md")); string(todos) != "# Mine\n7. [ ] keep me\n" {
-		t.Errorf("existing docs/todos.md was changed: %q", todos)
+	if todos, _ := os.ReadFile(filepath.Join(proj, "docs", "todos.md")); string(todos) != "# Mine\n" {
+		t.Errorf("want the open item moved out of docs/todos.md, got %q", todos)
+	}
+	if pending, _ := os.ReadFile(filepath.Join(proj, ".agentroom", "backlog", "todos.md")); string(pending) !=
+		"# Todos\n\n<!-- next-id: 8 -->\n7. [ ] keep me\n\n## Features\n\n## Bugs\n" {
+		t.Errorf("pending backlog = %q", pending)
 	}
 	if gi, _ := os.ReadFile(filepath.Join(proj, ".gitignore")); string(gi) != "node_modules/\n.agentroom/\n.noodle/\n" {
 		t.Errorf(".gitignore = %q", gi)
@@ -1248,10 +1260,86 @@ func TestSetupProjectKeepsAnInstalledProjectsFiles(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(proj, ".agents", "skills", "schedule", "SKILL.md")); err != nil {
 		t.Error("the project's own schedule skill was deleted; it should only be warned about")
 	}
-	for _, want := range []string{"overrides the shared schedule skill", "todos.md at the root is unused", "adapters/ at the root is unused", "lacks \"" + e.ws + "/.shared-skills\"", "reads 0 item(s)", "ignoring 1 open item(s) in docs/todos.md"} {
+	for _, want := range []string{"overrides the shared schedule skill", "todos.md at the root is unused", "adapters/ at the root is unused", "lacks \"" + e.ws + "/.shared-skills\"", "reads 1 item(s)"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}
+	}
+}
+
+func TestSetupProjectMovesOpenItemsToThePendingBacklog(t *testing.T) {
+	e := newSetupEnv(t)
+	e.run("setup-workspace.sh", e.ws)
+	proj := filepath.Join(e.ws, "shop")
+	os.MkdirAll(proj, 0o755)
+	gitIn(t, proj, "init", "-q")
+	gitIn(t, proj, "config", "user.name", "t") // the sandbox HOME has no git identity
+	gitIn(t, proj, "config", "user.email", "t@t")
+	committed := "# Todos\n\n<!-- next-id: 9 -->\n\n## Features\n" +
+		"1. [x] [Done thing](features/1-done.md) #feature\n" +
+		"3. [ ] [Export CSV](features/3-export.md) #feature ~medium #awaiting-approval\n" +
+		"4. [ ] Approved one #feature\n\n" +
+		"## Bugs\n2. [x] Old bug #bug\n"
+	writeFiles(t, proj, map[string]string{
+		".gitignore":                ".agentroom/\n.noodle/\n",
+		"app.txt":                   "v0\n",
+		"docs/todos.md":             committed,
+		"docs/features/1-done.md":   "# 1\n",
+		"docs/features/3-export.md": "# 3. Export CSV\n",
+	})
+	gitIn(t, proj, "add", ".")
+	gitIn(t, proj, "commit", "-q", "-m", "init")
+	// Product added item 5 and wrote its doc without committing either, as it used to.
+	writeFiles(t, proj, map[string]string{
+		"docs/todos.md":            committed + "5. [ ] [Crash](features/5-crash.md) #bug ~small\n",
+		"docs/features/5-crash.md": "# 5. Crash\n",
+		"app.txt":                  "my local edit\n",
+	})
+	head := gitIn(t, proj, "rev-parse", "HEAD")
+
+	out, err := e.run("setup-project.sh", proj)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if !strings.Contains(out, "moved 3 open item(s)") || !strings.Contains(out, "reads 4 item(s)") {
+		t.Errorf("output:\n%s", out)
+	}
+	if got := gitIn(t, proj, "log", "--format=%s", head+"..HEAD"); got != "chore(todos): move open items to .agentroom/backlog" {
+		t.Fatalf("new commits: %q", got)
+	}
+	if files := gitIn(t, proj, "show", "--name-status", "--format=", "HEAD"); files != "D\tdocs/features/3-export.md\nM\tdocs/todos.md" {
+		t.Errorf("the commit holds:\n%s", files)
+	}
+	wantBuilt := "# Todos\n\n## Features\n1. [x] [Done thing](features/1-done.md) #feature\n\n## Bugs\n2. [x] Old bug #bug"
+	if got := gitIn(t, proj, "show", "HEAD:docs/todos.md"); got != wantBuilt {
+		t.Errorf("committed docs/todos.md:\n%s\nwant\n%s", got, wantBuilt)
+	}
+	if st := gitIn(t, proj, "status", "--porcelain", "--untracked-files=no"); st != "M app.txt" {
+		t.Errorf("want only the unrelated edit left uncommitted, got:\n%s", st)
+	}
+	wantPending := "# Todos\n\n<!-- next-id: 9 -->\n\n## Features\n" +
+		"3. [ ] [Export CSV](features/3-export.md) #feature ~medium #awaiting-approval\n" +
+		"4. [ ] Approved one #feature\n\n" +
+		"## Bugs\n5. [ ] [Crash](features/5-crash.md) #bug ~small\n"
+	for path, want := range map[string]string{
+		".agentroom/backlog/todos.md":             wantPending,
+		".agentroom/backlog/features/3-export.md": "# 3. Export CSV\n",
+		".agentroom/backlog/features/5-crash.md":  "# 5. Crash\n",
+		"docs/features/1-done.md":                 "# 1\n",
+	} {
+		if got, _ := os.ReadFile(filepath.Join(proj, path)); string(got) != want {
+			t.Errorf("%s = %q, want %q", path, got, want)
+		}
+	}
+
+	before := snapshot(t, proj)
+	head = gitIn(t, proj, "rev-parse", "HEAD")
+	out, err = e.run("setup-project.sh", proj)
+	if err != nil || strings.Contains(out, "  + ") {
+		t.Errorf("second run should change nothing: %v\n%s", err, out)
+	}
+	if fmt.Sprint(snapshot(t, proj)) != fmt.Sprint(before) || gitIn(t, proj, "rev-parse", "HEAD") != head {
+		t.Error("second run changed files or committed")
 	}
 }
 
