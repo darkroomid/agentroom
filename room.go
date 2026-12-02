@@ -173,7 +173,7 @@ func (r *Room) onMessage(ctx context.Context, m *models.Message) {
 	r.runs.Add(1)
 	go func() {
 		defer r.runs.Done()
-		r.runAgent(ctx, agent, project, m.ID, caller{})
+		r.runAgent(ctx, agent, project, m.ID, caller{chain: m.ID})
 	}()
 }
 

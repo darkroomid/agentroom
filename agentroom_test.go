@@ -1539,25 +1539,37 @@ func TestHandoffChainStopsAfterMaxHops(t *testing.T) {
 	}
 }
 
-func TestDuplicateHandoffIsDropped(t *testing.T) {
+// Two requests for the same thing start two chains, and each hands off. A message Telegram
+// delivers twice is one chain, so the second time its handoff is a duplicate.
+func TestDuplicateHandoffIsDroppedWithinItsChain(t *testing.T) {
 	h := newHarness(t)
+	h.room.cfg.AllowedUsers = []int64{7}
+	h.room.cfg.DefaultAgent = "product"
+	h.room.state.SetActive(h.project)
 	h.addAgent(&AgentConfig{Name: "engineer", ID: 200, Username: "eng_bot"})
 	h.replyAs("product", "@eng_bot is the cache stale?")
-
-	for i := 0; i < 2; i++ {
-		h.room.state.Append(h.project, "@me", "/pm ask eng about the cache")
-		h.room.runAgent(context.Background(), "product", h.project, 0, caller{})
+	ask := func(id int) {
+		h.room.onMessage(context.Background(), &models.Message{ID: id, Chat: models.Chat{ID: 1},
+			From: &models.User{ID: 7, Username: "me"}, Text: "ask eng about the cache"})
 		h.room.runs.Wait()
 	}
-
-	engineer := 0
-	for _, turn := range h.turns() {
-		if strings.Contains(turn, "Respond as the engineer agent") {
-			engineer++
+	engineer := func() (n int) {
+		for _, turn := range h.turns() {
+			if strings.Contains(turn, "Respond as the engineer agent") {
+				n++
+			}
 		}
+		return n
 	}
-	if engineer != 1 {
-		t.Errorf("engineer ran %d times for the same handoff within a minute, want 1", engineer)
+
+	ask(10)
+	ask(10)
+	if n := engineer(); n != 1 {
+		t.Errorf("engineer ran %d times for one message delivered twice, want 1", n)
+	}
+	ask(11)
+	if n := engineer(); n != 2 {
+		t.Errorf("engineer ran %d times after a second request, want 2", n)
 	}
 }
 
@@ -1610,15 +1622,15 @@ func TestRelayCapsHandoffsPerWindow(t *testing.T) {
 	var g relay
 	now := time.Date(2026, 1, 1, 9, 0, 0, 0, time.UTC)
 	for i := 0; i < relayLimit; i++ {
-		if !g.admit("product", "engineer", fmt.Sprint("question ", i), now) {
+		if !g.admit(1, "product", "engineer", fmt.Sprint("question ", i), now) {
 			t.Fatalf("handoff %d refused under the limit", i+1)
 		}
 	}
-	if g.admit("qa", "engineer", "one more", now.Add(relayWindow/2)) {
+	if g.admit(1, "qa", "engineer", "one more", now.Add(relayWindow/2)) {
 		t.Error("a handoff over the limit got through")
 	}
 	later := now.Add(relayWindow + time.Second)
-	if !g.admit("qa", "engineer", "one more", later) || !g.admit("product", "engineer", "question 0", later) {
+	if !g.admit(1, "qa", "engineer", "one more", later) || !g.admit(1, "product", "engineer", "question 0", later) {
 		t.Error("handoffs still refused after the window passed")
 	}
 }

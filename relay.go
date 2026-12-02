@@ -3,15 +3,18 @@ package main
 import (
 	"context"
 	"log"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
-// caller is who addressed an agent: a human (zero value) or another agent, hops handoffs deep.
+// caller is who addressed an agent: a human (no agent) or another agent, hops handoffs deep.
+// chain is the ID of the message that started the chain: a human's message or an outbox post.
 type caller struct {
 	agent string
 	hops  int
+	chain int
 }
 
 const (
@@ -20,14 +23,15 @@ const (
 	relayLimit  = 6
 )
 
-// relay drops duplicate handoffs and caps handoffs per window. One chat, so the cap is per chat.
+// relay drops duplicate handoffs within a chain and caps handoffs per window. One chat, so the
+// cap is per chat.
 type relay struct {
 	mu   sync.Mutex
-	seen map[string]time.Time // from, to and text, NUL-joined -> when it was handed off
+	seen map[string]time.Time // chain, from, to and text, NUL-joined -> when it was handed off
 	sent []time.Time
 }
 
-func (g *relay) admit(from, to, text string, now time.Time) bool {
+func (g *relay) admit(chain int, from, to, text string, now time.Time) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.seen == nil {
@@ -42,7 +46,7 @@ func (g *relay) admit(from, to, text string, now time.Time) bool {
 	for len(g.sent) > 0 && g.sent[0].Before(cutoff) {
 		g.sent = g.sent[1:]
 	}
-	k := from + "\x00" + to + "\x00" + text
+	k := strconv.Itoa(chain) + "\x00" + from + "\x00" + to + "\x00" + text
 	if _, dup := g.seen[k]; dup || len(g.sent) >= relayLimit {
 		return false
 	}
@@ -55,7 +59,10 @@ func (g *relay) admit(from, to, text string, now time.Time) bool {
 // delivers one bot's messages to another, so agentroom passes them on itself. The post is
 // already in the transcript, so the target reads it as one of its pending messages.
 func (r *Room) handOff(ctx context.Context, from, project, text string, by caller, post int) {
-	next := caller{agent: from, hops: by.hops + 1}
+	next := caller{agent: from, hops: by.hops + 1, chain: by.chain}
+	if next.chain == 0 { // an outbox post starts its own chain
+		next.chain = post
+	}
 	for name, a := range r.cfg.Agents {
 		if name == from || !mentions(text, a) {
 			continue
@@ -63,8 +70,8 @@ func (r *Room) handOff(ctx context.Context, from, project, text string, by calle
 		switch {
 		case next.hops > maxHops:
 			log.Printf("%s@%s: not handing off to %s, the chain is already %d handoffs deep", from, project, name, by.hops)
-		case !r.relay.admit(from, name, text, time.Now()):
-			log.Printf("%s@%s: not handing off to %s, a duplicate or over %d handoffs in %v", from, project, name, relayLimit, relayWindow)
+		case !r.relay.admit(next.chain, from, name, text, time.Now()):
+			log.Printf("%s@%s: not handing off to %s, a duplicate in its chain or over %d handoffs in %v", from, project, name, relayLimit, relayWindow)
 		default:
 			r.runs.Add(1)
 			go func() {
