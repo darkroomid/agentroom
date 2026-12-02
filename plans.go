@@ -125,7 +125,7 @@ func (r *Room) announcePlans(ctx context.Context, project string) {
 				{Text: "✏️ Change", CallbackData: no},
 			}}
 		}
-		if err := r.Post(ctx, "product", project, b.String(), kb, 0); err != nil {
+		if _, err := r.Post(ctx, "product", project, b.String(), kb, 0); err != nil {
 			continue // not announced; try again after the next run
 		}
 		announced[p.ID] = true

@@ -54,7 +54,7 @@ func (g *relay) admit(from, to, text string, now time.Time) bool {
 // handOff runs each sibling agent that an agent's posted reply @mentions. Telegram never
 // delivers one bot's messages to another, so agentroom passes them on itself. The post is
 // already in the transcript, so the target reads it as one of its pending messages.
-func (r *Room) handOff(ctx context.Context, from, project, text string, by caller) {
+func (r *Room) handOff(ctx context.Context, from, project, text string, by caller, post int) {
 	next := caller{agent: from, hops: by.hops + 1}
 	for name, a := range r.cfg.Agents {
 		if name == from || !mentions(text, a) {
@@ -69,7 +69,7 @@ func (r *Room) handOff(ctx context.Context, from, project, text string, by calle
 			r.runs.Add(1)
 			go func() {
 				defer r.runs.Done()
-				r.runAgent(ctx, name, project, 0, next)
+				r.runAgent(ctx, name, project, post, next) // answer under the post that asked
 			}()
 		}
 	}

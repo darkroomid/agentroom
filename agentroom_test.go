@@ -31,6 +31,7 @@ type fakeTelegram struct {
 	failing    bool
 	sent       []string
 	markups    []string            // reply_markup of each sent message ("" if none)
+	replyTo    []int               // message each sent message replies to (0 if none); message N gets ID 1000+N
 	myCommands []map[string]string // form fields of each setMyCommands call
 }
 
@@ -45,7 +46,12 @@ func (f *fakeTelegram) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.HasSuffix(r.URL.Path, "/sendMessage"):
 		f.sent = append(f.sent, r.FormValue("text"))
 		f.markups = append(f.markups, r.FormValue("reply_markup"))
-		w.Write([]byte(`{"ok":true,"result":{"message_id":1,"date":0,"chat":{"id":1,"type":"group"}}}`))
+		var reply struct {
+			MessageID int `json:"message_id"`
+		}
+		json.Unmarshal([]byte(r.FormValue("reply_parameters")), &reply)
+		f.replyTo = append(f.replyTo, reply.MessageID)
+		fmt.Fprintf(w, `{"ok":true,"result":{"message_id":%d,"date":0,"chat":{"id":1,"type":"group"}}}`, 1000+len(f.sent))
 	case strings.HasSuffix(r.URL.Path, "/setMyCommands"):
 		f.myCommands = append(f.myCommands, map[string]string{
 			"commands": r.FormValue("commands"), "scope": r.FormValue("scope")})
@@ -1271,7 +1277,7 @@ func TestFailedCommandMenuDoesNotStopAgentroom(t *testing.T) {
 	h.tg.setFailing(true)
 	h.room.RegisterCommands(context.Background()) // must log and return, not panic or exit
 	h.tg.setFailing(false)
-	if err := h.room.Send(context.Background(), "product", "still here", nil, 0); err != nil {
+	if _, err := h.room.Send(context.Background(), "product", "still here", nil, 0); err != nil {
 		t.Fatalf("room unusable after setMyCommands failed: %v", err)
 	}
 }
@@ -1733,5 +1739,24 @@ func TestBusyAgentDoesNotAnnounceAHandoffItQueues(t *testing.T) {
 	}
 	if n := len(h.turns()); n != 1 {
 		t.Errorf("%d turns ran, want the queued handoff to run once the agent is free", n)
+	}
+}
+
+func TestHandedOffAnswerRepliesToThePostThatAskedIt(t *testing.T) {
+	h := newHarness(t)
+	h.addAgent(&AgentConfig{Name: "engineer", ID: 200, Username: "eng_bot"})
+	h.replyAs("product", "@eng_bot is the cache stale?")
+	h.room.state.Append(h.project, "@me", "/pm check the cache")
+
+	h.room.runAgent(context.Background(), "product", h.project, 77, caller{})
+	h.room.runs.Wait()
+
+	h.tg.mu.Lock()
+	defer h.tg.mu.Unlock()
+	if len(h.tg.sent) != 2 {
+		t.Fatalf("group got %q, want product's post and the engineer's answer", h.tg.sent)
+	}
+	if h.tg.replyTo[0] != 77 || h.tg.replyTo[1] != 1001 {
+		t.Errorf("replies went to %v, want product under the human's message 77 and the engineer under product's post 1001", h.tg.replyTo)
 	}
 }

@@ -63,7 +63,7 @@ func (r *Room) announceReviews(ctx context.Context, project string) {
 				{Text: "🗑 Reject", CallbackData: no},
 			}}
 		}
-		if err := r.Post(ctx, "qa", project, reviewMessage(dir, p), kb, 0); err != nil {
+		if _, err := r.Post(ctx, "qa", project, reviewMessage(dir, p), kb, 0); err != nil {
 			continue // not announced; try again next tick
 		}
 		announced[p.SessionID] = true

@@ -125,10 +125,11 @@ func (r *Room) deliver(ctx context.Context, project, path string) error {
 	if len(row) > 0 {
 		kb = [][]models.InlineKeyboardButton{row}
 	}
-	if err := r.Post(ctx, m.Agent, project, m.Text, kb, 0); err != nil {
+	post, err := r.Post(ctx, m.Agent, project, m.Text, kb, 0)
+	if err != nil {
 		return err
 	}
-	r.handOff(ctx, m.Agent, project, m.Text, caller{hops: max(m.Hops, 0)}) // agents write this file; never below 0
+	r.handOff(ctx, m.Agent, project, m.Text, caller{hops: max(m.Hops, 0)}, post) // agents write this file; never below 0
 	return nil
 }
 

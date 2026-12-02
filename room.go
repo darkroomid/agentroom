@@ -370,13 +370,14 @@ func (r *Room) runAgent(ctx context.Context, agent, project string, replyTo int,
 	}
 	r.state.MarkSeen(agent, project, upto)
 	r.state.SetSession(agent, project, res.SessionID)
-	if err := r.Post(ctx, agent, project, res.Result, nil, replyTo); err != nil {
+	post, err := r.Post(ctx, agent, project, res.Result, nil, replyTo)
+	if err != nil {
 		// The answer exists only here. Hand it to the outbox, which retries delivery and then hands off.
 		if err := queueOutbox(r.cfg, project, OutboxMessage{Agent: agent, Text: res.Result, Hops: by.hops}); err != nil {
 			log.Printf("%s@%s: reply lost: %v", agent, project, err)
 		}
 	} else {
-		r.handOff(ctx, agent, project, res.Result, by)
+		r.handOff(ctx, agent, project, res.Result, by, post)
 	}
 	r.announcePlans(ctx, project) // the run may have written a plan that needs approval
 }
@@ -387,27 +388,30 @@ func (r *Room) say(ctx context.Context, text string, replyTo int) {
 }
 
 // Post sends a message as an agent, tagged with its project, and records it in the
-// transcript once Telegram accepted it.
-func (r *Room) Post(ctx context.Context, agent, project, text string, buttons [][]models.InlineKeyboardButton, replyTo int) error {
+// transcript once Telegram accepted it. It returns the ID of the first message it sent.
+func (r *Room) Post(ctx context.Context, agent, project, text string, buttons [][]models.InlineKeyboardButton, replyTo int) (int, error) {
 	text = strings.TrimSpace(text)
 	if text == "" {
-		return nil
+		return 0, nil
 	}
-	if err := r.Send(ctx, agent, "["+project+"] "+text, buttons, replyTo); err != nil {
-		return err
+	id, err := r.Send(ctx, agent, "["+project+"] "+text, buttons, replyTo)
+	if err != nil {
+		return 0, err
 	}
 	r.state.Append(project, agent, text)
-	return nil
+	return id, nil
 }
 
 // Send splits long text (Telegram's limit is 4096 chars) and attaches buttons to the last
-// chunk. It stops at the first chunk Telegram rejects and returns that error.
-func (r *Room) Send(ctx context.Context, agent, text string, buttons [][]models.InlineKeyboardButton, replyTo int) error {
+// chunk. It stops at the first chunk Telegram rejects and returns that error. On success it
+// returns the first chunk's message ID, which is what a reply to this post points at.
+func (r *Room) Send(ctx context.Context, agent, text string, buttons [][]models.InlineKeyboardButton, replyTo int) (int, error) {
 	b := r.bots[agent]
 	if b == nil {
 		b, agent = r.bots[r.cfg.Listener], r.cfg.Listener
 	}
 	chunks := split(text, 3900)
+	first := 0
 	for i, c := range chunks {
 		p := &bot.SendMessageParams{ChatID: r.cfg.ChatID, Text: c}
 		if i == 0 && replyTo != 0 {
@@ -416,12 +420,16 @@ func (r *Room) Send(ctx context.Context, agent, text string, buttons [][]models.
 		if i == len(chunks)-1 && len(buttons) > 0 {
 			p.ReplyMarkup = &models.InlineKeyboardMarkup{InlineKeyboard: buttons}
 		}
-		if _, err := b.SendMessage(ctx, p); err != nil {
+		msg, err := b.SendMessage(ctx, p)
+		if err != nil {
 			log.Printf("send as %s: %v", agent, err)
-			return err
+			return 0, err
+		}
+		if i == 0 {
+			first = msg.ID
 		}
 	}
-	return nil
+	return first, nil
 }
 
 func (r *Room) typing(ctx context.Context, agent string) func() {
