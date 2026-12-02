@@ -1,17 +1,22 @@
 #!/bin/sh
-# Sets up an agentroom workspace: the shared skills and Noodle backlog adapters every project
-# uses, and a stable link to pstack's skills. Safe to rerun: it brings every file to this
-# repo's version and reports what changed. Rerun after updating agentroom or pstack.
+# Sets up an agentroom workspace: the shared skills, agent role prompts and Noodle backlog
+# adapters every project uses, and a stable link to pstack's skills. Safe to rerun: it brings
+# every file to this repo's version and reports what changed. Rerun after updating agentroom
+# or pstack.
 #
 # With no config.yaml yet, it also writes one from config.example.yaml with your workspace
 # filled in. chat_id is left at 0 and allowed_users empty, so agentroom refuses to start until
 # you fill them in. An existing config.yaml is never touched.
 #
 #   scripts/setup-workspace.sh [workspace]    default: workspace_root in config.yaml
-#   AGENTROOM_CONFIG=<file>                    config path (default: config.yaml in this repo)
+#   AGENTROOM_CONFIG=<file>                    config path (default: ./config.yaml if present, else this repo's)
 set -eu
 repo=$(cd "$(dirname "$0")/.." && pwd)
-cfg=${AGENTROOM_CONFIG:-$repo/config.yaml}
+cfg=${AGENTROOM_CONFIG:-}
+if [ -z "$cfg" ]; then # ./config.yaml, as agentroom reads it, else this repo's
+	cfg=$repo/config.yaml
+	[ -f config.yaml ] && cfg=$(pwd)/config.yaml
+fi
 
 ws=${1:-}
 if [ -z "$ws" ] && [ -f "$cfg" ]; then
@@ -32,6 +37,7 @@ else
 		/^workspace_root:/  { print "workspace_root: " ws "   # every direct subfolder is a project"; next }
 		/^default_project:/ { print "# default_project: <name>      # active project on first start (optional)"; next }
 		/^state_file:/      { print "state_file: " state; next }
+		/prompt_file: prompts\// { sub(/prompts\//, ws "/.shared-prompts/") }
 		{ print }
 	' "$repo/config.example.yaml" >"$cfg.tmp.$$" && mv "$cfg.tmp.$$" "$cfg"
 	echo "  + $cfg (from config.example.yaml)"
@@ -53,6 +59,9 @@ sync() {
 
 for s in telegram-post schedule execute qa; do
 	sync "$repo/skills/$s/SKILL.md" "$ws/.shared-skills/$s/SKILL.md"
+done
+for p in "$repo"/prompts/*.md; do
+	sync "$p" "$ws/.shared-prompts/$(basename "$p")"
 done
 for a in "$repo"/adapters/backlog-*; do
 	sync "$a" "$ws/.shared-adapters/$(basename "$a")"

@@ -256,6 +256,37 @@ agents:
 	}
 }
 
+func TestConfigFindsPromptFilesNextToItself(t *testing.T) {
+	t.Setenv("TG_TEST_TOKEN", "1:x")
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.yaml")
+	write := func(prompt string) {
+		os.WriteFile(cfgPath, []byte(`chat_id: 1
+allowed_users: [7]
+workspace_root: `+t.TempDir()+`
+listener: product
+agents:
+  product: {token_env: TG_TEST_TOKEN, prompt_file: `+prompt+`}
+`), 0o644)
+	}
+	os.MkdirAll(filepath.Join(dir, "roles"), 0o755)
+	os.WriteFile(filepath.Join(dir, "roles", "product.md"), []byte("you are product"), 0o644)
+
+	write("roles/product.md") // relative to the config, not to where agentroom was started
+	cfg, err := LoadConfig(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Agents["product"].PromptFile; got != filepath.Join(dir, "roles", "product.md") {
+		t.Errorf("prompt_file = %q, want it next to the config", got)
+	}
+
+	write("roles/missing.md")
+	if _, err := LoadConfig(cfgPath); err == nil || !strings.Contains(err.Error(), "missing.md") {
+		t.Errorf("a missing prompt file should stop startup, got %v", err)
+	}
+}
+
 func TestRejectedReplyIsQueuedForRetry(t *testing.T) {
 	h := newHarness(t)
 	ctx := context.Background()
@@ -746,6 +777,13 @@ func TestSetupWorkspaceIsRepeatable(t *testing.T) {
 			t.Errorf("shared %s skill differs from the repo", s)
 		}
 	}
+	for _, r := range []string{"product", "engineer", "qa"} {
+		want, _ := os.ReadFile(filepath.Join("prompts", r+".md"))
+		got, _ := os.ReadFile(filepath.Join(e.ws, ".shared-prompts", r+".md"))
+		if len(want) == 0 || string(got) != string(want) {
+			t.Errorf("shared %s prompt differs from the repo", r)
+		}
+	}
 	if st, err := os.Stat(filepath.Join(e.ws, ".shared-adapters", "backlog-sync")); err != nil || st.Mode()&0o111 == 0 {
 		t.Errorf("backlog-sync missing or not executable: %v", err)
 	}
@@ -1011,6 +1049,11 @@ func TestSetupWorkspaceWritesAConfigThatWaitsForYourValues(t *testing.T) {
 	if cfg.WorkspaceRoot != e.ws || len(cfg.Agents) != 3 {
 		t.Errorf("workspace=%q agents=%d", cfg.WorkspaceRoot, len(cfg.Agents))
 	}
+	for name, a := range cfg.Agents {
+		if want := filepath.Join(e.ws, ".shared-prompts", name+".md"); a.PromptFile != want {
+			t.Errorf("agent %s prompt_file = %q, want the workspace copy %q", name, a.PromptFile, want)
+		}
+	}
 
 	// An existing config is never touched, and with no argument it supplies the workspace.
 	out, err = e.run("setup-workspace.sh")
@@ -1019,6 +1062,33 @@ func TestSetupWorkspaceWritesAConfigThatWaitsForYourValues(t *testing.T) {
 	}
 	if now, _ := os.ReadFile(e.cfg); string(now) != filled {
 		t.Error("existing config.yaml was changed")
+	}
+}
+
+func TestSetupProjectUsesTheConfigInTheCurrentFolder(t *testing.T) {
+	e := newSetupEnv(t)
+	e.run("setup-workspace.sh", e.ws)
+	// Like running agentroom as "agentroom config.yaml" from the workspace: that folder's
+	// config.yaml names the workspace, and AGENTROOM_CONFIG isn't set.
+	os.WriteFile(filepath.Join(e.ws, "config.yaml"), []byte("workspace_root: "+e.ws+"\n"), 0o644)
+	// A copy of the script with no config.yaml beside it, so a fallback can't reach this
+	// repo's real config.yaml.
+	script, _ := os.ReadFile(filepath.Join("scripts", "setup-project.sh"))
+	path := filepath.Join(t.TempDir(), "scripts", "setup-project.sh")
+	os.MkdirAll(filepath.Dir(path), 0o755)
+	os.WriteFile(path, script, 0o755)
+	cmd := exec.Command(path, "shop")
+	cmd.Dir = e.ws
+	cmd.Env = append(os.Environ(), "HOME="+e.home, "CLAUDE_CONFIG_DIR="+filepath.Join(e.home, ".claude"), "PSTACK_SKILLS=", "AGENTROOM_CONFIG=")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if !exists(filepath.Join(e.ws, "shop", "docs", "todos.md")) {
+		t.Errorf("shop wasn't set up in the workspace named by ./config.yaml:\n%s", out)
+	}
+	if strings.Contains(string(out), "won't list this project") {
+		t.Errorf("warned although ./config.yaml names this workspace:\n%s", out)
 	}
 }
 

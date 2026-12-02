@@ -6,11 +6,16 @@
 #
 #   scripts/setup-project.sh <name|path> [--model <model>]
 #
-# <name> is a folder directly under workspace_root (config.yaml); a path works too, but its
+# <name> is a folder directly under workspace_root of AGENTROOM_CONFIG, else ./config.yaml,
+# else this repo's config.yaml (agentroom itself reads ./config.yaml). A path works too, but its
 # parent folder is the workspace, as agentroom only sees direct subfolders.
 set -eu
 repo=$(cd "$(dirname "$0")/.." && pwd)
-cfg=${AGENTROOM_CONFIG:-$repo/config.yaml}
+cfg=${AGENTROOM_CONFIG:-}
+if [ -z "$cfg" ]; then # ./config.yaml, as agentroom reads it, else this repo's
+	cfg=$repo/config.yaml
+	[ -f config.yaml ] && cfg=$(pwd)/config.yaml
+fi
 cfg_ws=$(sed -n 's/^workspace_root:[[:space:]]*\([^[:space:]#]*\).*/\1/p' "$cfg" 2>/dev/null || true)
 case "$cfg_ws" in "~/"*) cfg_ws="$HOME/${cfg_ws#~/}" ;; esac
 model=claude-opus-5-5

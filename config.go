@@ -84,6 +84,15 @@ func LoadConfig(path string) (*Config, error) {
 		a.Name = name
 		a.Username = strings.TrimPrefix(a.Username, "@")
 		a.Command = strings.ToLower(strings.TrimPrefix(a.Command, "/"))
+		if a.PromptFile != "" {
+			a.PromptFile = expandHome(a.PromptFile)
+			if !filepath.IsAbs(a.PromptFile) { // the config's folder, not wherever agentroom was started
+				a.PromptFile = filepath.Join(filepath.Dir(path), a.PromptFile)
+			}
+			if _, err := os.Stat(a.PromptFile); err != nil {
+				return nil, fmt.Errorf("agent %s: prompt_file: %w", name, err)
+			}
+		}
 		a.Token = os.Getenv(a.TokenEnv)
 		if a.Token == "" {
 			return nil, fmt.Errorf("agent %s: env %s is empty", name, a.TokenEnv)

@@ -502,8 +502,11 @@ command (`/projects`, `/use`, `/where`, `/new`, `/noodle`, `/reset`).
 
 ### 8.4 Role prompts
 
-`prompts/product.md`, `prompts/engineer.md`, `prompts/qa.md` ship with the code. Edit them to
-taste — they're appended to Claude's system prompt for that agent.
+`prompts/product.md`, `prompts/engineer.md`, `prompts/qa.md` ship with the code. Each is appended
+to Claude's system prompt for that agent. `setup-workspace.sh` copies them into the workspace as
+`.shared-prompts/`, and the config it writes points there. To change one, edit it in `prompts/`
+and rerun `setup-workspace.sh`, which overwrites the workspace copies. A relative `prompt_file`
+is read from the config file's folder, and agentroom won't start if one is missing.
 
 ### 8.5 Adding a role
 
@@ -872,5 +875,5 @@ it came from.
 | `adapters/` | Noodle backlog adapters that read and tick `docs/todos.md` |
 | `agentroom_test.go` | Behavior tests against a fake Telegram server and a fake `claude` |
 | `scripts/make-installer.sh` | Builds `install-agentroom.sh` from the files git tracks |
-| `scripts/setup-workspace.sh` | Puts shared skills, adapters and the pstack link into the workspace |
+| `scripts/setup-workspace.sh` | Puts shared skills, role prompts, adapters and the pstack link into the workspace |
 | `scripts/setup-project.sh` | Prepares one project: backlog, spec stub, `.noodle.toml`, ignores |
