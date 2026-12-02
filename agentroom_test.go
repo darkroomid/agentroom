@@ -1001,8 +1001,9 @@ func TestBacklogBundleMakesOneCommitPerItem(t *testing.T) {
 		if n := gitIn(t, wt, "rev-list", "--count", "main..HEAD"); n != "1" {
 			t.Fatalf("%s commits on the branch; want one", n)
 		}
+		// Each step keeps its body (the checks it ran), indented under its subject.
 		wantMsg := "feat(12): Presigned PUT\n\n- feat(api): presign endpoint\n- docs(spec): document presign\n" +
-			"- test(api): cover TTL\n\n" + trailer + "\nCo-authored-by: Someone <s@x>"
+			"- test(api): cover TTL\n  Ran go test.\n\n" + trailer + "\nCo-authored-by: Someone <s@x>"
 		if msg := gitIn(t, wt, "log", "-1", "--format=%B"); msg != wantMsg {
 			t.Errorf("commit message:\n%s\nwant\n%s", msg, wantMsg)
 		}

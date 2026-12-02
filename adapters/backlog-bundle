@@ -57,7 +57,16 @@ trap 'rm -f "$msg"' EXIT
 {
 	backlog_subject "$id" "$line"
 	echo
-	git log --reverse --format='- %s' "$base..HEAD"
+	# Each step's subject, with its body (the checks it ran) indented under it. Trailers are
+	# collected once below.
+	for c in $(git rev-list --reverse "$base..HEAD"); do
+		git log -1 --format='- %s' "$c"
+		git log -1 --format=%b "$c" | "${AWK:-awk}" '
+			{ sub(/[ \t\r]+$/, "") }
+			tolower($0) ~ /^co-authored-by:/ { next }
+			$0 == "" { blank = 1; next }
+			{ if (blank && printed) print ""; print "  " $0; blank = 0; printed = 1 }'
+	done
 	trailers=$(git log --reverse --format=%B "$base..HEAD" |
 		"${AWK:-awk}" '{ sub(/[ \t\r]+$/, "") } tolower($0) ~ /^co-authored-by:/ && !seen[tolower($0)]++')
 	[ -z "$trailers" ] || printf '\n%s\n' "$trailers"
