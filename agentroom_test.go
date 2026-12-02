@@ -32,6 +32,7 @@ type fakeTelegram struct {
 	sent       []string
 	markups    []string            // reply_markup of each sent message ("" if none)
 	replyTo    []int               // message each sent message replies to (0 if none); message N gets ID 1000+N
+	threads    []int               // forum topic each sent message went to (0 if none)
 	myCommands []map[string]string // form fields of each setMyCommands call
 }
 
@@ -51,6 +52,8 @@ func (f *fakeTelegram) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		json.Unmarshal([]byte(r.FormValue("reply_parameters")), &reply)
 		f.replyTo = append(f.replyTo, reply.MessageID)
+		thread, _ := strconv.Atoi(r.FormValue("message_thread_id"))
+		f.threads = append(f.threads, thread)
 		fmt.Fprintf(w, `{"ok":true,"result":{"message_id":%d,"date":0,"chat":{"id":1,"type":"group"}}}`, 1000+len(f.sent))
 	case strings.HasSuffix(r.URL.Path, "/setMyCommands"):
 		f.myCommands = append(f.myCommands, map[string]string{
@@ -1907,5 +1910,29 @@ func TestReadOnlyTurnGetsTheInstructionFilesClaudeCodeWouldLoad(t *testing.T) {
 	}
 	if strings.Contains(system, "account rule") {
 		t.Errorf("safe account: agentroom inlined the account's files, which Claude Code loads itself:\n%s", system)
+	}
+}
+
+// In a forum group, an answer and the handoff it starts stay in the topic the human asked in.
+func TestAnswersStayInTheTopicTheyWereAskedIn(t *testing.T) {
+	h := newHarness(t)
+	h.room.cfg.AllowedUsers = []int64{7}
+	h.room.cfg.DefaultAgent = "product"
+	h.room.state.SetActive(h.project)
+	h.addAgent(&AgentConfig{Name: "engineer", ID: 200, Username: "eng_bot"})
+	h.replyAs("product", "@eng_bot is the cache stale?")
+
+	h.room.onMessage(context.Background(), &models.Message{ID: 60, Chat: models.Chat{ID: 1, IsForum: true},
+		From: &models.User{ID: 7, Username: "me"}, Text: "check the cache", MessageThreadID: 50, IsTopicMessage: true,
+		ReplyToMessage: &models.Message{ID: 50, From: &models.User{ID: 8, Username: "bob"}}})
+	h.room.runs.Wait()
+
+	h.tg.mu.Lock()
+	defer h.tg.mu.Unlock()
+	if len(h.tg.sent) != 2 || !reflect.DeepEqual(h.tg.replyTo, []int{60, 1001}) {
+		t.Fatalf("group got %q replying to %v, want product under 60 and the engineer under product's post", h.tg.sent, h.tg.replyTo)
+	}
+	if !reflect.DeepEqual(h.tg.threads, []int{50, 50}) {
+		t.Errorf("answers went to topics %v, want both in topic 50", h.tg.threads)
 	}
 }

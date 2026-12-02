@@ -23,6 +23,7 @@ type Room struct {
 	bots  map[string]*bot.Bot // agent -> its bot (used to send as that agent)
 	mu    sync.Mutex
 	locks map[string]*sync.Mutex // "agent@project" -> one Claude run at a time
+	topic map[int]int            // message ID -> the forum topic (thread ID) it is in
 	runs  sync.WaitGroup         // Claude runs in flight; shutdown waits for them
 	relay relay
 }
@@ -88,6 +89,9 @@ var projectTag = regexp.MustCompile(`(?:^|\s)#([A-Za-z0-9][A-Za-z0-9._-]{0,62})\
 func (r *Room) onMessage(ctx context.Context, m *models.Message) {
 	if m.Chat.ID != r.cfg.ChatID || m.From == nil || m.From.IsBot || !r.cfg.Allowed(m.From.ID) {
 		return
+	}
+	if m.IsTopicMessage {
+		r.noteTopic(m.ID, m.MessageThreadID)
 	}
 	text := strings.TrimSpace(m.Text)
 	cmd, arg := splitCommand(text)
@@ -405,15 +409,19 @@ func (r *Room) Post(ctx context.Context, agent, project, text string, buttons []
 // Send splits long text (Telegram's limit is 4096 chars) and attaches buttons to the last
 // chunk. It stops at the first chunk Telegram rejects and returns that error. On success it
 // returns the first chunk's message ID, which is what a reply to this post points at.
+// A reply to a message in a forum topic goes to that topic.
 func (r *Room) Send(ctx context.Context, agent, text string, buttons [][]models.InlineKeyboardButton, replyTo int) (int, error) {
 	b := r.bots[agent]
 	if b == nil {
 		b, agent = r.bots[r.cfg.Listener], r.cfg.Listener
 	}
+	r.mu.Lock()
+	topic := r.topic[replyTo]
+	r.mu.Unlock()
 	chunks := split(text, 3900)
 	first := 0
 	for i, c := range chunks {
-		p := &bot.SendMessageParams{ChatID: r.cfg.ChatID, Text: c}
+		p := &bot.SendMessageParams{ChatID: r.cfg.ChatID, Text: c, MessageThreadID: topic}
 		if i == 0 && replyTo != 0 {
 			p.ReplyParameters = &models.ReplyParameters{MessageID: replyTo, AllowSendingWithoutReply: true}
 		}
@@ -428,8 +436,22 @@ func (r *Room) Send(ctx context.Context, agent, text string, buttons [][]models.
 		if i == 0 {
 			first = msg.ID
 		}
+		if topic != 0 {
+			r.noteTopic(msg.ID, topic)
+		}
 	}
 	return first, nil
+}
+
+// noteTopic remembers which forum topic a message is in, so a reply to it can go there.
+// Past 5000 messages it forgets them all and starts over.
+func (r *Room) noteTopic(msg, topic int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.topic == nil || len(r.topic) >= 5000 {
+		r.topic = map[int]int{}
+	}
+	r.topic[msg] = topic
 }
 
 func (r *Room) typing(ctx context.Context, agent string) func() {
