@@ -40,13 +40,13 @@ in the background using pstack playbooks; QA reports back with Approve/Reject bu
         │   runs `claude -p` in the active project as the addressed agent
         │   (each agent has its own role prompt, permissions and session per project)
         │
-        ├── Product  → writes docs/features/<n>.md + adds a backlog item
+        ├── Product  → writes .agentroom/backlog/features/<n>.md + adds a backlog item
         ├── Engineer → answers technical questions (read-only)
         └── QA       → answers re-check requests (read-only + tests)
 
  Noodle loop (one per project, started from Telegram)
         │   scheduler picks backlog items → spawns agents in git worktrees
-        ├── execute stage  → follows pstack /poteto-mode playbooks → commits
+        ├── execute stage  → follows pstack /poteto-mode playbooks → one commit per item
         └── qa stage       → verifies acceptance criteria → verdict
                  │
                  ▼  both write JSON messages into <project>/.agentroom/outbox/
@@ -201,28 +201,30 @@ If agentroom has no `config.yaml` yet, the first run also writes one (see 8.3). 
 │   ├── schedule/SKILL.md
 │   ├── execute/SKILL.md
 │   └── qa/SKILL.md
-├── .shared-adapters/          ← Noodle backlog adapters for docs/todos.md
+├── .shared-adapters/          ← Noodle backlog adapters and backlog-bundle
 ├── .shared-pstack ->          ← link to the newest installed pstack plugin's skills
 ├── s3gate/
 │   ├── .noodle.toml
 │   ├── .agents/skills/        ← optional project skills; they override shared ones
+│   ├── .agentroom/backlog/    ← pending items and their docs (git-ignored)
 │   ├── docs/spec.md
-│   ├── docs/todos.md          ← the backlog
+│   ├── docs/todos.md          ← built items, each committed with its code
 │   └── docs/features/
 └── kebun-binatang/
     └── …
 ```
 
 - `telegram-post` — lets Noodle agents post to the group via the outbox.
-- `schedule` — turns open items in `docs/todos.md` into orders whose ID is the item number, so
-  `backlog-done` ticks the right line; build stage then `qa`. Items it can't schedule are posted
-  to the group once.
+- `schedule` — turns open items in the pending backlog into orders whose ID is the item number;
+  build stage then `qa`. Items it can't schedule are posted to the group once.
 - `execute` — the build stage: reads `docs/spec.md` and the feature doc, follows pstack's
-  poteto-mode playbook in the order's worktree, verifies with the spec's commands, commits, and
-  posts start/finish to the group as Engineer.
+  poteto-mode playbook in the order's worktree, verifies with the spec's commands, commits,
+  folds the commits into one with `backlog-bundle`, and posts start/finish to the group as
+  Engineer.
 - `qa` — runs the spec's build, lint and test commands plus the project's own verification
   skills against the acceptance criteria, and posts the verdict with Approve/Reject buttons.
-- `.shared-adapters/` — let Noodle read and tick each project's `docs/todos.md` (see 6.2).
+- `.shared-adapters/` — let Noodle read each project's backlog and close finished items, and
+  let the build stage land an item as one commit (see 6.2).
 - `.shared-pstack` — pstack's skills live under a versioned folder that moves on every plugin
   update; projects point at this link instead. Set `PSTACK_SKILLS=<dir>` to choose one.
 
@@ -236,10 +238,14 @@ Full text of each skill: `skills/<name>/SKILL.md` in agentroom.
 ~/agentroom/scripts/setup-project.sh s3gate         # a folder under workspace_root, or a path
 ```
 
-Safe to rerun. It only adds what's missing and never rewrites your files:
+Safe to rerun. It only adds what's missing, and the move below is the one change to your files:
 
 - `git init` if needed;
-- `docs/todos.md` (empty backlog), `docs/features/`, and a `docs/spec.md` stub;
+- the pending backlog `.agentroom/backlog/todos.md`, `docs/todos.md` (headings only),
+  `docs/features/`, and a `docs/spec.md` stub;
+- open items left in `docs/todos.md` move, with their feature docs, to the pending backlog.
+  Their removal from `docs/` is committed on its own (`chore(todos): move open items to
+  .agentroom/backlog`), and other uncommitted work stays as it was;
 - `.agentroom/` and `.noodle/` in `.gitignore`;
 - `.noodle.toml` (6.2) if there is none. If there is one, it only appends the backlog adapter
   block when missing, and warns about anything else it won't change;
@@ -250,6 +256,9 @@ Safe to rerun. It only adds what's missing and never rewrites your files:
 
 Then fill in `docs/spec.md` (6.3), commit, and in Telegram: `/use s3gate`, `/noodle start`.
 
+A project set up before the pending backlog existed needs `setup-workspace.sh` and then
+`setup-project.sh` once more, which moves its open items.
+
 ### 6.1 Existing Noodle projects
 
 Noodle's own installer (its `INSTALL.md`) isn't needed: the shared skills replace the
@@ -258,7 +267,8 @@ Noodle's own installer (its `INSTALL.md`) isn't needed: the shared skills replac
 
 - delete `.agents/skills/schedule/`: project skills win over shared ones, and the shared
   `schedule` is the one that uses item numbers as order IDs;
-- delete the root `todos.md` and `adapters/`; the backlog is `docs/todos.md`;
+- delete the root `todos.md` and `adapters/`; the backlog is `.agentroom/backlog/todos.md`
+  and `docs/todos.md`;
 - add `"/home/you/workspace/.shared-skills"` and `"/home/you/workspace/.shared-pstack"` to
   `[skills] paths`, after `".agents/skills"`.
 
@@ -306,7 +316,10 @@ To keep the web UI instead, drop `[server]` or give each project a fixed `port` 
 every loop takes the first free port from 3000 to 3009 in start order, and your frontend dev
 servers like 3000 too.
 
-**The backlog, `docs/todos.md`**, in Noodle's default todo format plus a link to the feature doc:
+**The backlog** is two files in Noodle's default todo format, plus a link to the feature doc.
+Pending items live in `.agentroom/backlog/todos.md`, with their docs in
+`.agentroom/backlog/features/`. Git ignores both, so Product's edits and plan approvals never
+change a tracked file:
 
 ```markdown
 # Todos
@@ -319,11 +332,24 @@ servers like 3000 too.
 ## Bugs
 ```
 
-`backlog-sync` turns each `N. [ ]` / `N. [x]` line into a backlog item: the link text is the
-title, the linked `.md` becomes the item's `plan` (`docs/features/12-presign-put.md`), `#word`
-a tag, `~small|medium|large` the estimate, `## Heading` the section. Lines in ``` fences are
-ignored. `backlog-done N` ticks `N. [ ]` to `[x]` when that order finishes. Set
-`NOODLE_TODOS_FILE` to use another file.
+Built items live in `docs/todos.md` and `docs/features/`. An item gets there in its own
+commit. When the build stage has verified its work, it runs `backlog-bundle 12` in its
+worktree. That squashes the stage's commits into one `feat(12): Presigned PUT with TTL policy`
+commit that also adds the doc to `docs/features/` and the line, ticked, to the same section of
+`docs/todos.md`. Noodle merges that one commit, so the main checkout stays clean and its merge
+is never blocked. A link is relative to its todos file, so the line works in both places.
+`docs/spec.md` follows the same rule. Product proposes a spec change in the doc's
+`## Spec changes` section, and the build applies it inside the item's commit.
+
+`backlog-sync` turns each pending `N. [ ]` line into an open item and each `N. [x]` line of
+`docs/todos.md` into a done one: the link text is the title, the linked `.md` becomes the
+item's `plan` (an absolute path for a pending item, since worktrees can't see `.agentroom/`),
+`#word` a tag, `~small|medium|large` the estimate, `## Heading` the section. Lines in ```
+fences are ignored. When order `N` finishes, `backlog-done N` removes the item from the pending
+backlog. If the build never ran `backlog-bundle`, it commits the line and the doc itself,
+touching only those two paths, and says so in the group. `backlog-bundle` also marks
+`docs/todos.md` `merge=union` in `.git/info/attributes`, so items built side by side don't
+conflict over the lines they add.
 
 Open items tagged `#awaiting-approval` are left out, so Noodle never schedules a plan nobody
 approved (see "Plan approval" in 11). Items you add by hand without the tag go straight in.
@@ -343,8 +369,9 @@ and the **build, lint and test commands**. `execute` and `qa` run exactly those 
 fill in the `## Commands` section the script stubs out.
 
 The shared `schedule` skill makes each order's `id` the backlog item number (`"12"`) and copies
-the item's `plan` into the order's `plan`. Noodle passes the order `id` to `backlog-done`, so
-any other ID leaves the item unticked. If a project needs its own `schedule` skill, keep that
+the item's `plan` into the order's `plan`. The build stage and `backlog-done` both take the
+order `id` as the item number, so any other ID leaves the item open. If a project needs its own
+`schedule` skill, keep that
 rule. (`backlog-done` ignores IDs it doesn't know, because a failing done command would break
 Noodle's order completion.)
 
@@ -367,7 +394,7 @@ description: Verify the service against real S3 clients. Use after changing any 
 
 ## 7. Optional: GitHub Issues as the backlog
 
-Skip this if `docs/todos.md` is fine. Adapters sync an external tracker into Noodle's backlog.
+Skip this if the built-in backlog is fine. Adapters sync an external tracker into Noodle's backlog.
 
 `scripts/noodle/sync` — prints one NDJSON item per open issue labeled `noodle`:
 
@@ -483,7 +510,7 @@ agents:
     username: team_pm_bot                # exact bot username, no @
     command: pm
     prompt_file: prompts/product.md
-    allowed_tools: "Read,Grep,Glob,Skill,Edit(docs/**),Write(docs/**),Bash(noodle:*)"
+    allowed_tools: "Read,Grep,Glob,Skill,Edit(.agentroom/backlog/**),Write(.agentroom/backlog/**),Bash(noodle:*)"
   engineer:
     token_env: TG_ENGINEER_TOKEN
     username: team_eng_bot
@@ -548,7 +575,8 @@ Claude Code's permission syntax in `allowed_tools` / `disallowed_tools`.
 | Rule | Allows |
 |---|---|
 | `Edit(docs/**)` + `Write(docs/**)` | Edit existing + create new files under `docs/` (list both) |
-| `Edit(docs/todos.md)` | One file |
+| `Edit(docs/spec.md)` | One file |
+| `Edit(.agentroom/backlog/**)` + `Write(.agentroom/backlog/**)` | The pending backlog: all Product needs |
 | `Edit(src/**/*.go)` | Go files under `src/` |
 | `Edit(//home/you/shared/**)` | Absolute path (note the **double slash**) |
 | `Edit(~/notes/**)` | Path in your home folder |
@@ -742,7 +770,7 @@ You:      /pm users need presigned PUT links too, max 10 minutes for the invoice
 Product:  [s3gate] Two questions: allow overwriting an existing key? Content-Type fixed at signing?
 You:      no overwrite, content-type fixed
 Product:  [s3gate] Added #12 Presigned PUT with TTL policy.
-Product:  [s3gate] 📋 Plan for #12 Presigned PUT with TTL policy (docs/features/12-presign-put.md)
+Product:  [s3gate] 📋 Plan for #12 Presigned PUT with TTL policy (.agentroom/backlog/features/12-presign-put.md)
           1. Presign endpoint for PUT with TTL policy, with tests
           2. Reject overwrites and enforce Content-Type at upload
           Approve to let Noodle build it.
@@ -924,7 +952,7 @@ it came from.
 | `noodle.go` | Starts/stops one Noodle loop per project, tracked in `.agentroom/noodle.pid` |
 | `prompts/*.md` | Role prompts for product, engineer, qa |
 | `skills/` | `telegram-post`, `schedule`, `execute` and `qa`, shared by every project |
-| `adapters/` | Noodle backlog adapters that read and tick `docs/todos.md` |
+| `adapters/` | Noodle backlog adapters, and `backlog-bundle`, which lands an item as one commit |
 | `agentroom_test.go` | Behavior tests against a fake Telegram server and a fake `claude` |
 | `scripts/make-installer.sh` | Builds `install-agentroom.sh` from the files git tracks |
 | `scripts/setup-workspace.sh` | Puts shared skills, role prompts, adapters and the pstack link into the workspace |
