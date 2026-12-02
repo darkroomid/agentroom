@@ -1200,6 +1200,11 @@ func TestSetupProjectCreatesAWorkingProject(t *testing.T) {
 	if !strings.Contains(string(gi), ".agentroom/\n") || !strings.Contains(string(gi), ".noodle/\n") {
 		t.Errorf(".gitignore = %q", gi)
 	}
+	// Noodle's worktree create appends .worktrees/ to .gitignore, dirtying the main checkout,
+	// unless this check passes, and .worktrees/ doesn't exist yet on a project's first build.
+	if err := exec.Command("git", "-C", proj, "check-ignore", "-q", ".worktrees").Run(); err != nil {
+		t.Errorf("git check-ignore .worktrees: %v; .gitignore = %q", err, gi)
+	}
 	toml, _ := os.ReadFile(filepath.Join(proj, ".noodle.toml"))
 	for _, want := range []string{e.ws + "/.shared-adapters/backlog-sync", e.ws + "/.shared-skills", e.ws + "/.shared-pstack", "enabled = false"} {
 		if !strings.Contains(string(toml), want) {
@@ -1254,7 +1259,7 @@ func TestSetupProjectKeepsAnInstalledProjectsFiles(t *testing.T) {
 		"# Todos\n\n<!-- next-id: 8 -->\n7. [ ] keep me\n\n## Features\n\n## Bugs\n" {
 		t.Errorf("pending backlog = %q", pending)
 	}
-	if gi, _ := os.ReadFile(filepath.Join(proj, ".gitignore")); string(gi) != "node_modules/\n.agentroom/\n.noodle/\n" {
+	if gi, _ := os.ReadFile(filepath.Join(proj, ".gitignore")); string(gi) != "node_modules/\n.agentroom/\n.noodle/\n.worktrees\n" {
 		t.Errorf(".gitignore = %q", gi)
 	}
 	if _, err := os.Stat(filepath.Join(proj, ".agents", "skills", "schedule", "SKILL.md")); err != nil {
@@ -1281,7 +1286,7 @@ func TestSetupProjectMovesOpenItemsToThePendingBacklog(t *testing.T) {
 		"4. [ ] Approved one #feature\n\n" +
 		"## Bugs\n2. [x] Old bug #bug\n"
 	writeFiles(t, proj, map[string]string{
-		".gitignore":                ".agentroom/\n.noodle/\n",
+		".gitignore":                ".agentroom/\n.noodle/\n.worktrees\n",
 		"app.txt":                   "v0\n",
 		"docs/todos.md":             committed,
 		"docs/features/1-done.md":   "# 1\n",

@@ -105,7 +105,9 @@ The single source of truth agents read first.
 MD
 
 touch .gitignore
-for line in .agentroom/ .noodle/; do
+# ".worktrees" without a slash matches before the folder exists. Noodle's worktree create checks
+# exactly that, and appends a line to .gitignore when it fails.
+for line in .agentroom/ .noodle/ .worktrees; do
 	if grep -qxF "$line" .gitignore; then echo "  = .gitignore has $line"; else
 		[ -s .gitignore ] && [ "$(tail -c1 .gitignore)" != "" ] && echo >>.gitignore
 		echo "$line" >>.gitignore && echo "  + .gitignore: $line"

@@ -246,7 +246,8 @@ Safe to rerun. It only adds what's missing, and the move below is the one change
 - open items left in `docs/todos.md` move, with their feature docs, to the pending backlog.
   Their removal from `docs/` is committed on its own (`chore(todos): move open items to
   .agentroom/backlog`), and other uncommitted work stays as it was;
-- `.agentroom/` and `.noodle/` in `.gitignore`;
+- `.agentroom/`, `.noodle/` and `.worktrees` in `.gitignore`. Without `.worktrees`, Noodle
+  adds a line to `.gitignore` on a project's first build, and that change can block its merge;
 - `.noodle.toml` (6.2) if there is none. If there is one, it only appends the backlog adapter
   block when missing, and warns about anything else it won't change;
 - warnings for a project `schedule` skill that would override the shared one, and a leftover
