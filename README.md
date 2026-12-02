@@ -23,7 +23,7 @@ Each agent keeps a separate Claude session per project, so contexts never mix.
 
     scripts/setup-workspace.sh ~/workspace   # shared skills, prompts, adapters, pstack link; writes config.yaml if missing
     # fill in chat_id, allowed_users and the bot usernames in config.yaml
-    scripts/setup-project.sh <name>          # docs/todos.md backlog, spec stub, .noodle.toml
+    scripts/setup-project.sh <name>          # backlog, spec stub, .noodle.toml
     export TG_PRODUCT_TOKEN=... TG_ENGINEER_TOKEN=... TG_QA_TOKEN=...
     go test -race ./... && go run . config.yaml
 

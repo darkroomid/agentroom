@@ -13,8 +13,8 @@ import (
 )
 
 // A backlog item whose plan needs a human's approval before Noodle may build it. Product marks
-// it in docs/todos.md with #awaiting-approval; backlog-sync hides such items from Noodle, so
-// nothing is scheduled (and no tokens are spent on it) until someone taps Approve.
+// it in the pending backlog with #awaiting-approval; backlog-sync hides such items from Noodle,
+// so nothing is scheduled (and no tokens are spent on it) until someone taps Approve.
 const awaitingTag = "#awaiting-approval"
 
 var (
@@ -24,11 +24,10 @@ var (
 )
 
 type pendingPlan struct {
-	ID, Title, Doc string   // Doc is project-relative, e.g. docs/features/12-presign-put.md
+	ID, Title, Doc string   // Doc is project-relative, e.g. .agentroom/backlog/features/12-presign-put.md
 	Steps          []string // the "## Plan" section of Doc, one entry per line
 }
 
-func todosPath(dir string) string     { return filepath.Join(dir, "docs", "todos.md") }
 func announcedPath(dir string) string { return filepath.Join(dir, ".agentroom", "plans-announced") }
 
 func hasAwaitingTag(line string) bool {
@@ -46,25 +45,18 @@ func itemTitle(text string) string {
 	return strings.Join(strings.Fields(tagWord.ReplaceAllString(text, " ")), " ")
 }
 
-// pendingPlans lists open items tagged #awaiting-approval, with each one's plan steps.
+// pendingPlans lists pending items tagged #awaiting-approval, with each one's plan steps.
 func pendingPlans(dir string) []pendingPlan {
-	raw, err := os.ReadFile(todosPath(dir))
-	if err != nil {
-		return nil
-	}
+	lines, _ := readTodos(pendingTodosPath(dir))
 	var out []pendingPlan
-	for _, line := range strings.Split(string(raw), "\n") {
-		m := openItem.FindStringSubmatch(line)
-		if m == nil || !hasAwaitingTag(m[2]) {
+	for _, l := range lines {
+		if l.Done || !hasAwaitingTag(l.Text) {
 			continue
 		}
-		p := pendingPlan{ID: m[1]}
-		rest := m[2]
-		if l := mdLink.FindStringSubmatch(rest); l != nil && strings.HasSuffix(l[2], ".md") {
-			p.Doc = filepath.ToSlash(filepath.Join("docs", strings.TrimPrefix(l[2], "docs/")))
-		}
-		p.Title = itemTitle(rest)
-		if p.Doc != "" {
+		p := pendingPlan{ID: l.ID, Title: itemTitle(l.Text)}
+		if m := mdLink.FindStringSubmatch(l.Text); m != nil && strings.HasSuffix(m[2], ".md") {
+			// A link is relative to its todos file.
+			p.Doc = filepath.ToSlash(filepath.Join(".agentroom", "backlog", m[2]))
 			p.Steps = planSection(filepath.Join(dir, p.Doc))
 		}
 		out = append(out, p)
@@ -125,7 +117,7 @@ func (r *Room) announcePlans(ctx context.Context, project string) {
 				{Text: "✏️ Change", CallbackData: no},
 			}}
 		}
-		if err := r.Post(ctx, "product", project, b.String(), kb, 0); err != nil {
+		if _, err := r.Post(ctx, "product", project, b.String(), kb, 0); err != nil {
 			continue // not announced; try again after the next run
 		}
 		announced[p.ID] = true
@@ -159,10 +151,10 @@ func (r *Room) onPlanButton(ctx context.Context, action, project, id, who string
 	}
 }
 
-// approvePlan removes #awaiting-approval from open item id. It reports whether it changed
+// approvePlan removes #awaiting-approval from pending item id. It reports whether it changed
 // anything, so a second tap is harmless.
 func approvePlan(dir, id string) (bool, error) {
-	path := todosPath(dir)
+	path := pendingTodosPath(dir)
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return false, err

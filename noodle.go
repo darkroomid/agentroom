@@ -51,7 +51,9 @@ func (l *Loops) Start(project string) (string, error) {
 	cmd := exec.Command(l.cfg.NoodleCmd[0], l.cfg.NoodleCmd[1:]...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "AGENTROOM_OUTBOX="+outbox, "AGENTROOM_PROJECT="+project,
-		"NOODLE_NO_BROWSER=1") // a headless loop has nobody to open a browser for
+		"NOODLE_NO_BROWSER=1", // a headless loop has nobody to open a browser for
+		// The build stage runs it to land its item as one commit (skills/execute).
+		"AGENTROOM_BACKLOG_BUNDLE="+filepath.Join(l.cfg.WorkspaceRoot, ".shared-adapters", "backlog-bundle"))
 	cmd.Env = append(cmd.Env, l.cfg.ClaudeEnv(project)...) // Noodle passes it on to its agents
 	cmd.Stdout, cmd.Stderr = logf, logf
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // so Stop also stops its agents
@@ -67,6 +69,11 @@ func (l *Loops) Start(project string) (string, error) {
 	if err := writeFileAtomic(pidFile(dir), []byte(pid)); err != nil {
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) // untracked loops are worse than none
 		return "", fmt.Errorf("record noodle pid: %w", err)
+	}
+	// Until the child has exec'd, /proc still shows agentroom's own environment, so loopPID
+	// can't recognize the loop yet. Return once it can, so Running is true right after Start.
+	for deadline := time.Now().Add(2 * time.Second); loopPID(dir, outbox) == 0 && time.Now().Before(deadline); {
+		time.Sleep(5 * time.Millisecond)
 	}
 	return logPath, nil
 }

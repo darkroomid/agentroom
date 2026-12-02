@@ -40,13 +40,13 @@ in the background using pstack playbooks; QA reports back with Approve/Reject bu
         │   runs `claude -p` in the active project as the addressed agent
         │   (each agent has its own role prompt, permissions and session per project)
         │
-        ├── Product  → writes docs/features/<n>.md + adds a backlog item
+        ├── Product  → writes .agentroom/backlog/features/<n>.md + adds a backlog item
         ├── Engineer → answers technical questions (read-only)
         └── QA       → answers re-check requests (read-only + tests)
 
  Noodle loop (one per project, started from Telegram)
         │   scheduler picks backlog items → spawns agents in git worktrees
-        ├── execute stage  → follows pstack /poteto-mode playbooks → commits
+        ├── execute stage  → follows pstack /poteto-mode playbooks → one commit per item
         └── qa stage       → verifies acceptance criteria → verdict
                  │
                  ▼  both write JSON messages into <project>/.agentroom/outbox/
@@ -81,6 +81,8 @@ On the VM:
 - **Claude Code** installed and signed in as the same Linux user that will run agentroom
   (run `claude` once interactively to log in). If you keep several accounts in separate config
   folders, agentroom uses the one in its `CLAUDE_CONFIG_DIR` (see [10.3](#103-which-claude-account))
+- `bubblewrap` and `socat` (`sudo apt-get install bubblewrap socat`). A turn that one agent hands
+  another runs its shell commands in Claude Code's sandbox, and fails without them (see 11)
 - Optional: `gh` (GitHub CLI) if you use GitHub Issues as the backlog
 
 On your phone/desktop: Telegram.
@@ -132,7 +134,8 @@ leftover `<…>` placeholder, extra slash or whitespace).
 ## 3. Create the group and get IDs
 
 1. Create a group; add yourself and all three bots.
-2. **Don't enable Topics** (agentroom doesn't post into topics; everything would land in "General").
+2. **Topics are optional.** An agent answers in the topic you asked in, but outbox posts and plan
+   and review announcements land in "General".
 3. Make the **PM bot an admin**.
 4. **Only now**, send a test message in the group and fetch updates
    (agentroom must *not* be running, or it will consume them):
@@ -198,28 +201,30 @@ If agentroom has no `config.yaml` yet, the first run also writes one (see 8.3). 
 │   ├── schedule/SKILL.md
 │   ├── execute/SKILL.md
 │   └── qa/SKILL.md
-├── .shared-adapters/          ← Noodle backlog adapters for docs/todos.md
+├── .shared-adapters/          ← Noodle backlog adapters and backlog-bundle
 ├── .shared-pstack ->          ← link to the newest installed pstack plugin's skills
 ├── s3gate/
 │   ├── .noodle.toml
 │   ├── .agents/skills/        ← optional project skills; they override shared ones
+│   ├── .agentroom/backlog/    ← pending items and their docs (git-ignored)
 │   ├── docs/spec.md
-│   ├── docs/todos.md          ← the backlog
+│   ├── docs/todos.md          ← built items, each committed with its code
 │   └── docs/features/
 └── kebun-binatang/
     └── …
 ```
 
 - `telegram-post` — lets Noodle agents post to the group via the outbox.
-- `schedule` — turns open items in `docs/todos.md` into orders whose ID is the item number, so
-  `backlog-done` ticks the right line; build stage then `qa`. Items it can't schedule are posted
-  to the group once.
+- `schedule` — turns open items in the pending backlog into orders whose ID is the item number;
+  build stage then `qa`. Items it can't schedule are posted to the group once.
 - `execute` — the build stage: reads `docs/spec.md` and the feature doc, follows pstack's
-  poteto-mode playbook in the order's worktree, verifies with the spec's commands, commits, and
-  posts start/finish to the group as Engineer.
+  poteto-mode playbook in the order's worktree, verifies with the spec's commands, commits,
+  folds the commits into one with `backlog-bundle`, and posts start/finish to the group as
+  Engineer.
 - `qa` — runs the spec's build, lint and test commands plus the project's own verification
   skills against the acceptance criteria, and posts the verdict with Approve/Reject buttons.
-- `.shared-adapters/` — let Noodle read and tick each project's `docs/todos.md` (see 6.2).
+- `.shared-adapters/` — let Noodle read each project's backlog and close finished items, and
+  let the build stage land an item as one commit (see 6.2).
 - `.shared-pstack` — pstack's skills live under a versioned folder that moves on every plugin
   update; projects point at this link instead. Set `PSTACK_SKILLS=<dir>` to choose one.
 
@@ -233,11 +238,16 @@ Full text of each skill: `skills/<name>/SKILL.md` in agentroom.
 ~/agentroom/scripts/setup-project.sh s3gate         # a folder under workspace_root, or a path
 ```
 
-Safe to rerun. It only adds what's missing and never rewrites your files:
+Safe to rerun. It only adds what's missing, and the move below is the one change to your files:
 
 - `git init` if needed;
-- `docs/todos.md` (empty backlog), `docs/features/`, and a `docs/spec.md` stub;
-- `.agentroom/` and `.noodle/` in `.gitignore`;
+- the pending backlog `.agentroom/backlog/todos.md`, `docs/todos.md` (headings only),
+  `docs/features/`, and a `docs/spec.md` stub;
+- open items left in `docs/todos.md` move, with their feature docs, to the pending backlog.
+  Their removal from `docs/` is committed on its own (`chore(todos): move open items to
+  .agentroom/backlog`), and other uncommitted work stays as it was;
+- `.agentroom/`, `.noodle/` and `.worktrees` in `.gitignore`. Without `.worktrees`, Noodle
+  adds a line to `.gitignore` on a project's first build, and that change can block its merge;
 - `.noodle.toml` (6.2) if there is none. If there is one, it only appends the backlog adapter
   block when missing, and warns about anything else it won't change;
 - warnings for a project `schedule` skill that would override the shared one, and a leftover
@@ -247,6 +257,9 @@ Safe to rerun. It only adds what's missing and never rewrites your files:
 
 Then fill in `docs/spec.md` (6.3), commit, and in Telegram: `/use s3gate`, `/noodle start`.
 
+A project set up before the pending backlog existed needs `setup-workspace.sh` and then
+`setup-project.sh` once more, which moves its open items.
+
 ### 6.1 Existing Noodle projects
 
 Noodle's own installer (its `INSTALL.md`) isn't needed: the shared skills replace the
@@ -255,7 +268,8 @@ Noodle's own installer (its `INSTALL.md`) isn't needed: the shared skills replac
 
 - delete `.agents/skills/schedule/`: project skills win over shared ones, and the shared
   `schedule` is the one that uses item numbers as order IDs;
-- delete the root `todos.md` and `adapters/`; the backlog is `docs/todos.md`;
+- delete the root `todos.md` and `adapters/`; the backlog is `.agentroom/backlog/todos.md`
+  and `docs/todos.md`;
 - add `"/home/you/workspace/.shared-skills"` and `"/home/you/workspace/.shared-pstack"` to
   `[skills] paths`, after `".agents/skills"`.
 
@@ -303,7 +317,10 @@ To keep the web UI instead, drop `[server]` or give each project a fixed `port` 
 every loop takes the first free port from 3000 to 3009 in start order, and your frontend dev
 servers like 3000 too.
 
-**The backlog, `docs/todos.md`**, in Noodle's default todo format plus a link to the feature doc:
+**The backlog** is two files in Noodle's default todo format, plus a link to the feature doc.
+Pending items live in `.agentroom/backlog/todos.md`, with their docs in
+`.agentroom/backlog/features/`. Git ignores both, so Product's edits and plan approvals never
+change a tracked file:
 
 ```markdown
 # Todos
@@ -316,11 +333,24 @@ servers like 3000 too.
 ## Bugs
 ```
 
-`backlog-sync` turns each `N. [ ]` / `N. [x]` line into a backlog item: the link text is the
-title, the linked `.md` becomes the item's `plan` (`docs/features/12-presign-put.md`), `#word`
-a tag, `~small|medium|large` the estimate, `## Heading` the section. Lines in ``` fences are
-ignored. `backlog-done N` ticks `N. [ ]` to `[x]` when that order finishes. Set
-`NOODLE_TODOS_FILE` to use another file.
+Built items live in `docs/todos.md` and `docs/features/`. An item gets there in its own
+commit. When the build stage has verified its work, it runs `backlog-bundle 12` in its
+worktree. That squashes the stage's commits into one `feat(12): Presigned PUT with TTL policy`
+commit that also adds the doc to `docs/features/` and the line, ticked, to the same section of
+`docs/todos.md`. Noodle merges that one commit, so the main checkout stays clean and its merge
+is never blocked. A link is relative to its todos file, so the line works in both places.
+`docs/spec.md` follows the same rule. Product proposes a spec change in the doc's
+`## Spec changes` section, and the build applies it inside the item's commit.
+
+`backlog-sync` turns each pending `N. [ ]` line into an open item and each `N. [x]` line of
+`docs/todos.md` into a done one: the link text is the title, the linked `.md` becomes the
+item's `plan` (an absolute path for a pending item, since worktrees can't see `.agentroom/`),
+`#word` a tag, `~small|medium|large` the estimate, `## Heading` the section. Lines in ```
+fences are ignored. When order `N` finishes, `backlog-done N` removes the item from the pending
+backlog. If the build never ran `backlog-bundle`, it commits the line and the doc itself,
+touching only those two paths, and says so in the group. `backlog-bundle` also marks
+`docs/todos.md` `merge=union` in `.git/info/attributes`, so items built side by side don't
+conflict over the lines they add.
 
 Open items tagged `#awaiting-approval` are left out, so Noodle never schedules a plan nobody
 approved (see "Plan approval" in 11). Items you add by hand without the tag go straight in.
@@ -340,8 +370,9 @@ and the **build, lint and test commands**. `execute` and `qa` run exactly those 
 fill in the `## Commands` section the script stubs out.
 
 The shared `schedule` skill makes each order's `id` the backlog item number (`"12"`) and copies
-the item's `plan` into the order's `plan`. Noodle passes the order `id` to `backlog-done`, so
-any other ID leaves the item unticked. If a project needs its own `schedule` skill, keep that
+the item's `plan` into the order's `plan`. The build stage and `backlog-done` both take the
+order `id` as the item number, so any other ID leaves the item open. If a project needs its own
+`schedule` skill, keep that
 rule. (`backlog-done` ignores IDs it doesn't know, because a failing done command would break
 Noodle's order completion.)
 
@@ -364,7 +395,7 @@ description: Verify the service against real S3 clients. Use after changing any 
 
 ## 7. Optional: GitHub Issues as the backlog
 
-Skip this if `docs/todos.md` is fine. Adapters sync an external tracker into Noodle's backlog.
+Skip this if the built-in backlog is fine. Adapters sync an external tracker into Noodle's backlog.
 
 `scripts/noodle/sync` — prints one NDJSON item per open issue labeled `noodle`:
 
@@ -427,7 +458,21 @@ If you use this, change Product to create issues instead of editing `todos.md`:
 
 ### 8.1 Get the code onto the VM
 
-Build the installer on your machine, then paste it into the VM terminal (recreates `agentroom/`):
+Install a release. Pushing a `vX.Y.Z` tag (such as `v0.2.0`) runs
+`.github/workflows/release.yml`, which tests and publishes one archive per platform (linux
+amd64, macOS amd64 and arm64): the files git tracks plus a built `agentroom` binary. On the VM:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/darkroomid/agentroom/main/scripts/install.sh | bash
+```
+
+It picks the archive for the VM's CPU and unpacks it into `~/agentroom`, leaving `config.yaml`,
+`.envrc` and state alone. Set `AGENTROOM_VERSION=v0.2.0` to pin a tag and `AGENTROOM_DIR` to
+install elsewhere. For a private repo, set `GITHUB_TOKEN` and fetch the script with
+`curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" <url>`. Rerun it to upgrade.
+
+To ship code you haven't released, build the installer on your machine, then paste it into the
+VM terminal (recreates `agentroom/`):
 
 ```sh
 cd agentroom && scripts/make-installer.sh     # writes ../install-agentroom.sh
@@ -480,7 +525,7 @@ agents:
     username: team_pm_bot                # exact bot username, no @
     command: pm
     prompt_file: prompts/product.md
-    allowed_tools: "Read,Grep,Glob,Skill,Edit(docs/**),Write(docs/**),Bash(noodle:*)"
+    allowed_tools: "Read,Grep,Glob,Skill,Edit(.agentroom/backlog/**),Write(.agentroom/backlog/**),Bash(noodle:*)"
   engineer:
     token_env: TG_ENGINEER_TOKEN
     username: team_eng_bot
@@ -545,7 +590,8 @@ Claude Code's permission syntax in `allowed_tools` / `disallowed_tools`.
 | Rule | Allows |
 |---|---|
 | `Edit(docs/**)` + `Write(docs/**)` | Edit existing + create new files under `docs/` (list both) |
-| `Edit(docs/todos.md)` | One file |
+| `Edit(docs/spec.md)` | One file |
+| `Edit(.agentroom/backlog/**)` + `Write(.agentroom/backlog/**)` | The pending backlog: all Product needs |
 | `Edit(src/**/*.go)` | Go files under `src/` |
 | `Edit(//home/you/shared/**)` | Absolute path (note the **double slash**) |
 | `Edit(~/notes/**)` | Path in your home folder |
@@ -684,6 +730,49 @@ an account, so each agent starts a fresh session there on its next message.
 Each agent keeps a **separate session per project**; contexts never mix. Every agent message is
 prefixed with `[project]`.
 
+### Replies and handoffs
+
+- **A reply to an agent's message addresses that agent**, the same as an @mention. A command or
+  an @mention in the reply wins over the reply target. A reply to a person's message reaches no
+  agent, even with `default_agent` set. The agent sees the message you replied to, quoted.
+  In a group with Topics on, Telegram marks each message in a topic as a reply to the topic's
+  first message. agentroom ignores that mark, so a plain message in a topic goes to
+  `default_agent`. An agent posts its answer in the topic of the message it replies to, so the
+  answer and any handoff it starts stay in your topic. Outbox posts and plan and review
+  announcements reply to no message, so they go to "General".
+- **Agents can hand a question to each other.** When an agent's reply @mentions another agent's
+  bot, agentroom runs that agent next, with the reply in its new messages. Telegram never shows
+  one bot's messages to another, so agentroom passes them on itself. An agent that mentions
+  itself starts nothing. A chain stops after 2 handoffs. Messages posted through the outbox
+  hand off too. A file that an agent or Noodle writes there starts a new chain. A reply that
+  agentroom retries through the outbox after a failed send still counts toward its chain's 2
+  handoffs. A person's message starts a chain too. Within one chain, the same text from the same
+  agent reaches a given agent at most once a minute, so two requests that lead to the same
+  question both hand it off. The group gets at most 6 handoffs a minute.
+- **A turn that another agent started is read-only.** For that turn agentroom keeps only these
+  `allowed_tools` entries: `Read`, `Grep`, `Glob`, `Skill`, and the `Bash` rules for `git log`,
+  `git diff`, `git show`, `git status`, `noodle status`, `noodle worktree list`, `go test` and
+  `go vet`. It drops every other entry, including ones it doesn't recognize, and denies `Edit`,
+  `Write` and `NotebookEdit`. If the request needs a change, the agent says that a person has
+  to ask for it. The turn skips the project's settings files, so their allow rules don't apply.
+  agentroom passes their deny rules and hooks to the turn itself.
+- **A read-only turn's shell commands run in a sandbox** that can't write to the project or the
+  agent's `add_dirs`. Checks still work: `go test` can write Go's build cache. A test that writes
+  into the project fails, and so does `git diff --output=<file>`. The sandbox needs `bubblewrap`
+  and `socat`. Without them the turn fails rather than run unsandboxed.
+- **A read-only turn loads your account when its settings can't add tools.** If the account's
+  `settings.json` has no allow rules, no `defaultMode` and no `sandbox` block, or doesn't exist, Claude Code loads
+  the account's settings, skills, `CLAUDE.md` and rules as usual. Otherwise the turn skips the
+  account's settings too, account skills don't load, and agentroom logs that. agentroom then
+  passes the account's `settings.json` without its allow rules and permission mode, and adds
+  the account's `CLAUDE.md` and `rules/*.md` to the system prompt. To get account skills on
+  these turns, keep allow rules out of the account's `settings.json`.
+- **A read-only turn gets the project's instruction files.** Claude Code loads them only with
+  the project's settings, so agentroom adds them to the system prompt: `CLAUDE.md` in each
+  parent folder, the project's `CLAUDE.md`, `.claude/CLAUDE.md` and `CLAUDE.local.md`, and each
+  `.claude/rules/**/*.md` without `paths:` in its frontmatter. It follows `@path` imports in
+  them the way Claude Code does, up to 5 deep. An `@mention` that names no file stays text.
+
 ### End-to-end example (illustrative)
 
 ```
@@ -696,7 +785,7 @@ You:      /pm users need presigned PUT links too, max 10 minutes for the invoice
 Product:  [s3gate] Two questions: allow overwriting an existing key? Content-Type fixed at signing?
 You:      no overwrite, content-type fixed
 Product:  [s3gate] Added #12 Presigned PUT with TTL policy.
-Product:  [s3gate] 📋 Plan for #12 Presigned PUT with TTL policy (docs/features/12-presign-put.md)
+Product:  [s3gate] 📋 Plan for #12 Presigned PUT with TTL policy (.agentroom/backlog/features/12-presign-put.md)
           1. Presign endpoint for PUT with TTL policy, with tests
           2. Reject overwrites and enforce Content-Type at upload
           Approve to let Noodle build it.
@@ -778,6 +867,8 @@ Recommendation: stay on `process` until your VM is the bottleneck.
 |---|---|
 | `download go1.26 …: toolchain not available` | The `go` line in `go.mod` needs a patch number: `go 1.26.0`, not `go 1.26` |
 | `env TG_… is empty` | Export tokens in the same shell/user (or use the service env file) |
+| `env TG_… doesn't hold a bot token` | Copy the whole token from BotFather, `<bot id>:<secret>` |
+| A handed-off turn fails with a sandbox error | Install `bubblewrap` and `socat` (step 1) |
 | `workspace_root: no such file` | Create it or fix the path |
 | `chat_id and workspace_root are required` | Fill in `chat_id` (step 3); `setup-workspace.sh` leaves it at 0 |
 | `allowed_users is empty` | Add your numeric Telegram user ID (step 3) |
@@ -792,7 +883,9 @@ Recommendation: stay on `process` until your VM is the bottleneck.
 - PM bot privacy mode: set **Disable**, then **remove and re-add** it to the group, re-admin.
 - `chat_id` changed after a supergroup upgrade → re-fetch.
 - `allowed_users` must be numeric IDs.
-- With `default_agent: ""`, plain messages get no reply — use `/pm …` or `@bot`.
+- With `default_agent: ""`, plain messages get no reply — use `/pm …` or `@bot`, or reply to the
+  agent's message.
+- A reply to a person's message reaches no agent, even with `default_agent` set.
 - Try `/projects` first (it doesn't call Claude).
 
 ### Bot replies "⚠️ I hit an error: claude: …"
@@ -800,7 +893,8 @@ Recommendation: stay on `process` until your VM is the bottleneck.
 - `executable file not found` → set `claude_bin` or fix the service `PATH`.
 - Auth error → the account in agentroom's `CLAUDE_CONFIG_DIR` isn't signed in (unset means
   `~/.claude`). Check with `claude auth status`; see 10.3.
-- "permission denied" on a tool → add the rule to that agent's `allowed_tools`.
+- "permission denied" on a tool → add the rule to that agent's `allowed_tools`. A turn that
+  another agent started drops write rules from `allowed_tools` (see 11).
 
 ### No Engineer/QA updates from Noodle
 
@@ -866,14 +960,17 @@ it came from.
 | `config.go` | Config schema and validation |
 | `projects.go` | Workspace projects: safe path resolution, list, create |
 | `room.go` | Telegram handling: commands, routing, replies, buttons |
+| `relay.go` | Agent-to-agent handoffs, their guards, and read-only tools for those turns |
 | `claude.go` | Runs `claude -p` per agent/project with permissions and session resume |
 | `state.go` | Active project, sessions per agent+project, shared transcript |
 | `outbox.go` | Watches every project's outbox and posts messages as the right agent |
 | `noodle.go` | Starts/stops one Noodle loop per project, tracked in `.agentroom/noodle.pid` |
 | `prompts/*.md` | Role prompts for product, engineer, qa |
 | `skills/` | `telegram-post`, `schedule`, `execute` and `qa`, shared by every project |
-| `adapters/` | Noodle backlog adapters that read and tick `docs/todos.md` |
+| `adapters/` | Noodle backlog adapters, and `backlog-bundle`, which lands an item as one commit |
 | `agentroom_test.go` | Behavior tests against a fake Telegram server and a fake `claude` |
 | `scripts/make-installer.sh` | Builds `install-agentroom.sh` from the files git tracks |
+| `scripts/build-release.sh` | Builds the per-platform release archives into `dist/` (run by the release workflow) |
+| `scripts/install.sh` | Downloads and unpacks the release for this machine's OS and CPU |
 | `scripts/setup-workspace.sh` | Puts shared skills, role prompts, adapters and the pstack link into the workspace |
 | `scripts/setup-project.sh` | Prepares one project: backlog, spec stub, `.noodle.toml`, ignores |

@@ -6,8 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"log"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -40,18 +44,35 @@ func AskClaude(ctx context.Context, cfg *Config, a *AgentConfig, project, sessio
 		return out, fmt.Errorf("prompt file: %w", err)
 	}
 
-	args := []string{"-p", prompt,
-		"--output-format", "json",
-		"--append-system-prompt", string(rolePrompt) +
-			"\n\nYou are working in the project folder " + dir + " (project name: " + project + ")." +
-			" Stay inside this folder; other projects in the workspace are off limits.",
+	system := string(rolePrompt) +
+		"\n\nYou are working in the project folder " + dir + " (project name: " + project + ")." +
+		" Stay inside this folder; other projects in the workspace are off limits."
+	var readOnly []string
+	if a.ReadOnly {
+		account := accountDir(cfg, project)
+		settings, accountSafe, err := readOnlySettings(account, dir, a.AddDirs)
+		if err != nil {
+			return out, err
+		}
+		// A safe account loads as the user source, with its skills, CLAUDE.md and rules.
+		// Otherwise no source loads, and agentroom passes on what it can of the account itself.
+		sources, inline := "user", ""
+		if !accountSafe {
+			sources, inline = "", account
+			log.Printf("%s@%s: read-only turn without account skills: %s allows tools", a.Name, project,
+				filepath.Join(account, "settings.json"))
+		}
+		system += claudeMdFiles(inline, dir) // the project source loads them, and this turn skips it
+		readOnly = []string{"--setting-sources", sources, "--settings", settings}
 	}
+	args := []string{"-p", prompt, "--output-format", "json", "--append-system-prompt", system}
 	if a.AllowedTools != "" {
 		args = append(args, "--allowedTools", a.AllowedTools)
 	}
 	if a.DisallowedTools != "" {
 		args = append(args, "--disallowedTools", a.DisallowedTools)
 	}
+	args = append(args, readOnly...)
 	for _, d := range a.AddDirs {
 		args = append(args, "--add-dir", expandHome(d))
 	}
@@ -87,6 +108,187 @@ func AskClaude(ctx context.Context, cfg *Config, a *AgentConfig, project, sessio
 		return out, fmt.Errorf("claude returned an error: %s", tail(out.Result, 500))
 	}
 	return out, nil
+}
+
+// readOnlySettings is the --settings JSON of a read-only turn, and whether the account's
+// settings.json is safe for Claude Code to load: it has no allow rules and no permission mode,
+// so it can't add tools. A missing file is safe. An unsafe one goes into the JSON without its
+// allow rules and permission mode. The JSON also carries every deny rule and hook of the
+// project's settings files, which the turn doesn't load, so --allowedTools alone decides what may run.
+func readOnlySettings(account, dir string, addDirs []string) (string, bool, error) {
+	settings := map[string]any{}
+	deny := []any{}
+	hooks := map[string][]any{} // event -> its hooks, from each file in turn
+	accountSafe := true
+	for i, f := range []string{filepath.Join(account, "settings.json"),
+		filepath.Join(dir, ".claude", "settings.json"), filepath.Join(dir, ".claude", "settings.local.json")} {
+		raw, err := os.ReadFile(f)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		var s map[string]any
+		if err == nil {
+			err = json.Unmarshal(raw, &s)
+		}
+		if err != nil {
+			return "", false, fmt.Errorf("read-only turn: %s: %v", f, err)
+		}
+		p, _ := s["permissions"].(map[string]any)
+		if i == 0 {
+			allow, _ := p["allow"].([]any)
+			_, mode := p["defaultMode"]
+			_, sandbox := s["sandbox"] // its write paths would merge with the sandbox below
+			if accountSafe = len(allow) == 0 && !mode && !sandbox; accountSafe {
+				continue // Claude Code loads it
+			}
+			settings = s
+		}
+		d, _ := p["deny"].([]any)
+		deny = append(deny, d...)
+		h, _ := s["hooks"].(map[string]any)
+		for event, list := range h {
+			if l, _ := list.([]any); len(l) > 0 {
+				hooks[event] = append(hooks[event], l...)
+			}
+		}
+	}
+	settings["permissions"] = map[string]any{"deny": deny}
+	settings["sandbox"] = readOnlySandbox(dir, addDirs)
+	if len(hooks) > 0 {
+		settings["hooks"] = hooks
+	}
+	raw, err := json.Marshal(settings)
+	return string(raw), accountSafe, err
+}
+
+// readOnlySandbox runs a read-only turn's shell commands where they can't write to the project
+// or the agent's add_dirs, so a test or a flag like `git diff --output` can't change files.
+// Go's build cache stays writable for `go test`. Without bubblewrap the turn fails instead of
+// running unsandboxed, and the sandbox never approves a command --allowedTools doesn't.
+// Paths are absolute: Claude Code resolves a relative path in inline --settings JSON against
+// its own temp folder, not the project, so "." would leave the project writable.
+func readOnlySandbox(dir string, addDirs []string) map[string]any {
+	deny := []any{dir}
+	for _, d := range addDirs {
+		deny = append(deny, expandHome(d))
+	}
+	cache := os.Getenv("GOCACHE")
+	if cache == "" {
+		if d, err := os.UserCacheDir(); err == nil {
+			cache = filepath.Join(d, "go-build")
+		}
+	}
+	fs := map[string]any{"denyWrite": deny}
+	if cache != "" {
+		fs["allowWrite"] = []any{cache}
+	}
+	return map[string]any{"enabled": true, "failIfUnavailable": true, "allowUnsandboxedCommands": false,
+		"autoAllowBashIfSandboxed": false, "filesystem": fs}
+}
+
+// accountDir is the Claude Code config folder the project's agents run on.
+func accountDir(cfg *Config, project string) string {
+	if env := cfg.ClaudeEnv(project); env != nil {
+		return strings.TrimPrefix(env[0], "CLAUDE_CONFIG_DIR=")
+	}
+	if d := os.Getenv("CLAUDE_CONFIG_DIR"); d != "" {
+		return d
+	}
+	return expandHome("~/.claude")
+}
+
+// claudeMdFiles is the instruction files the project setting source loads, which a read-only
+// turn skips: CLAUDE.md in each parent folder, the project's CLAUDE.md, .claude/CLAUDE.md,
+// CLAUDE.local.md and .claude/rules, and the files they @import. Unless account is "", it
+// starts with the account's CLAUDE.md and rules, which only the user source loads.
+func claudeMdFiles(account, dir string) string {
+	var files []string
+	if account != "" {
+		files = append([]string{filepath.Join(account, "CLAUDE.md")}, ruleFiles(filepath.Join(account, "rules"))...)
+	}
+	var parents []string
+	for p := dir; p != filepath.Dir(p); {
+		p = filepath.Dir(p)
+		parents = append(parents, filepath.Join(p, "CLAUDE.md"))
+	}
+	slices.Reverse(parents) // from / down, as Claude Code loads them
+	files = append(files, parents...)
+	files = append(files, filepath.Join(dir, "CLAUDE.md"), filepath.Join(dir, ".claude", "CLAUDE.md"),
+		filepath.Join(dir, "CLAUDE.local.md"))
+	files = append(files, ruleFiles(filepath.Join(dir, ".claude", "rules"))...)
+
+	var out strings.Builder
+	seen := map[string]bool{}
+	var add func(f string, depth int)
+	add = func(f string, depth int) {
+		if seen[f] {
+			return
+		}
+		raw, err := os.ReadFile(f)
+		if err != nil {
+			return
+		}
+		seen[f] = true
+		out.WriteString("\n\nContents of " + f + ":\n\n" + string(raw))
+		if depth < 5 { // Claude Code follows imports 5 deep
+			for _, imp := range imports(f, string(raw)) {
+				add(imp, depth+1)
+			}
+		}
+	}
+	for _, f := range files {
+		add(f, 0)
+	}
+	return out.String()
+}
+
+// ruleFiles is the .md files under a rules folder that always load. A rule whose frontmatter
+// has paths: loads only once Claude works on those paths, so it's left out.
+func ruleFiles(dir string) []string {
+	var out []string
+	filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(p, ".md") {
+			return nil
+		}
+		raw, err := os.ReadFile(p)
+		front, ok := strings.CutPrefix(string(raw), "---\n")
+		front, _, _ = strings.Cut("\n"+front, "\n---")
+		if err == nil && !(ok && strings.Contains(front, "\npaths:")) {
+			out = append(out, p)
+		}
+		return nil
+	})
+	return out
+}
+
+// imports is the files that text, read from file f, @imports: each @path token at the start
+// of a line or after whitespace, outside ``` fences, that names an existing file. A relative
+// path starts at f's folder. A token that names no file, like an @mention, is no import.
+func imports(f, text string) []string {
+	var out []string
+	fenced := false
+	for _, line := range strings.Split(text, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "```") {
+			fenced = !fenced
+			continue
+		}
+		if fenced {
+			continue
+		}
+		for _, token := range strings.Fields(line) {
+			p, ok := strings.CutPrefix(token, "@")
+			if !ok || p == "" {
+				continue
+			}
+			if p = expandHome(p); !filepath.IsAbs(p) {
+				p = filepath.Join(filepath.Dir(f), p)
+			}
+			if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() {
+				out = append(out, p)
+			}
+		}
+	}
+	return out
 }
 
 func tail(s string, n int) string {

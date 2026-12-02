@@ -31,8 +31,8 @@ agents:
     username: team_pm_bot
     command: pm
     prompt_file: prompts/product.md
-    allowed_tools: "Read,Grep,Glob,Skill,Edit(docs/**),Write(docs/**),Bash(noodle:*)"
-    disallowed_tools: "Edit(docs/secrets/**),Write(docs/secrets/**)"
+    # Product writes only the pending backlog; docs/ changes only in the commit that builds an item.
+    allowed_tools: "Read,Grep,Glob,Skill,Edit(.agentroom/backlog/**),Write(.agentroom/backlog/**),Bash(noodle:*)"
     # add_dirs: ["/home/you/workspace/.shared-specs"]   # then allow Edit(//home/you/workspace/.shared-specs/**)
   engineer:
     token_env: TG_ENGINEER_TOKEN

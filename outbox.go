@@ -22,6 +22,7 @@ import (
 //	{"agent":"qa","text":"PASS: feature 4 …","buttons":[{"text":"Approve","data":"approve:ord-12"}]}
 //
 // The project is taken from the folder the file was found in, never from the file itself.
+// A post that @mentions another agent hands off to it, like a direct reply.
 type OutboxMessage struct {
 	Agent   string `json:"agent"`
 	Text    string `json:"text"`
@@ -29,6 +30,7 @@ type OutboxMessage struct {
 		Text string `json:"text"`
 		Data string `json:"data"`
 	} `json:"buttons"`
+	Hops int `json:"hops,omitempty"` // handoff depth of a reply agentroom queued; agents' files start at 0
 }
 
 // WatchOutbox polls every project's outbox and posts each message as the named agent. It also
@@ -123,7 +125,12 @@ func (r *Room) deliver(ctx context.Context, project, path string) error {
 	if len(row) > 0 {
 		kb = [][]models.InlineKeyboardButton{row}
 	}
-	return r.Post(ctx, m.Agent, project, m.Text, kb, 0)
+	post, err := r.Post(ctx, m.Agent, project, m.Text, kb, 0)
+	if err != nil {
+		return err
+	}
+	r.handOff(ctx, m.Agent, project, m.Text, caller{hops: max(m.Hops, 0)}, post) // agents write this file; never below 0
+	return nil
 }
 
 func modTime(path string) time.Time {

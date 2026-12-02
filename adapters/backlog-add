@@ -1,6 +1,7 @@
 #!/bin/sh
 # Noodle backlog adapter: add. Noodle requires this script to exist, but its loop never calls
-# it (as of v0.1.5 only sync and done run). Items are written where the backlog lives (docs/todos.md
-# for these adapters), by the Product agent or by hand, so this refuses instead of guessing.
-echo "backlog-add: not supported. Add and edit backlog items where the backlog lives (docs/todos.md with these adapters)" >&2
+# it (as of v0.1.5 only sync and done run). Items are written where the backlog lives (the
+# pending backlog, .agentroom/backlog/todos.md, for these adapters), by the Product agent or by
+# hand, so this refuses instead of guessing.
+echo "backlog-add: not supported. Add and edit backlog items where the backlog lives (.agentroom/backlog/todos.md with these adapters)" >&2
 exit 1

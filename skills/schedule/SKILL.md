@@ -1,6 +1,6 @@
 ---
 name: schedule
-description: Orders scheduler for agentroom projects. Reads .noodle/mise.json, writes .noodle/orders-next.json. Turns open backlog items from docs/todos.md into orders whose ID is the item number.
+description: Orders scheduler for agentroom projects. Reads .noodle/mise.json, writes .noodle/orders-next.json. Turns open backlog items from the pending backlog (.agentroom/backlog/todos.md) into orders whose ID is the item number.
 schedule: "When orders are empty, after backlog changes, or when session history suggests re-evaluation"
 ---
 
@@ -12,23 +12,28 @@ source of truth for both shapes. Work autonomously: never ask anyone to choose.
 
 ## Order IDs: the backlog item number
 
-The backlog comes from `docs/todos.md` (`12. [ ] …` is item `"12"`). When an order finishes,
-Noodle passes the order `id` to the `backlog-done` adapter, which ticks `12. [ ]` to `[x]`.
+Open items come from the pending backlog, `.agentroom/backlog/todos.md` (`12. [ ] …` is item
+`"12"`), and done items from `docs/todos.md`. The build stage lands item 12 as one commit that
+ticks it in `docs/todos.md`. When the order finishes, Noodle passes the order `id` to the
+`backlog-done` adapter, which removes the item from the pending backlog.
 
 - An order for a backlog item uses the item's `id` **exactly**: `"12"`. Not `"item-12"`,
-  `"ord-12"` or `"12-presign-put"`; anything else leaves the item unticked forever.
+  `"ord-12"` or `"12-presign-put"`; anything else leaves the item open forever.
 - One order per backlog item. Put all its work in that order's stages.
 - An order that isn't for a backlog item (shared infrastructure, maintenance) gets a slug that
   contains a letter, like `"infra-shared-types"`. Never use a bare number that isn't an open
-  backlog item: `backlog-done` would tick whatever item has that number.
-- Don't create backlog items. Only the Product agent and humans add lines to `docs/todos.md`.
+  backlog item: the build would land as whatever item has that number.
+- Don't create backlog items. Only the Product agent and humans add lines to the pending
+  backlog.
 
 ## What to schedule
 
 Take open items (`status` is `"open"`) in file order, which is priority order.
 
-**Items with a `plan`** (a feature doc such as `docs/features/12-presign-put.md`): read the doc.
-If its `after:` line names items that aren't done yet, skip it for now. Otherwise schedule:
+**Items with a `plan`** (an absolute path to the item's feature doc in the pending backlog, such
+as `/home/you/workspace/s3gate/.agentroom/backlog/features/12-presign-put.md`): read the doc. If
+its `after:` line names items that aren't done yet (`status` `"done"`, which comes from
+`docs/todos.md`), skip it for now. Otherwise schedule:
 
 1. a build stage: `do` = `feature` if `task_types` has it, else `execute`;
 2. a `qa` stage right after it, if `task_types` has `qa`.
@@ -68,11 +73,11 @@ post about it again.
     {
       "id": "12",
       "title": "Presigned PUT with TTL policy",
-      "plan": ["docs/features/12-presign-put.md"],
+      "plan": ["/home/you/workspace/s3gate/.agentroom/backlog/features/12-presign-put.md"],
       "rationale": "Oldest open item with a feature doc and no pending after: dependencies",
       "stages": [
         {"do": "execute", "runtime": "process",
-         "extra_prompt": "Read docs/features/12-presign-put.md and meet every acceptance criterion."},
+         "extra_prompt": "Read /home/you/workspace/s3gate/.agentroom/backlog/features/12-presign-put.md, build every step of its ## Plan, and meet every acceptance criterion."},
         {"do": "qa", "runtime": "process"}
       ]
     }

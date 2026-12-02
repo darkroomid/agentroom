@@ -1,0 +1,108 @@
+# Shared by backlog-bundle, backlog-done and scripts/setup-project.sh, which source it.
+#
+# A todos file has a "# Todos" title, "## Section" headings and numbered item lines:
+#
+#   12. [ ] [Presigned PUT with TTL policy](features/12-presign-put.md) #feature ~medium
+#
+# Lines inside ``` fences are not items. A link is relative to its todos file, so the same line
+# works in the pending backlog and in docs/todos.md.
+
+BACKLOG_PENDING=.agentroom/backlog/todos.md # items not built yet; git-ignored
+BACKLOG_BUILT=docs/todos.md                 # built items, each committed with its code
+TAB=$(printf '\t')
+
+# backlog_find FILE ID prints item ID's section heading, a tab and its line, or nothing.
+backlog_find() {
+	[ -f "$1" ] || return 0
+	"${AWK:-awk}" -v id="$2" '
+	{ sub(/\r$/, "") }
+	/^[ \t]*```/ { fence = !fence; next }
+	fence { next }
+	/^## / { section = substr($0, 4); sub(/[ \t]+$/, "", section); next }
+	index($0, id ". [") == 1 && /^[0-9]+\. \[[ xX]\] / { print section "\t" $0; exit }
+	' "$1"
+}
+
+# backlog_put FILE SECTION LINE writes item LINE into FILE: over that item's line if FILE has
+# one, else after the last line of SECTION ("" = before the first heading). A missing section
+# is added at the end, a missing file is created.
+backlog_put() {
+	mkdir -p "$(dirname "$1")"
+	[ -f "$1" ] || printf '# Todos\n' >"$1"
+	"${AWK:-awk}" -v section="$2" -v line="$3" '
+	BEGIN { id = line; sub(/\..*/, "", id) }
+	{ sub(/\r$/, ""); l[++n] = $0 }
+	END {
+		inside = found = (section == "")
+		for (i = 1; i <= n; i++) {
+			if (l[i] ~ /^[ \t]*```/) fence = !fence
+			else if (!fence && l[i] ~ /^## /) {
+				h = substr(l[i], 4); sub(/[ \t]+$/, "", h)
+				inside = !found && h == section
+				if (inside) { found = 1; last = i }
+				continue
+			} else if (!fence && !at && index(l[i], id ". [") == 1 && l[i] ~ /^[0-9]+\. \[[ xX]\] /) at = i
+			if (inside && l[i] !~ /^[ \t]*$/) last = i
+		}
+		if (at) { l[at] = line; done = 1 }
+		if (!done && found && last == 0) { print line; done = 1 }
+		for (i = 1; i <= n; i++) {
+			print l[i]
+			if (!done && i == last) { print line; done = 1 }
+		}
+		if (!done) {
+			if (n > 0 && l[n] !~ /^[ \t]*$/) print ""
+			print "## " section; print line
+		}
+	}' "$1" >"$1.put-$$" && mv "$1.put-$$" "$1"
+}
+
+# backlog_remove FILE ID deletes item ID's line from FILE.
+backlog_remove() {
+	[ -f "$1" ] || return 0
+	"${AWK:-awk}" -v id="$2" '
+	/^[ \t]*```/ { fence = !fence }
+	!fence && index($0, id ". [") == 1 && /^[0-9]+\. \[[ xX]\] / { next }
+	{ print }' "$1" >"$1.rm-$$" && mv "$1.rm-$$" "$1"
+}
+
+# backlog_doc LINE prints the item's first link to a .md file inside the todos file's folder
+# ("features/12-presign-put.md"), or nothing.
+backlog_doc() {
+	printf '%s\n' "$1" | "${AWK:-awk}" '{
+		while (match($0, /\]\([^)]*\)/)) {
+			url = substr($0, RSTART + 2, RLENGTH - 3); $0 = substr($0, RSTART + RLENGTH)
+			sub(/#.*/, "", url); sub(/^\.\//, "", url)
+			if (url ~ /^[A-Za-z0-9_][A-Za-z0-9_.\/-]*\.md$/ && url !~ /(^|\/)\.\.(\/|$)/) { print url; exit }
+		}
+	}'
+}
+
+# backlog_ticked LINE prints LINE checked, without #awaiting-approval.
+backlog_ticked() {
+	printf '%s\n' "$1" | "${AWK:-awk}" '{
+		sub(/\. \[[ xX]\] /, ". [x] ")
+		out = ""
+		for (i = 1; i <= NF; i++) if ($i != "#awaiting-approval") out = out (out == "" ? "" : " ") $i
+		print out
+	}'
+}
+
+# backlog_subject ID LINE prints the item's commit subject: "fix(12): <title>" for a #bug,
+# else "feat(12): <title>". The title drops links' URLs, #tags and ~estimates, like agentroom.
+backlog_subject() {
+	printf '%s\n' "$2" | "${AWK:-awk}" -v id="$1" '{
+		sub(/^[0-9]+\. \[[ xX]\] /, "")
+		type = "feat"
+		for (i = 1; i <= NF; i++) if ($i == "#feature" || $i == "#bug") { if ($i == "#bug") type = "fix"; break }
+		rest = $0; title = ""
+		while (match(rest, /\[[^]]*\]\([^)]*\)/)) {
+			link = substr(rest, RSTART, RLENGTH)
+			rest = substr(rest, 1, RSTART - 1) substr(link, 2, index(link, "](") - 2) substr(rest, RSTART + RLENGTH)
+		}
+		while (match(rest, /(^|[ \t])[#~][A-Za-z0-9_-]+/)) rest = substr(rest, 1, RSTART - 1) " " substr(rest, RSTART + RLENGTH)
+		n = split(rest, w, /[ \t]+/)
+		for (i = 1; i <= n; i++) if (w[i] != "") title = title (title == "" ? "" : " ") w[i]
+		print type "(" id "): " title
+	}'
+}

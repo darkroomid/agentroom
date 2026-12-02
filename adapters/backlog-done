@@ -1,28 +1,67 @@
 #!/bin/sh
-# Noodle backlog adapter: done <id>. Ticks item <id> in docs/todos.md: "12. [ ]" -> "12. [x]".
+# Noodle backlog adapter: done <id>. Noodle runs it from the main checkout when order <id> has
+# finished, after its build was merged. It removes item <id> from the pending backlog,
+# .agentroom/backlog/todos.md, and deletes its pending feature doc: the item's own commit,
+# made by backlog-bundle, already put both in docs/.
 #
-# Noodle calls this for every finished order, passing the order ID. Orders scheduled from
-# the backlog should use the item number as their ID; other orders (the scheduler's own,
-# slugs) aren't backlog items. Those, unknown numbers and already-ticked items are reported
-# on stderr and exit 0: a failing done command makes Noodle's order completion fail.
-# NOODLE_TODOS_FILE overrides the file (default docs/todos.md).
+# If the merged build never ran backlog-bundle (HEAD's docs/todos.md lacks "<id>. [x]"), it
+# commits the ticked line and the doc itself, touching only those two paths, and tells the
+# group through $AGENTROOM_OUTBOX when that's set.
+#
+# Orders scheduled from the backlog use the item number as their ID; other orders aren't
+# backlog items. Those, and items already done, get a note on stderr. It always exits 0: a
+# failing done command makes Noodle's order completion fail.
 set -eu
+. "$(dirname "$0")/backlog-lib"
 id="${1:-}"
-TODOS_FILE="${NOODLE_TODOS_FILE:-docs/todos.md}"
 case "$id" in
-'' | *[!0-9]*) echo "backlog-done: '$id' is not a backlog item number; nothing to tick" >&2; exit 0 ;;
+'' | *[!0-9]*) echo "backlog-done: '$id' is not a backlog item number; nothing to do" >&2; exit 0 ;;
 esac
-[ -f "$TODOS_FILE" ] || { echo "backlog-done: $TODOS_FILE not found" >&2; exit 0; }
+note() { echo "backlog-done: $*" >&2; }
 
-tmp="$TODOS_FILE.done-$$"
-trap 'rm -f "$tmp"' EXIT
-result=$("${AWK:-awk}" -v open="$id. [ ] " -v tmp="$tmp" '
-	index($0, open) == 1 && !done { $0 = substr($0, 1, length(open) - 3) "x] " substr($0, length(open) + 1); done = 1 }
-	{ print > tmp }
-	END { print (done ? "ticked" : "unchanged") }
-' "$TODOS_FILE")
-if [ "$result" = ticked ]; then
-	mv "$tmp" "$TODOS_FILE"
-else
-	echo "backlog-done: no open item $id in $TODOS_FILE; nothing to tick" >&2
+# post TEXT drops a message for the group into agentroom's outbox.
+post() {
+	[ -n "${AGENTROOM_OUTBOX:-}" ] || return 0
+	f=$AGENTROOM_OUTBOX/$(date +%s)000-backlog-done-$id.json
+	{ printf '{"agent":"engineer","text":"%s"}\n' "$1" >"$f.tmp" && mv "$f.tmp" "$f"; } ||
+		note "couldn't post to $AGENTROOM_OUTBOX"
+}
+
+found=$(backlog_find "$BACKLOG_PENDING" "$id")
+if [ -z "$found" ]; then
+	note "no item $id in $BACKLOG_PENDING; nothing to do"
+	exit 0
 fi
+section=${found%%"$TAB"*}
+line=${found#*"$TAB"}
+doc=$(backlog_doc "$line")
+
+if ! git show "HEAD:$BACKLOG_BUILT" 2>/dev/null | grep -q "^$id\. \[[xX]\] "; then
+	paths=$BACKLOG_BUILT
+	if [ -n "$doc" ] && [ -f ".agentroom/backlog/$doc" ]; then
+		mkdir -p "$(dirname "docs/$doc")"
+		cp ".agentroom/backlog/$doc" "docs/$doc"
+		paths="docs/$doc $paths"
+	fi
+	backlog_put "$BACKLOG_BUILT" "$section" "$(backlog_ticked "$line")"
+	lock=$(git rev-parse --git-path index.lock 2>/dev/null || echo .git/index.lock)
+	tries=1
+	# $paths is unquoted on purpose: two paths without spaces (backlog_doc allows none). The doc
+	# is new to git, and commit --only takes only paths git knows, hence the add.
+	until git add -- $paths && git commit -q --only -m "chore(todos): tick item $id" -- $paths >&2; do
+		if [ ! -e "$lock" ] || [ "$tries" -ge 5 ]; then
+			git reset -q -- $paths 2>/dev/null || true # Noodle refuses to merge with anything staged
+			note "couldn't commit $paths; commit them by hand"
+			post "Item $id merged without backlog-bundle, and committing its todo and doc failed. Commit $paths in the main checkout."
+			paths=
+			break
+		fi
+		tries=$((tries + 1))
+		sleep 1
+	done
+	[ -z "$paths" ] || post "Item $id merged without backlog-bundle; its todo and doc were committed separately."
+fi
+
+backlog_remove "$BACKLOG_PENDING" "$id"
+[ -z "$doc" ] || rm -f ".agentroom/backlog/$doc"
+note "item $id is done; removed it from $BACKLOG_PENDING"
