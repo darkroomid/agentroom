@@ -5,17 +5,30 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 )
 
-// backlogStage is where an item in docs/todos.md stands, in the order /todos lists them.
+// A project's backlog is two todos files in one format. Items not built yet live in the
+// pending file, which git ignores, so Product's edits and plan approvals never dirty the main
+// checkout. When an item is built, its ticked line and its feature doc move into docs/ inside
+// the item's own commit (adapters/backlog-bundle).
+func pendingTodosPath(dir string) string {
+	return filepath.Join(dir, ".agentroom", "backlog", "todos.md")
+}
+
+func builtTodosPath(dir string) string {
+	return filepath.Join(dir, "docs", "todos.md")
+}
+
+// backlogStage is where an item stands, in the order /todos lists them.
 type backlogStage int
 
 const (
-	stageAwaiting backlogStage = iota // open, plan not approved yet
-	stageQueued                       // open and approved: Noodle may build it
-	stageDone                         // checked [x]
+	stageAwaiting backlogStage = iota // pending, plan not approved yet
+	stageQueued                       // pending and approved: Noodle may build it
+	stageDone                         // built: checked [x] in docs/todos.md
 )
 
 var stageHeadings = [...]string{"Awaiting approval", "Queued", "Done"}
@@ -26,16 +39,22 @@ type backlogItem struct {
 	Stage     backlogStage
 }
 
+// todoLine is one item of a todos file: "12. [ ] <Text>".
+type todoLine struct {
+	ID, Text string
+	Done     bool
+}
+
 var backlogLine = regexp.MustCompile(`^([0-9]+)\. \[([ xX])\] (.*)$`)
 
-// readBacklog parses docs/todos.md the way backlog-sync does: numbered checkbox lines,
+// readTodos parses a todos file the way backlog-sync does: numbered checkbox lines,
 // skipping anything inside ``` fences.
-func readBacklog(dir string) ([]backlogItem, error) {
-	raw, err := os.ReadFile(todosPath(dir))
+func readTodos(path string) ([]todoLine, error) {
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	var items []backlogItem
+	var lines []todoLine
 	fence := false
 	for _, line := range strings.Split(string(raw), "\n") {
 		if strings.HasPrefix(strings.TrimLeft(line, " \t"), "```") {
@@ -46,22 +65,54 @@ func readBacklog(dir string) ([]backlogItem, error) {
 		if fence || m == nil {
 			continue
 		}
-		it := backlogItem{ID: m[1], Title: itemTitle(m[3]), Stage: stageQueued}
-		switch {
-		case m[2] != " ":
-			it.Stage = stageDone
-		case hasAwaitingTag(m[3]):
-			it.Stage = stageAwaiting
-		}
-		for _, f := range strings.Fields(m[3]) {
-			if f == "#feature" || f == "#bug" {
-				it.Kind = f
-				break
-			}
-		}
-		items = append(items, it)
+		lines = append(lines, todoLine{ID: m[1], Text: m[3], Done: m[2] != " "})
 	}
-	return items, nil
+	return lines, nil
+}
+
+// readBacklog lists the items backlog-sync shows Noodle: open ones from the pending file and
+// done ones from docs/todos.md. An item in both (merged, not yet removed from the pending
+// file) is done. It returns an fs.ErrNotExist error when neither file exists.
+func readBacklog(dir string) ([]backlogItem, error) {
+	built, errBuilt := readTodos(builtTodosPath(dir))
+	pending, errPending := readTodos(pendingTodosPath(dir))
+	for _, err := range []error{errBuilt, errPending} {
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
+		}
+	}
+	if errBuilt != nil && errPending != nil {
+		return nil, errPending
+	}
+	var items, done []backlogItem
+	isDone := map[string]bool{}
+	for _, l := range built {
+		if l.Done {
+			isDone[l.ID] = true
+			done = append(done, newBacklogItem(l, stageDone))
+		}
+	}
+	for _, l := range pending {
+		switch {
+		case l.Done || isDone[l.ID]:
+		case hasAwaitingTag(l.Text):
+			items = append(items, newBacklogItem(l, stageAwaiting))
+		default:
+			items = append(items, newBacklogItem(l, stageQueued))
+		}
+	}
+	return append(items, done...), nil
+}
+
+func newBacklogItem(l todoLine, stage backlogStage) backlogItem {
+	it := backlogItem{ID: l.ID, Title: itemTitle(l.Text), Stage: stage}
+	for _, f := range strings.Fields(l.Text) {
+		if f == "#feature" || f == "#bug" {
+			it.Kind = f
+			break
+		}
+	}
+	return it
 }
 
 // formatBacklog groups items by stage, leaving out empty stages.
@@ -112,9 +163,9 @@ func (r *Room) todosCmd(ctx context.Context, arg, text string, replyTo int) {
 	items, err := readBacklog(dir)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		r.say(ctx, "📋 "+name+" has no docs/todos.md yet.", replyTo)
+		r.say(ctx, "📋 "+name+" has no backlog yet.", replyTo)
 	case err != nil:
-		r.say(ctx, "❌ Couldn't read "+name+"'s docs/todos.md: "+err.Error(), replyTo)
+		r.say(ctx, "❌ Couldn't read "+name+"'s backlog: "+err.Error(), replyTo)
 	default:
 		r.say(ctx, formatBacklog(name, items), replyTo)
 	}

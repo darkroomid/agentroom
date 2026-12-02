@@ -647,12 +647,22 @@ func TestConfigChecksClaudeAccountFolders(t *testing.T) {
 	}
 }
 
-const sampleTodos = "# Todos\n\n<!-- next-id: 15 -->\n\n## Features\n" +
-	"12. [ ] [Presigned PUT with TTL policy](features/12-presign-put.md) #feature ~medium\n" +
-	"13. [x] Quote \"this\" and back\\slash\ttab #bug\n" +
-	"```\n14. [ ] not a real item\n```\n" +
-	"## Bugs & fixes\n" +
-	"14. [ ] Fix [docs](https://example.com/a.md) see /docs/x.md#y ~small\n"
+// A project's two todos files, as backlog-sync reads them: items built and committed with
+// their code, and pending items in the ignored .agentroom/backlog.
+const (
+	sampleBuilt = "# Todos\n\n## Features\n" +
+		"13. [x] Quote \"this\" and back\\slash\ttab #bug\n" +
+		"```\n14. [x] not a real item\n```\n" +
+		"16. [ ] Open line left from before the move\n" +
+		"## Bugs & fixes\n" +
+		"11. [x] [Old fix](features/11-old.md) #bug\n"
+	samplePending = "# Todos\n\n<!-- next-id: 17 -->\n\n## Features\n" +
+		"12. [ ] [Presigned PUT with TTL policy](features/12-presign-put.md) #feature ~medium\n" +
+		"11. [ ] [Old fix](features/11-old.md) #bug\n" +
+		"## Bugs & fixes\n" +
+		"14. [ ] Fix [docs](https://example.com/a.md) see /docs/x.md#y ~small\n" +
+		"15. [ ] [Repo-root link](/notes/15.md) #bug\n"
+)
 
 // runAdapter runs one of adapters/* the way Noodle does: sh -c from the project root.
 func runAdapter(t *testing.T, awk, project, name string, args ...string) (stdout, stderr string, err error) {
@@ -676,37 +686,57 @@ func eachAwk(t *testing.T, f func(t *testing.T, awk string)) {
 	}
 }
 
-func newTodosProject(t *testing.T) string {
-	project := t.TempDir()
-	os.Mkdir(filepath.Join(project, "docs"), 0o755)
-	os.WriteFile(filepath.Join(project, "docs", "todos.md"), []byte(sampleTodos), 0o644)
+// newTodosProject is a project folder holding the given built and pending todos files.
+func newTodosProject(t *testing.T, built, pending string) string {
+	project, _ := filepath.EvalSymlinks(t.TempDir())
+	files := map[string]string{}
+	if built != "" {
+		files["docs/todos.md"] = built
+	}
+	if pending != "" {
+		files[".agentroom/backlog/todos.md"] = pending
+	}
+	writeFiles(t, project, files)
 	return project
 }
 
-func TestBacklogSyncReadsDocsTodos(t *testing.T) {
-	want := []map[string]any{
-		{"id": "12", "title": "Presigned PUT with TTL policy", "status": "open", "section": "Features",
-			"tags": []any{"feature"}, "estimate": "medium", "plan": "docs/features/12-presign-put.md"},
-		{"id": "13", "title": "Quote \"this\" and back\\slash tab", "status": "done", "section": "Features",
-			"tags": []any{"bug"}},
-		{"id": "14", "title": "Fix docs see /docs/x.md#y", "status": "open", "section": "Bugs & fixes",
-			"tags": []any{}, "estimate": "small"},
+func syncItems(t *testing.T, awk, project string) (items []map[string]any, stderr string) {
+	t.Helper()
+	out, stderr, err := runAdapter(t, awk, project, "backlog-sync")
+	if err != nil {
+		t.Fatalf("%v: %s", err, stderr)
 	}
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		var item map[string]any
+		if err := json.Unmarshal([]byte(line), &item); err != nil {
+			t.Fatalf("not JSON: %q", line)
+		}
+		items = append(items, item)
+	}
+	return items, stderr
+}
+
+func TestBacklogSyncReadsBuiltAndPendingTodos(t *testing.T) {
 	eachAwk(t, func(t *testing.T, awk string) {
-		out, stderr, err := runAdapter(t, awk, newTodosProject(t), "backlog-sync")
-		if err != nil {
-			t.Fatalf("%v: %s", err, stderr)
+		project := newTodosProject(t, sampleBuilt, samplePending)
+		want := []map[string]any{
+			{"id": "13", "title": "Quote \"this\" and back\\slash tab", "status": "done", "section": "Features",
+				"tags": []any{"bug"}},
+			{"id": "11", "title": "Old fix", "status": "done", "section": "Bugs & fixes",
+				"tags": []any{"bug"}, "plan": "docs/features/11-old.md"},
+			{"id": "12", "title": "Presigned PUT with TTL policy", "status": "open", "section": "Features",
+				"tags": []any{"feature"}, "estimate": "medium", "plan": project + "/.agentroom/backlog/features/12-presign-put.md"},
+			{"id": "14", "title": "Fix docs see /docs/x.md#y", "status": "open", "section": "Bugs & fixes",
+				"tags": []any{}, "estimate": "small"},
+			{"id": "15", "title": "Repo-root link", "status": "open", "section": "Bugs & fixes",
+				"tags": []any{"bug"}, "plan": project + "/notes/15.md"},
 		}
-		var got []map[string]any
-		for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
-			var item map[string]any
-			if err := json.Unmarshal([]byte(line), &item); err != nil {
-				t.Fatalf("not JSON: %q", line)
-			}
-			got = append(got, item)
-		}
+		got, stderr := syncItems(t, awk, project)
 		if fmt.Sprint(got) != fmt.Sprint(want) {
 			t.Errorf("got\n%v\nwant\n%v", got, want)
+		}
+		if !strings.Contains(stderr, "setup-project.sh") {
+			t.Errorf("an open line in docs/todos.md should point at setup-project.sh, stderr = %q", stderr)
 		}
 	})
 }
@@ -824,8 +854,8 @@ func TestBacklogDoneCommitsAnItemTheBuildDidNotBundle(t *testing.T) {
 func TestBacklogAddAndEditRefuseClearly(t *testing.T) {
 	for _, name := range []string{"backlog-add", "backlog-edit"} {
 		_, stderr, err := runAdapter(t, "awk", t.TempDir(), name, "1")
-		if err == nil || !strings.Contains(stderr, "docs/todos.md") {
-			t.Errorf("%s: err=%v stderr=%q, want a refusal pointing at docs/todos.md", name, err, stderr)
+		if err == nil || !strings.Contains(stderr, ".agentroom/backlog/todos.md") {
+			t.Errorf("%s: err=%v stderr=%q, want a refusal pointing at .agentroom/backlog/todos.md", name, err, stderr)
 		}
 	}
 }
@@ -1201,7 +1231,7 @@ func TestSetupProjectKeepsAnInstalledProjectsFiles(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(proj, ".agents", "skills", "schedule", "SKILL.md")); err != nil {
 		t.Error("the project's own schedule skill was deleted; it should only be warned about")
 	}
-	for _, want := range []string{"overrides the shared schedule skill", "todos.md at the root is unused", "adapters/ at the root is unused", "lacks \"" + e.ws + "/.shared-skills\"", "reads 1 item(s)"} {
+	for _, want := range []string{"overrides the shared schedule skill", "todos.md at the root is unused", "adapters/ at the root is unused", "lacks \"" + e.ws + "/.shared-skills\"", "reads 0 item(s)", "ignoring 1 open item(s) in docs/todos.md"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}
@@ -1235,12 +1265,8 @@ func TestSetupProjectRejectsNamesAgentroomCantUse(t *testing.T) {
 
 func TestBacklogSyncHidesPlansAwaitingApproval(t *testing.T) {
 	eachAwk(t, func(t *testing.T, awk string) {
-		project := t.TempDir()
-		os.Mkdir(filepath.Join(project, "docs"), 0o755)
-		os.WriteFile(filepath.Join(project, "docs", "todos.md"), []byte(
-			"3. [ ] [Export CSV](features/3-export.md) #feature #awaiting-approval\n"+
-				"4. [ ] Approved one #feature\n"+
-				"5. [x] Done anyway #awaiting-approval\n"), 0o644)
+		project := newTodosProject(t, "5. [x] Done anyway #awaiting-approval\n",
+			"3. [ ] [Export CSV](features/3-export.md) #feature #awaiting-approval\n4. [ ] Approved one #feature\n")
 		out, _, err := runAdapter(t, awk, project, "backlog-sync")
 		if err != nil {
 			t.Fatal(err)
@@ -1256,11 +1282,16 @@ func TestPlanApprovalFlow(t *testing.T) {
 	h.room.cfg.AllowedUsers = []int64{7}
 	ctx := context.Background()
 	dir, _ := h.room.cfg.ProjectDir(h.project)
-	os.MkdirAll(filepath.Join(dir, "docs", "features"), 0o755)
+	gitIn(t, dir, "init", "-q")
+	writeFiles(t, dir, map[string]string{".gitignore": ".agentroom/\n", "docs/todos.md": "# Todos\n\n## Features\n1. [x] Old #feature\n"})
+	gitIn(t, dir, "add", ".")
+	gitIn(t, dir, "commit", "-q", "-m", "init")
 	held := "3. [ ] [Export CSV](features/3-export.md) #feature ~medium #awaiting-approval"
-	os.WriteFile(filepath.Join(dir, "docs", "todos.md"), []byte("# Todos\n\n## Features\n"+held+"\n"), 0o644)
-	os.WriteFile(filepath.Join(dir, "docs", "features", "3-export.md"), []byte(
-		"# Export CSV\n\n## Acceptance criteria\n1. x\n\n## Plan\n1. CSV endpoint with tests\n2. Download button\n\n## Out of scope\n"), 0o644)
+	writeFiles(t, dir, map[string]string{
+		".agentroom/backlog/todos.md": "# Todos\n\n<!-- next-id: 4 -->\n\n## Features\n" + held + "\n",
+		".agentroom/backlog/features/3-export.md": "# Export CSV\n\n## Acceptance criteria\n1. x\n\n" +
+			"## Plan\n1. CSV endpoint with tests\n2. Download button\n\n## Out of scope\n",
+	})
 	plansPosted := func() []string {
 		var out []string
 		for _, m := range h.tg.messages() {
@@ -1280,7 +1311,7 @@ func TestPlanApprovalFlow(t *testing.T) {
 
 	h.room.runAgent(ctx, "product", h.project, 0, caller{}) // Product's run wrote the plan
 	posted := plansPosted()
-	if len(posted) != 1 || !strings.Contains(posted[0], "Export CSV (docs/features/3-export.md)") ||
+	if len(posted) != 1 || !strings.Contains(posted[0], "Export CSV (.agentroom/backlog/features/3-export.md)") ||
 		!strings.Contains(posted[0], "1. CSV endpoint with tests\n2. Download button") {
 		t.Fatalf("plan message = %q", posted)
 	}
@@ -1306,9 +1337,12 @@ func TestPlanApprovalFlow(t *testing.T) {
 	}
 
 	tap("plan-ok:proj:3")
-	todos, _ := os.ReadFile(filepath.Join(dir, "docs", "todos.md"))
+	todos, _ := os.ReadFile(filepath.Join(dir, ".agentroom", "backlog", "todos.md"))
 	if !strings.Contains(string(todos), "\n3. [ ] [Export CSV](features/3-export.md) #feature ~medium\n") {
-		t.Errorf("after approval todos.md =\n%s", todos)
+		t.Errorf("after approval the pending backlog =\n%s", todos)
+	}
+	if st := gitIn(t, dir, "status", "--porcelain"); st != "" {
+		t.Errorf("approval changed the main checkout:\n%s", st)
 	}
 	if !strings.Contains(syncIDs(), `"id":"3"`) {
 		t.Error("approved item still hidden from Noodle")
@@ -1637,20 +1671,26 @@ func TestTodosCommandShowsTheBacklog(t *testing.T) {
 	}
 
 	h.room.state.SetActive(h.project)
-	if got := say("/todos"); !strings.Contains(got, "proj has no docs/todos.md") {
-		t.Errorf("missing todos.md: %q", got)
+	if got := say("/todos"); !strings.Contains(got, "proj has no backlog yet") {
+		t.Errorf("no todos files: %q", got)
 	}
 
-	os.MkdirAll(filepath.Join(dir, "docs"), 0o755)
-	os.WriteFile(filepath.Join(dir, "docs", "todos.md"), []byte("# Todos\n\n<!-- next-id: 8 -->\n\n## Features\n"+
-		"1. [x] [Register bot commands](features/1-register.md) #feature ~small\n"+
-		"3. [ ] [Export CSV](features/3-export.md) #feature ~medium #awaiting-approval\n"+
-		"4. [ ] Approved one #feature ~small\n"+
-		"```\n9. [ ] not a real item\n```\n"+
-		"## Bugs\n"+
-		"2. [ ] [Command beats mention](features/2-cmd.md) #bug ~small\n"+
-		"5. [x] Old crash #bug\n"+
-		"6. [ ] Untagged chore\n"), 0o644)
+	// Built items come from docs/todos.md, the rest from the pending backlog. Item 5 was just
+	// merged: it's in both until backlog-done runs, and it's done.
+	writeFiles(t, dir, map[string]string{
+		"docs/todos.md": "# Todos\n\n## Features\n" +
+			"1. [x] [Register bot commands](features/1-register.md) #feature ~small\n" +
+			"7. [ ] Open line left from before the move\n" +
+			"## Bugs\n5. [x] Old crash #bug\n",
+		".agentroom/backlog/todos.md": "# Todos\n\n<!-- next-id: 8 -->\n\n## Features\n" +
+			"3. [ ] [Export CSV](features/3-export.md) #feature ~medium #awaiting-approval\n" +
+			"4. [ ] Approved one #feature ~small\n" +
+			"```\n9. [ ] not a real item\n```\n" +
+			"## Bugs\n" +
+			"2. [ ] [Command beats mention](features/2-cmd.md) #bug ~small\n" +
+			"5. [ ] Old crash #bug\n" +
+			"6. [ ] Untagged chore\n",
+	})
 	want := "📋 Backlog for proj\n\n" +
 		"Awaiting approval\n3. Export CSV #feature\n\n" +
 		"Queued\n4. Approved one #feature\n2. Command beats mention #bug\n6. Untagged chore\n\n" +
