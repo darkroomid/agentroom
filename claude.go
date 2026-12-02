@@ -111,11 +111,12 @@ func AskClaude(ctx context.Context, cfg *Config, a *AgentConfig, project, sessio
 // readOnlySettings is the --settings JSON of a read-only turn, and whether the account's
 // settings.json is safe for Claude Code to load: it has no allow rules and no permission mode,
 // so it can't add tools. A missing file is safe. An unsafe one goes into the JSON without its
-// allow rules and permission mode. The JSON also carries every deny rule of the project's
-// settings files, which the turn doesn't load, so --allowedTools alone decides what may run.
+// allow rules and permission mode. The JSON also carries every deny rule and hook of the
+// project's settings files, which the turn doesn't load, so --allowedTools alone decides what may run.
 func readOnlySettings(account, dir string) (string, bool, error) {
 	settings := map[string]any{}
 	deny := []any{}
+	hooks := map[string][]any{} // event -> its hooks, from each file in turn
 	accountSafe := true
 	for i, f := range []string{filepath.Join(account, "settings.json"),
 		filepath.Join(dir, ".claude", "settings.json"), filepath.Join(dir, ".claude", "settings.local.json")} {
@@ -141,8 +142,17 @@ func readOnlySettings(account, dir string) (string, bool, error) {
 		}
 		d, _ := p["deny"].([]any)
 		deny = append(deny, d...)
+		h, _ := s["hooks"].(map[string]any)
+		for event, list := range h {
+			if l, _ := list.([]any); len(l) > 0 {
+				hooks[event] = append(hooks[event], l...)
+			}
+		}
 	}
 	settings["permissions"] = map[string]any{"deny": deny}
+	if len(hooks) > 0 {
+		settings["hooks"] = hooks
+	}
 	raw, err := json.Marshal(settings)
 	return string(raw), accountSafe, err
 }

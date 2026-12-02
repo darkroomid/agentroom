@@ -1808,3 +1808,33 @@ func TestReadOnlyTurnLoadsASafeAccountItself(t *testing.T) {
 		}
 	}
 }
+
+// The project's hooks load only with the project source, which a read-only turn skips.
+func TestReadOnlyTurnKeepsTheProjectsHooks(t *testing.T) {
+	h := newHarness(t)
+	account := t.TempDir()
+	h.room.cfg.ClaudeConfigDir = account
+	proj, _ := h.room.cfg.ProjectDir(h.project)
+	os.MkdirAll(filepath.Join(proj, ".claude"), 0o755)
+	hook := func(cmd string) string {
+		return `{"matcher":"Bash","hooks":[{"type":"command","command":"` + cmd + `"}]}`
+	}
+	os.WriteFile(filepath.Join(proj, ".claude", "settings.json"), []byte(`{"hooks":{"PreToolUse":[`+hook("project")+`],"Stop":[`+hook("stop")+`]}}`), 0o644)
+	os.WriteFile(filepath.Join(proj, ".claude", "settings.local.json"), []byte(`{"hooks":{"PreToolUse":[`+hook("local")+`]}}`), 0o644)
+	accountHooks := `"hooks":{"PreToolUse":[` + hook("account") + `],"SessionStart":[` + hook("start") + `]}`
+
+	os.WriteFile(filepath.Join(account, "settings.json"), []byte(`{`+accountHooks+`}`), 0o644)
+	_, settings, _ := h.readOnlyTurn()
+	want := `{"permissions":{"deny":[]},"hooks":{"PreToolUse":[` + hook("project") + `,` + hook("local") + `],"Stop":[` + hook("stop") + `]}}`
+	if !sameJSON(settings, want) {
+		t.Errorf("safe account: --settings %s\nwant %s", settings, want)
+	}
+
+	os.WriteFile(filepath.Join(account, "settings.json"), []byte(`{"permissions":{"allow":["Read"]},`+accountHooks+`}`), 0o644)
+	_, settings, _ = h.readOnlyTurn()
+	want = `{"permissions":{"deny":[]},"hooks":{"PreToolUse":[` + hook("account") + `,` + hook("project") + `,` + hook("local") + `],` +
+		`"SessionStart":[` + hook("start") + `],"Stop":[` + hook("stop") + `]}}`
+	if !sameJSON(settings, want) {
+		t.Errorf("account that allows tools: --settings %s\nwant %s", settings, want)
+	}
+}
