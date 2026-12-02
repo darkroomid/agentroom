@@ -81,6 +81,8 @@ On the VM:
 - **Claude Code** installed and signed in as the same Linux user that will run agentroom
   (run `claude` once interactively to log in). If you keep several accounts in separate config
   folders, agentroom uses the one in its `CLAUDE_CONFIG_DIR` (see [10.3](#103-which-claude-account))
+- `bubblewrap` and `socat` (`sudo apt-get install bubblewrap socat`). A turn that one agent hands
+  another runs its shell commands in Claude Code's sandbox, and fails without them (see 11)
 - Optional: `gh` (GitHub CLI) if you use GitHub Issues as the backlog
 
 On your phone/desktop: Telegram.
@@ -711,8 +713,12 @@ prefixed with `[project]`.
   `Write` and `NotebookEdit`. If the request needs a change, the agent says that a person has
   to ask for it. The turn skips the project's settings files, so their allow rules don't apply.
   agentroom passes their deny rules and hooks to the turn itself.
+- **A read-only turn's shell commands run in a sandbox** that can't write to the project or the
+  agent's `add_dirs`. Checks still work: `go test` can write Go's build cache. A test that writes
+  into the project fails, and so does `git diff --output=<file>`. The sandbox needs `bubblewrap`
+  and `socat`. Without them the turn fails rather than run unsandboxed.
 - **A read-only turn loads your account when its settings can't add tools.** If the account's
-  `settings.json` has no allow rules and no `defaultMode`, or doesn't exist, Claude Code loads
+  `settings.json` has no allow rules, no `defaultMode` and no `sandbox` block, or doesn't exist, Claude Code loads
   the account's settings, skills, `CLAUDE.md` and rules as usual. Otherwise the turn skips the
   account's settings too, account skills don't load, and agentroom logs that. agentroom then
   passes the account's `settings.json` without its allow rules and permission mode, and adds
@@ -819,6 +825,7 @@ Recommendation: stay on `process` until your VM is the bottleneck.
 | `download go1.26 …: toolchain not available` | The `go` line in `go.mod` needs a patch number: `go 1.26.0`, not `go 1.26` |
 | `env TG_… is empty` | Export tokens in the same shell/user (or use the service env file) |
 | `env TG_… doesn't hold a bot token` | Copy the whole token from BotFather, `<bot id>:<secret>` |
+| A handed-off turn fails with a sandbox error | Install `bubblewrap` and `socat` (step 1) |
 | `workspace_root: no such file` | Create it or fix the path |
 | `chat_id and workspace_root are required` | Fill in `chat_id` (step 3); `setup-workspace.sh` leaves it at 0 |
 | `allowed_users is empty` | Add your numeric Telegram user ID (step 3) |
