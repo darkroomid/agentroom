@@ -103,6 +103,7 @@ func newHarness(t *testing.T) *harness {
 	t.Helper()
 	root, _ := filepath.EvalSymlinks(t.TempDir())
 	bin := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir()) // an empty account, not the one running the tests
 	if err := os.Mkdir(filepath.Join(root, "proj"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -1481,7 +1482,7 @@ func TestMentionedAgentAnswersReadOnly(t *testing.T) {
 	for _, want := range []string{
 		"product: @eng_bot is the cache stale?",
 		"The product agent (not a human) addressed you",
-		"\nsettings: \nallowed: Read,Grep,Bash(git log:*),Bash(git diff --stat:*),Bash(go test:*)\n",
+		"\nsettings: user\nallowed: Read,Grep,Bash(git log:*),Bash(git diff --stat:*),Bash(go test:*)\n",
 	} {
 		if !strings.Contains(engineer, want) {
 			t.Errorf("engineer's turn lacks %q:\n%s", want, engineer)
@@ -1572,7 +1573,7 @@ func TestOutboxPostHandsOff(t *testing.T) {
 	if len(turns) != 1 || !strings.Contains(turns[0], "Respond as the engineer agent") ||
 		!strings.Contains(turns[0], "product: @eng_bot is the cache stale?") ||
 		!strings.Contains(turns[0], "The product agent (not a human) addressed you") ||
-		!strings.Contains(turns[0], "\nsettings: \nallowed: Read\n") {
+		!strings.Contains(turns[0], "\nsettings: user\nallowed: Read\n") {
 		t.Fatalf("an outbox post that mentions the engineer should run it read-only; turns:\n%s", turns)
 	}
 }
@@ -1697,9 +1698,6 @@ func TestReadOnlyTurnKeepsPluginsAndDeniesButNoAllows(t *testing.T) {
 
 func TestReadOnlyTurnStillGetsTheProjectsClaudeMd(t *testing.T) {
 	h := newHarness(t)
-	account := t.TempDir()
-	h.room.cfg.ClaudeConfigDir = account
-	os.WriteFile(filepath.Join(account, "CLAUDE.md"), []byte("account rule: be brief"), 0o644)
 	proj, _ := h.room.cfg.ProjectDir(h.project)
 	os.MkdirAll(filepath.Join(proj, ".claude"), 0o755)
 	os.WriteFile(filepath.Join(proj, "CLAUDE.md"), []byte("project rule: run make check"), 0o644)
@@ -1707,7 +1705,7 @@ func TestReadOnlyTurnStillGetsTheProjectsClaudeMd(t *testing.T) {
 	system := func() string { raw, _ := os.ReadFile(filepath.Join(h.bin, "system.txt")); return string(raw) }
 
 	h.room.runAgent(context.Background(), "product", h.project, 0, caller{agent: "engineer", hops: 1})
-	for _, want := range []string{"account rule: be brief", "project rule: run make check", "project rule: never touch vendor/"} {
+	for _, want := range []string{"project rule: run make check", "project rule: never touch vendor/"} {
 		if !strings.Contains(system(), want) {
 			t.Errorf("read-only turn's system prompt lacks %q:\n%s", want, system())
 		}
@@ -1758,5 +1756,55 @@ func TestHandedOffAnswerRepliesToThePostThatAskedIt(t *testing.T) {
 	}
 	if h.tg.replyTo[0] != 77 || h.tg.replyTo[1] != 1001 {
 		t.Errorf("replies went to %v, want product under the human's message 77 and the engineer under product's post 1001", h.tg.replyTo)
+	}
+}
+
+// sameJSON reports whether raw holds the same JSON value as want.
+func sameJSON(raw []byte, want string) bool {
+	var got, w any
+	return json.Unmarshal(raw, &got) == nil && json.Unmarshal([]byte(want), &w) == nil && reflect.DeepEqual(got, w)
+}
+
+// readOnlyTurn runs product as handed off by engineer and returns the --setting-sources value,
+// the --settings JSON and the system prompt that the fake claude received.
+func (h *harness) readOnlyTurn() (sources string, settings []byte, system string) {
+	h.room.runAgent(context.Background(), "product", h.project, 0, caller{agent: "engineer", hops: 1})
+	turns := h.turns()
+	_, sources, _ = strings.Cut(turns[len(turns)-1], "\nsettings: ")
+	sources, _, _ = strings.Cut(sources, "\n")
+	settings, _ = os.ReadFile(filepath.Join(h.bin, "settings.json"))
+	raw, _ := os.ReadFile(filepath.Join(h.bin, "system.txt"))
+	return sources, settings, string(raw)
+}
+
+// An account settings.json that can't add tools is loaded by Claude Code itself, with the
+// account's skills, CLAUDE.md and rules. One that can is filtered by agentroom instead.
+func TestReadOnlyTurnLoadsASafeAccountItself(t *testing.T) {
+	h := newHarness(t)
+	account := t.TempDir()
+	h.room.cfg.ClaudeConfigDir = account
+	os.WriteFile(filepath.Join(account, "CLAUDE.md"), []byte("account rule: be brief"), 0o644)
+	proj, _ := h.room.cfg.ProjectDir(h.project)
+	os.MkdirAll(filepath.Join(proj, ".claude"), 0o755)
+	os.WriteFile(filepath.Join(proj, ".claude", "settings.json"), []byte(`{"model":"haiku","permissions":{"allow":["Write"],"deny":["Read(.env)"]}}`), 0o644)
+
+	for _, c := range []struct{ name, account, sources, settings string }{
+		{"no settings.json", "", "user", `{"permissions":{"deny":["Read(.env)"]}}`},
+		{"deny rules only", `{"model":"opus","permissions":{"deny":["Bash(rm:*)"]}}`, "user", `{"permissions":{"deny":["Read(.env)"]}}`},
+		{"allow rules", `{"model":"opus","permissions":{"allow":["Bash(git commit:*)"],"deny":["Bash(rm:*)"]}}`, "",
+			`{"model":"opus","permissions":{"deny":["Bash(rm:*)","Read(.env)"]}}`},
+		{"a permission mode", `{"permissions":{"defaultMode":"acceptEdits"}}`, "", `{"permissions":{"deny":["Read(.env)"]}}`},
+	} {
+		os.Remove(filepath.Join(account, "settings.json"))
+		if c.account != "" {
+			os.WriteFile(filepath.Join(account, "settings.json"), []byte(c.account), 0o644)
+		}
+		sources, settings, system := h.readOnlyTurn()
+		if sources != c.sources || !sameJSON(settings, c.settings) {
+			t.Errorf("%s: --setting-sources %q --settings %s, want %q and %s", c.name, sources, settings, c.sources, c.settings)
+		}
+		if inlined := strings.Contains(system, "account rule: be brief"); inlined != (c.sources == "") {
+			t.Errorf("%s: account CLAUDE.md inlined = %v, want it only when Claude Code doesn't load the account", c.name, inlined)
+		}
 	}
 }

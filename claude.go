@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -44,8 +45,23 @@ func AskClaude(ctx context.Context, cfg *Config, a *AgentConfig, project, sessio
 	system := string(rolePrompt) +
 		"\n\nYou are working in the project folder " + dir + " (project name: " + project + ")." +
 		" Stay inside this folder; other projects in the workspace are off limits."
-	if a.ReadOnly { // CLAUDE.md files load only with the setting sources a read-only turn skips
-		system += claudeMdFiles(accountDir(cfg, project), dir)
+	var readOnly []string
+	if a.ReadOnly {
+		account := accountDir(cfg, project)
+		settings, accountSafe, err := readOnlySettings(account, dir)
+		if err != nil {
+			return out, err
+		}
+		// A safe account loads as the user source, with its skills, CLAUDE.md and rules.
+		// Otherwise no source loads, and agentroom passes on what it can of the account itself.
+		sources, inline := "user", ""
+		if !accountSafe {
+			sources, inline = "", account
+			log.Printf("%s@%s: read-only turn without account skills: %s allows tools", a.Name, project,
+				filepath.Join(account, "settings.json"))
+		}
+		system += claudeMdFiles(inline, dir) // the project source loads them, and this turn skips it
+		readOnly = []string{"--setting-sources", sources, "--settings", settings}
 	}
 	args := []string{"-p", prompt, "--output-format", "json", "--append-system-prompt", system}
 	if a.AllowedTools != "" {
@@ -54,13 +70,7 @@ func AskClaude(ctx context.Context, cfg *Config, a *AgentConfig, project, sessio
 	if a.DisallowedTools != "" {
 		args = append(args, "--disallowedTools", a.DisallowedTools)
 	}
-	if a.ReadOnly {
-		settings, err := readOnlySettings(cfg, project, dir)
-		if err != nil {
-			return out, err
-		}
-		args = append(args, "--setting-sources", "", "--settings", settings)
-	}
+	args = append(args, readOnly...)
 	for _, d := range a.AddDirs {
 		args = append(args, "--add-dir", expandHome(d))
 	}
@@ -98,13 +108,15 @@ func AskClaude(ctx context.Context, cfg *Config, a *AgentConfig, project, sessio
 	return out, nil
 }
 
-// readOnlySettings is the only settings a read-only turn loads. It keeps the account's
-// settings (plugins, hooks, model) and every deny rule from the account and the project, and
-// drops allow rules and the permission mode, so --allowedTools alone decides what may run.
-func readOnlySettings(cfg *Config, project, dir string) (string, error) {
-	account := accountDir(cfg, project)
-	var settings map[string]any
-	var deny []any
+// readOnlySettings is the --settings JSON of a read-only turn, and whether the account's
+// settings.json is safe for Claude Code to load: it has no allow rules and no permission mode,
+// so it can't add tools. A missing file is safe. An unsafe one goes into the JSON without its
+// allow rules and permission mode. The JSON also carries every deny rule of the project's
+// settings files, which the turn doesn't load, so --allowedTools alone decides what may run.
+func readOnlySettings(account, dir string) (string, bool, error) {
+	settings := map[string]any{}
+	deny := []any{}
+	accountSafe := true
 	for i, f := range []string{filepath.Join(account, "settings.json"),
 		filepath.Join(dir, ".claude", "settings.json"), filepath.Join(dir, ".claude", "settings.local.json")} {
 		raw, err := os.ReadFile(f)
@@ -116,22 +128,23 @@ func readOnlySettings(cfg *Config, project, dir string) (string, error) {
 			err = json.Unmarshal(raw, &s)
 		}
 		if err != nil {
-			return "", fmt.Errorf("read-only turn: %s: %v", f, err)
+			return "", false, fmt.Errorf("read-only turn: %s: %v", f, err)
 		}
-		if p, ok := s["permissions"].(map[string]any); ok {
-			d, _ := p["deny"].([]any)
-			deny = append(deny, d...)
-		}
+		p, _ := s["permissions"].(map[string]any)
 		if i == 0 {
+			allow, _ := p["allow"].([]any)
+			_, mode := p["defaultMode"]
+			if accountSafe = len(allow) == 0 && !mode; accountSafe {
+				continue // Claude Code loads it
+			}
 			settings = s
 		}
-	}
-	if settings == nil {
-		settings = map[string]any{}
+		d, _ := p["deny"].([]any)
+		deny = append(deny, d...)
 	}
 	settings["permissions"] = map[string]any{"deny": deny}
 	raw, err := json.Marshal(settings)
-	return string(raw), err
+	return string(raw), accountSafe, err
 }
 
 // accountDir is the Claude Code config folder the project's agents run on.
@@ -145,12 +158,15 @@ func accountDir(cfg *Config, project string) string {
 	return expandHome("~/.claude")
 }
 
-// claudeMdFiles is the account's and the project's CLAUDE.md, as Claude Code would load them.
-// @imports inside them are not followed.
+// claudeMdFiles is the account's CLAUDE.md, unless account is "", and the project's CLAUDE.md,
+// as Claude Code would load them. @imports inside them are not followed.
 func claudeMdFiles(account, dir string) string {
 	var out string
-	for _, f := range []string{filepath.Join(account, "CLAUDE.md"),
-		filepath.Join(dir, "CLAUDE.md"), filepath.Join(dir, ".claude", "CLAUDE.md")} {
+	files := []string{filepath.Join(dir, "CLAUDE.md"), filepath.Join(dir, ".claude", "CLAUDE.md")}
+	if account != "" {
+		files = append([]string{filepath.Join(account, "CLAUDE.md")}, files...)
+	}
+	for _, f := range files {
 		if raw, err := os.ReadFile(f); err == nil {
 			out += "\n\nContents of " + f + ":\n\n" + string(raw)
 		}
