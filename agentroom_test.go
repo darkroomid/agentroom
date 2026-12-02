@@ -612,6 +612,18 @@ func TestEachProjectRunsOnItsOwnClaudeAccount(t *testing.T) {
 	})
 }
 
+func TestNoodleAgentsGetTheBacklogBundle(t *testing.T) {
+	h := newHarness(t)
+	dir, _ := h.room.cfg.ProjectDir(h.project)
+	h.room.cfg.NoodleCmd = []string{"sh", "-c", `printf '%s' "$AGENTROOM_BACKLOG_BUNDLE" > .agentroom/bundle; trap 'exit 0' INT; while :; do sleep 0.1; done`}
+	startLoop(t, h)
+	want := filepath.Join(h.room.cfg.WorkspaceRoot, ".shared-adapters", "backlog-bundle")
+	waitFor(t, "the loop records the bundle path", func() bool {
+		raw, _ := os.ReadFile(filepath.Join(dir, ".agentroom", "bundle"))
+		return string(raw) == want
+	})
+}
+
 func TestConfigChecksClaudeAccountFolders(t *testing.T) {
 	t.Setenv("TG_TEST_TOKEN", "1:x")
 	home := t.TempDir()
@@ -1135,8 +1147,13 @@ func TestSetupWorkspaceIsRepeatable(t *testing.T) {
 			t.Errorf("shared %s prompt differs from the repo", r)
 		}
 	}
-	if st, err := os.Stat(filepath.Join(e.ws, ".shared-adapters", "backlog-sync")); err != nil || st.Mode()&0o111 == 0 {
-		t.Errorf("backlog-sync missing or not executable: %v", err)
+	for _, a := range []string{"backlog-sync", "backlog-done", "backlog-bundle"} {
+		if st, err := os.Stat(filepath.Join(e.ws, ".shared-adapters", a)); err != nil || st.Mode()&0o111 == 0 {
+			t.Errorf("%s missing or not executable: %v", a, err)
+		}
+	}
+	if !exists(filepath.Join(e.ws, ".shared-adapters", "backlog-lib")) {
+		t.Error("backlog-lib, which the adapters source, is missing")
 	}
 	if got, _ := os.Readlink(filepath.Join(e.ws, ".shared-pstack")); got != e.pstackNew {
 		t.Errorf(".shared-pstack -> %q, want the newest version %q", got, e.pstackNew)

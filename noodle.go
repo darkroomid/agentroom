@@ -51,7 +51,9 @@ func (l *Loops) Start(project string) (string, error) {
 	cmd := exec.Command(l.cfg.NoodleCmd[0], l.cfg.NoodleCmd[1:]...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "AGENTROOM_OUTBOX="+outbox, "AGENTROOM_PROJECT="+project,
-		"NOODLE_NO_BROWSER=1") // a headless loop has nobody to open a browser for
+		"NOODLE_NO_BROWSER=1", // a headless loop has nobody to open a browser for
+		// The build stage runs it to land its item as one commit (skills/execute).
+		"AGENTROOM_BACKLOG_BUNDLE="+filepath.Join(l.cfg.WorkspaceRoot, ".shared-adapters", "backlog-bundle"))
 	cmd.Env = append(cmd.Env, l.cfg.ClaudeEnv(project)...) // Noodle passes it on to its agents
 	cmd.Stdout, cmd.Stderr = logf, logf
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // so Stop also stops its agents
