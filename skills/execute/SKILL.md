@@ -12,11 +12,17 @@ work is committed and verified, or you're blocked.
 ## Before you start
 
 1. Read `docs/spec.md`: the stack, the rules, and the build, lint and test commands.
-2. Read the order's plan (a feature doc such as `docs/features/12-presign-put.md`) if it has
-   one. Its acceptance criteria are the definition of done, and its `## Plan` is the approved
+2. Read the order's plan if it has one: an absolute path to the item's feature doc in the
+   main checkout's pending backlog, such as
+   `/home/you/workspace/s3gate/.agentroom/backlog/features/12-presign-put.md`. Read it there.
+   Don't copy or edit it, because `backlog-bundle` adds it to `docs/features/` (see Finish). Its
+   acceptance criteria are the definition of done, and its `## Plan` is the approved
    breakdown: build every step, in order, in this one session, one commit per step. Don't
    split steps further or add steps; if the plan turns out wrong, stop and post what's wrong
    instead of quietly changing it. Without a plan, the order's prompt is the scope.
+   If the doc has a `## Spec changes` section, make exactly those edits to `docs/spec.md` in
+   your worktree and commit them with the step they belong to. They are part of the build, not
+   an extra step, and they land in the item's commit.
 3. Read pstack's poteto-mode `SKILL.md` in full, including its Principles index. Pick the
    matching playbook (Feature, Bug fix, Refactoring, …) and follow it within the approved
    plan's steps.
@@ -53,7 +59,21 @@ Use the telegram-post skill as agent "engineer":
 
 ## Finish
 
-When everything is committed and verified, tell Noodle the stage is done:
+When everything is committed and verified, and the order ID is a backlog item number (`12`),
+fold your step commits into the item's one commit:
+
+```sh
+"$AGENTROOM_BACKLOG_BUNDLE" <order-id>
+```
+
+It works on the branch checked out where it runs, so run it inside the worktree, or from
+elsewhere as `(cd <worktree> && "$AGENTROOM_BACKLOG_BUNDLE" <order-id>)`. It squashes the branch into one commit that also adds the feature doc to `docs/features/` and
+the item's line, ticked, to `docs/todos.md`. If it fails, fix what it names (usually
+uncommitted work) and run it again. If you can't, stop and post its message as blocked instead
+of yielding. If `AGENTROOM_BACKLOG_BUNDLE` isn't set, skip it and say so in your final message.
+Noodle's done step then commits the doc and the line on their own.
+
+Then tell Noodle the stage is done:
 
 ```sh
 noodle event emit --session "$NOODLE_SESSION_ID" stage_yield --payload '{"message": "Implemented: <summary>"}'

@@ -1889,7 +1889,7 @@ func TestTopicMessagesAreNotReplies(t *testing.T) {
 
 func TestMentionedAgentAnswersReadOnly(t *testing.T) {
 	h := newHarness(t)
-	h.room.cfg.Agents["product"].AllowedTools = "Read,Edit(docs/**),Write(docs/**),Bash(noodle:*)"
+	h.room.cfg.Agents["product"].AllowedTools = "Read,Edit(.agentroom/backlog/**),Write(.agentroom/backlog/**),Bash(noodle:*)"
 	h.addAgent(&AgentConfig{Name: "engineer", ID: 200, Username: "eng_bot", DisallowedTools: "Edit(secrets/**)",
 		AllowedTools: "Read, Grep,Bash(git log:*),Bash(git logout:*),Bash(git diff --stat:*),Bash(git commit:*),Bash(git branch:*)," +
 			"Bash(noodle:*),Bash(go build:*),Bash(go test:*),Edit(docs/**),Write(docs/**)"})
@@ -1904,7 +1904,7 @@ func TestMentionedAgentAnswersReadOnly(t *testing.T) {
 		t.Fatalf("want product's turn, then one engineer turn; got:\n%s", turns)
 	}
 	product, engineer := turns[0], turns[1]
-	if !strings.Contains(product, "\nsettings: unset\nallowed: Read,Edit(docs/**),Write(docs/**),Bash(noodle:*)\ndisallowed: \n") ||
+	if !strings.Contains(product, "\nsettings: unset\nallowed: Read,Edit(.agentroom/backlog/**),Write(.agentroom/backlog/**),Bash(noodle:*)\ndisallowed: \n") ||
 		strings.Contains(product, "not a human") {
 		t.Errorf("a turn a human started must keep its configured tools and settings files:\n%s", product)
 	}
