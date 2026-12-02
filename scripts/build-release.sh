@@ -3,14 +3,15 @@
 #   dist/agentroom-<version>-<os>-<arch>.tar.gz
 # Each holds agentroom/: the files git tracks (prompts, adapters, skills, scripts, docs) plus
 # the compiled binary, so systemd's ExecStart=%h/agentroom/agentroom works after extracting.
-#   scripts/build-release.sh <version> [os/arch ...]   (default: linux/amd64 linux/arm64)
+#   scripts/build-release.sh <version> [os/arch ...]   (default: linux/amd64 darwin/amd64 darwin/arm64)
+# No Windows: agentroom needs process groups, flock, /proc and bubblewrap.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 version=${1:?usage: scripts/build-release.sh <version> [os/arch ...]}
 shift
 platforms=("$@")
-[ ${#platforms[@]} -gt 0 ] || platforms=(linux/amd64 linux/arm64)
+[ ${#platforms[@]} -gt 0 ] || platforms=(linux/amd64 darwin/amd64 darwin/arm64)
 
 rm -rf dist
 mkdir -p dist
