@@ -458,7 +458,21 @@ If you use this, change Product to create issues instead of editing `todos.md`:
 
 ### 8.1 Get the code onto the VM
 
-Build the installer on your machine, then paste it into the VM terminal (recreates `agentroom/`):
+Install a release. Pushing a `v*` tag runs `.github/workflows/release.yml`, which tests and
+publishes one archive per CPU (linux amd64 and arm64): the files git tracks plus a built
+`agentroom` binary. On the VM:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/darkroomid/agentroom/main/scripts/install.sh | bash
+```
+
+It picks the archive for the VM's CPU and unpacks it into `~/agentroom`, leaving `config.yaml`,
+`.envrc` and state alone. Set `AGENTROOM_VERSION=v0.2.0` to pin a tag and `AGENTROOM_DIR` to
+install elsewhere. For a private repo, set `GITHUB_TOKEN` and fetch the script with
+`curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" <url>`. Rerun it to upgrade.
+
+To ship code you haven't released, build the installer on your machine, then paste it into the
+VM terminal (recreates `agentroom/`):
 
 ```sh
 cd agentroom && scripts/make-installer.sh     # writes ../install-agentroom.sh
@@ -956,5 +970,7 @@ it came from.
 | `adapters/` | Noodle backlog adapters, and `backlog-bundle`, which lands an item as one commit |
 | `agentroom_test.go` | Behavior tests against a fake Telegram server and a fake `claude` |
 | `scripts/make-installer.sh` | Builds `install-agentroom.sh` from the files git tracks |
+| `scripts/build-release.sh` | Builds the per-CPU release archives into `dist/` (run by the release workflow) |
+| `scripts/install.sh` | Downloads and unpacks the release for this machine's CPU |
 | `scripts/setup-workspace.sh` | Puts shared skills, role prompts, adapters and the pstack link into the workspace |
 | `scripts/setup-project.sh` | Prepares one project: backlog, spec stub, `.noodle.toml`, ignores |
