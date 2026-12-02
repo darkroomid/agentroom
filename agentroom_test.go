@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -37,6 +38,11 @@ type fakeTelegram struct {
 }
 
 func (f *fakeTelegram) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if strings.HasSuffix(r.URL.Path, "/getUpdates") { // a long poll that finds nothing
+		time.Sleep(50 * time.Millisecond)
+		w.Write([]byte(`{"ok":true,"result":[]}`))
+		return
+	}
 	_ = r.ParseMultipartForm(1 << 20)
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -72,7 +78,8 @@ func (f *fakeTelegram) messages() []string {
 }
 
 // fakeClaude stands in for the claude binary. It reads its behaviour from a "mode" file:
-// "fail" exits with an error; otherwise a --resume of session "dead" fails the way
+// "fail" exits with an error; "slow" leaves a "started" file and answers a second later;
+// otherwise a --resume of session "dead" fails the way
 // Claude Code does, and anything else logs the prompt, the --setting-sources value ("unset"
 // without the flag) and the tool flags, and answers with the agent's "reply.<agent>" file,
 // or "on it" when there is none.
@@ -88,6 +95,7 @@ while [ $# -gt 0 ]; do
 done
 if [ "$(cat "$dir/mode")" = fail ]; then echo "boom" >&2; exit 1; fi
 if [ "$(cat "$dir/mode")" = hang ]; then sleep 300 & echo $! > "$dir/child.pid"; wait; fi
+if [ "$(cat "$dir/mode")" = slow ]; then touch "$dir/started"; sleep 1; fi
 if [ "$resume" = dead ]; then echo "No conversation found with session ID: dead" >&2; exit 1; fi
 printf '%s\nsettings: %s\nallowed: %s\ndisallowed: %s\n----\n' "$prompt" "$settings" "$allowed" "$disallowed" >> "$dir/prompts.log"
 answer="on it"
@@ -1934,5 +1942,50 @@ func TestAnswersStayInTheTopicTheyWereAskedIn(t *testing.T) {
 	}
 	if !reflect.DeepEqual(h.tg.threads, []int{50, 50}) {
 		t.Errorf("answers went to topics %v, want both in topic 50", h.tg.threads)
+	}
+}
+
+// syncBuffer is a log output that the test can read while goroutines write to it.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+func (b *syncBuffer) String() string { b.mu.Lock(); defer b.mu.Unlock(); return b.buf.String() }
+
+// Shutdown kills running Claude calls, and Listen returns only once the turns that made
+// them ended, including a handoff that an outbox post started.
+func TestShutdownWaitsForAHandoffTheOutboxStarted(t *testing.T) {
+	h := newHarness(t)
+	h.addAgent(&AgentConfig{Name: "engineer", ID: 200, Username: "eng_bot"})
+	h.setMode("slow")
+	writeOutbox(t, h, "1-a.json", `{"agent":"product","text":"@eng_bot is the cache stale?"}`)
+	logs := &syncBuffer{}
+	prev := log.Writer()
+	log.SetOutput(logs)
+	t.Cleanup(func() { log.SetOutput(prev) })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	returned := make(chan string, 1)
+	go func() {
+		h.room.Listen(ctx)
+		returned <- logs.String() // what the turns had logged when Listen returned
+	}()
+	waitFor(t, "the engineer's claude started", func() bool { return exists(filepath.Join(h.bin, "started")) })
+	cancel()
+
+	select {
+	case got := <-returned:
+		if !strings.Contains(got, "engineer@proj: claude:") {
+			t.Errorf("Listen returned before the engineer's turn ended; the log then was:\n%s", got)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("Listen didn't return within 15s of shutdown")
 	}
 }

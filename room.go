@@ -59,11 +59,16 @@ func NewRoom(ctx context.Context, cfg *Config) (*Room, error) {
 	return r, nil
 }
 
-// Listen long-polls every bot. The listener (Group Privacy Mode OFF) reads the group;
-// the others only receive taps on buttons they sent. On shutdown the cancelled context
-// kills running Claude calls; Listen returns once they're gone. Noodle loops keep
-// running and are picked up again on the next start.
+// Listen long-polls every bot and watches the outbox. The listener (Group Privacy Mode OFF)
+// reads the group; the others only receive taps on buttons they sent. On shutdown the
+// cancelled context kills running Claude calls; Listen returns once they're gone. Noodle
+// loops keep running and are picked up again on the next start.
 func (r *Room) Listen(ctx context.Context) {
+	r.runs.Add(1) // the watcher starts handoffs, so the wait below covers it too
+	go func() {
+		defer r.runs.Done()
+		r.WatchOutbox(ctx) // messages written by Noodle agents -> Telegram
+	}()
 	for name, b := range r.bots {
 		if name != r.cfg.Listener {
 			go b.Start(ctx)
