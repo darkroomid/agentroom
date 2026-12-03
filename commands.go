@@ -17,6 +17,7 @@ var workspaceCommands = []models.BotCommand{
 	{Command: "new", Description: "Create a new project: /new <name>"},
 	{Command: "noodle", Description: "Noodle status, or start/stop it: /noodle start|stop [project]"},
 	{Command: "todos", Description: "Show the backlog: /todos [project]"},
+	{Command: "plans", Description: "Show plans waiting for approval, with buttons: /plans [project]"},
 	{Command: "prd", Description: "Confluence PRDs: /prd [add|sync|rm] [page]"},
 	{Command: "reset", Description: "Give an agent a fresh session: /reset <agent>"},
 }

@@ -141,10 +141,10 @@ func formatBacklog(project string, items []backlogItem) string {
 	return b.String()
 }
 
-// todosCmd answers /todos [project]. The project is a #project tag anywhere in the message,
-// else the argument, else the active project.
-func (r *Room) todosCmd(ctx context.Context, arg, text string, replyTo int) {
-	name, _, _ := strings.Cut(arg, " ")
+// commandProject picks a workspace command's project: a #project tag anywhere in the message,
+// else the argument, else the active project. It answers the user itself when there is none.
+func (r *Room) commandProject(ctx context.Context, arg, text string, replyTo int) (name, dir string, ok bool) {
+	name, _, _ = strings.Cut(arg, " ")
 	if mt := projectTag.FindStringSubmatch(text); mt != nil {
 		name = mt[1]
 	}
@@ -153,11 +153,20 @@ func (r *Room) todosCmd(ctx context.Context, arg, text string, replyTo int) {
 	}
 	if name == "" {
 		r.say(ctx, "No active project. Use /use <name> first.", replyTo)
-		return
+		return "", "", false
 	}
 	dir, err := r.cfg.ProjectDir(name)
 	if err != nil {
 		r.say(ctx, "❌ "+err.Error(), replyTo)
+		return "", "", false
+	}
+	return name, dir, true
+}
+
+// todosCmd answers /todos [project].
+func (r *Room) todosCmd(ctx context.Context, arg, text string, replyTo int) {
+	name, dir, ok := r.commandProject(ctx, arg, text, replyTo)
+	if !ok {
 		return
 	}
 	items, err := readBacklog(dir)

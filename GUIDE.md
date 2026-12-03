@@ -796,6 +796,7 @@ an account, so each agent starts a fresh session there on its next message.
 | `/new <name>` | Create folder + `git init` + `docs/features/`, switch to it |
 | `/noodle start` · `/noodle stop [name]` | Run/stop the Noodle loop for a project |
 | `/todos [name]` | Show the backlog grouped as awaiting approval, queued and done |
+| `/plans [name]` | Post every plan still waiting for approval again, with Approve/Change buttons |
 | `/pm …` · `/eng …` · `/qa …` | Talk to an agent about the active project (each agent's `command:` in `config.yaml`) |
 | `#name` anywhere in a message | Target that project for this message only |
 | `/reset <agent> …` | Fresh Claude session for those agents (exact names) in the active project |
@@ -888,6 +889,11 @@ After the agent run that wrote it, agentroom posts the plan with **✅ Approve p
 **✏️ Change**. Approve removes the tag and Noodle schedules the item on its next cycle. Change
 keeps it held; tell Product what to change (`/pm change plan 12: …`) and the revised plan is
 posted again. Both buttons run inside agentroom and cost no tokens.
+
+Lost a card, or asked Product to "show plan 12"? `/plans` (or `/plans #project`) posts every
+plan still waiting for approval again, with its buttons. A plan only gets a card when its line
+is in `.agentroom/backlog/todos.md`; one written into `docs/todos.md` by an old Product prompt is
+invisible to agentroom, and `scripts/setup-project.sh <project>` moves it over.
 
 How this keeps token use down:
 

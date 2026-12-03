@@ -94,36 +94,59 @@ func (r *Room) announcePlans(ctx context.Context, project string) {
 	}
 	announced := readLines(announcedPath(dir))
 	for _, p := range pendingPlans(dir) {
-		if announced[p.ID] {
-			continue
+		if !announced[p.ID] {
+			r.postPlan(ctx, project, dir, p, 0)
 		}
-		var b strings.Builder
-		fmt.Fprintf(&b, "📋 Plan for #%s %s", p.ID, p.Title)
-		if p.Doc != "" {
-			fmt.Fprintf(&b, " (%s)", p.Doc)
-		}
-		if len(p.Steps) == 0 {
-			b.WriteString("\n(no \"## Plan\" section in the doc)")
-		}
-		for _, s := range p.Steps {
-			b.WriteString("\n" + s)
-		}
-		b.WriteString("\n\nApprove to let Noodle build it.")
-		var kb [][]models.InlineKeyboardButton
-		ok, no := "plan-ok:"+project+":"+p.ID, "plan-no:"+project+":"+p.ID
-		if len(ok) <= 64 && len(no) <= 64 { // Telegram's callback data limit
-			kb = [][]models.InlineKeyboardButton{{
-				{Text: "✅ Approve plan", CallbackData: ok},
-				{Text: "✏️ Change", CallbackData: no},
-			}}
-		}
-		if _, err := r.Post(ctx, "product", project, b.String(), kb, 0); err != nil {
-			continue // not announced; try again after the next run
-		}
-		announced[p.ID] = true
-		if err := appendLine(announcedPath(dir), p.ID); err != nil {
-			log.Printf("%s: record announced plan %s: %v", project, p.ID, err)
-		}
+	}
+}
+
+// postPlan posts p with Approve / Change buttons and records it as announced.
+func (r *Room) postPlan(ctx context.Context, project, dir string, p pendingPlan, replyTo int) {
+	var b strings.Builder
+	fmt.Fprintf(&b, "📋 Plan for #%s %s", p.ID, p.Title)
+	if p.Doc != "" {
+		fmt.Fprintf(&b, " (%s)", p.Doc)
+	}
+	if len(p.Steps) == 0 {
+		b.WriteString("\n(no \"## Plan\" section in the doc)")
+	}
+	for _, s := range p.Steps {
+		b.WriteString("\n" + s)
+	}
+	b.WriteString("\n\nApprove to let Noodle build it.")
+	var kb [][]models.InlineKeyboardButton
+	ok, no := "plan-ok:"+project+":"+p.ID, "plan-no:"+project+":"+p.ID
+	if len(ok) <= 64 && len(no) <= 64 { // Telegram's callback data limit
+		kb = [][]models.InlineKeyboardButton{{
+			{Text: "✅ Approve plan", CallbackData: ok},
+			{Text: "✏️ Change", CallbackData: no},
+		}}
+	}
+	if _, err := r.Post(ctx, "product", project, b.String(), kb, replyTo); err != nil {
+		return // not announced; try again after the next run
+	}
+	if readLines(announcedPath(dir))[p.ID] {
+		return
+	}
+	if err := appendLine(announcedPath(dir), p.ID); err != nil {
+		log.Printf("%s: record announced plan %s: %v", project, p.ID, err)
+	}
+}
+
+// plansCmd answers /plans [project]: every plan still waiting for approval, posted again with
+// its buttons, so a card that scrolled away (or was never seen) can still be approved.
+func (r *Room) plansCmd(ctx context.Context, arg, text string, replyTo int) {
+	name, dir, ok := r.commandProject(ctx, arg, text, replyTo)
+	if !ok {
+		return
+	}
+	plans := pendingPlans(dir)
+	if len(plans) == 0 {
+		r.say(ctx, "📋 No plans in "+name+" are waiting for approval.", replyTo)
+		return
+	}
+	for _, p := range plans {
+		r.postPlan(ctx, name, dir, p, replyTo)
 	}
 }
 
