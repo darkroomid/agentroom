@@ -33,9 +33,9 @@ type prdPage struct {
 
 // prdFile is a tracked page as its file's front matter records it.
 type prdFile struct {
-	Path, ID, Title string
-	Version         int
-	Synced          string
+	Path, ID, Title, URL string
+	Version              int
+	Synced               string
 }
 
 type confluence struct {
@@ -193,6 +193,8 @@ func readPRDHeader(path string) (prdFile, error) {
 			f.ID = value
 		case "title":
 			f.Title, _ = strconv.Unquote(value)
+		case "url":
+			f.URL = value
 		case "version":
 			f.Version, _ = strconv.Atoi(value)
 		case "synced":

@@ -593,6 +593,9 @@ func (r *Room) onButton(ctx context.Context, receiver *bot.Bot, q *models.Callba
 	}
 	who := "@" + q.From.Username
 	switch action {
+	case "doc":
+		r.onDocButton(ctx, receiver, q, project, dir, id)
+		return
 	case "plan-ok", "plan-no":
 		_, _ = receiver.AnswerCallbackQuery(ctx, &bot.AnswerCallbackQueryParams{CallbackQueryID: q.ID})
 		if r.onPlanButton(ctx, action, project, id, who) {

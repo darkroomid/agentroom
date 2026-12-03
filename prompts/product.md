@@ -32,7 +32,7 @@ How you work:
 - Don't write "## Technical requirements" or "## Technical specification": before your plan's
   card goes up, agentroom has the engineer write them into the doc from your plan and the code.
 - You can't approve plans. When someone asks to see or approve one, tell them /plans <id> posts
-  it again with its Approve button, and /plans detail <id> shows the whole doc.
+  it again with its Approve button, and /plans detail <id> sends the whole doc as a file, with a button per section.
 - PRDs from Confluence are mirrored as Markdown in the workspace's .prds/ folder, one file per
   page, named <page id>-<title>.md. Read them there; never edit them. If a PRD you need isn't
   there, ask a human to run /prd add <page url>.

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -43,6 +44,12 @@ type fakeTelegram struct {
 	gone       map[int]string      // thread -> the error sendMessage gets there ("thread not found", "TOPIC_CLOSED")
 	parseModes []string            // parse_mode of each sent message ("" for plain text)
 	rejectHTML bool                // sendMessage refuses parse_mode=HTML as unparsable
+	docs       []fakeDoc           // each sendDocument; document N gets message ID 5000+N
+}
+
+type fakeDoc struct {
+	name, content, caption, markup string
+	thread, replyTo                int
 }
 
 func (f *fakeTelegram) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -84,6 +91,23 @@ func (f *fakeTelegram) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		thread, _ := strconv.Atoi(r.FormValue("message_thread_id"))
 		f.threads = append(f.threads, thread)
 		fmt.Fprintf(w, `{"ok":true,"result":{"message_id":%d,"date":0,"chat":{"id":1,"type":"group"}}}`, 1000+len(f.sent))
+	case strings.HasSuffix(r.URL.Path, "/sendDocument"):
+		d := fakeDoc{caption: r.FormValue("caption"), markup: r.FormValue("reply_markup"), thread: atoi(r.FormValue("message_thread_id"))}
+		var reply struct {
+			MessageID int `json:"message_id"`
+		}
+		json.Unmarshal([]byte(r.FormValue("reply_parameters")), &reply)
+		d.replyTo = reply.MessageID
+		if fh := r.MultipartForm.File["document"]; len(fh) > 0 {
+			d.name = fh[0].Filename
+			if f, err := fh[0].Open(); err == nil {
+				raw, _ := io.ReadAll(f)
+				d.content = string(raw)
+				f.Close()
+			}
+		}
+		f.docs = append(f.docs, d)
+		fmt.Fprintf(w, `{"ok":true,"result":{"message_id":%d,"date":0,"chat":{"id":1,"type":"group"}}}`, 5000+len(f.docs))
 	case strings.HasSuffix(r.URL.Path, "/answerCallbackQuery"):
 		f.answers = append(f.answers, r.FormValue("text"))
 		w.Write([]byte(`{"ok":true,"result":true}`))

@@ -808,7 +808,7 @@ an account, so each agent starts a fresh session there on its next message.
 | `/noodle start` · `/noodle stop [name]` | Run/stop the Noodle loop for a project |
 | `/todos [name]` | Show the backlog grouped as awaiting approval, queued and done |
 | `/plans <id> [name]` | Show plan `<id>` at any stage; Approve/Change buttons only while it waits for approval |
-| `/plans detail <id> [name]` | Item `<id>`'s whole feature doc (goal, criteria, plan, spec changes), same buttons; long docs stop after 3 messages |
+| `/plans detail <id> [name]` | Item `<id>`'s feature doc as one message: the whole doc as an HTML file, the Confluence PRDs it cites, a button per section (TRD, TSD, Plan, …) that posts just that section, and Approve/Change while it waits |
 | `/spec <id> [name]` | The engineer writes, or redoes, item `<id>`'s TRD and TSD; a card already posted is posted again with them |
 | `/pm …` · `/eng …` · `/qa …` | Talk to an agent about the active project (each agent's `command:` in `config.yaml`) |
 | `#name` anywhere in a message | Target that project for this message only |
@@ -817,6 +817,18 @@ an account, so each agent starts a fresh session there on its next message.
 
 Each agent keeps a **separate session per project**; contexts never mix. Every agent message is
 prefixed with `[project]`.
+
+### Long docs
+
+A feature doc with its TRD and TSD runs to pages, so `/plans detail <id>` doesn't paste it into
+the chat. It sends one message: the doc as an `.html` file (tables, code and headings as a web
+page, light or dark to match your phone; open it in Telegram or a browser), a caption with the
+item's stage and links to the Confluence PRDs the doc cites, and a button per `##` section.
+Tap TSD, say, and just that section is posted below, formatted; a very long one stops after 3
+messages and points at the file. The file stays in your group; nothing is published elsewhere.
+PRDs themselves aren't sent: their caption link opens the page in Confluence, titled from the
+`.prds/` mirror. `AGENTROOM_WORKSPACE=<workspace> go test -run RealDocs -v ./...` renders every
+feature doc in a workspace this way and lists its sections and PRDs.
 
 ### Formatting
 
@@ -1089,6 +1101,7 @@ it came from.
 | `prd.go` · `adf.go` | `/prd`: mirrors Confluence pages into `.prds/`, converting their ADF body to Markdown |
 | `telegram_html.go` | Renders agents' Markdown as the HTML Telegram formats |
 | `techspec.go` · `skills/tech-spec/` | The engineer writes each plan's TRD and TSD before its card goes up; `/spec` |
+| `docview.go` | `/plans detail`: the doc as an HTML file, section buttons, cited PRD links |
 | `topics.go` | One forum topic per project, and which project a topic is |
 | `relay.go` | Agent-to-agent handoffs, their guards, and read-only tools for those turns |
 | `claude.go` | Runs `claude -p` per agent/project with permissions and session resume |
