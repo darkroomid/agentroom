@@ -800,6 +800,7 @@ an account, so each agent starts a fresh session there on its next message.
 | `/noodle start` · `/noodle stop [name]` | Run/stop the Noodle loop for a project |
 | `/todos [name]` | Show the backlog grouped as awaiting approval, queued and done |
 | `/plans <id> [name]` | Show plan `<id>` at any stage; Approve/Change buttons only while it waits for approval |
+| `/plans detail <id> [name]` | Item `<id>`'s whole feature doc (goal, criteria, plan, spec changes), same buttons; long docs stop after 3 messages |
 | `/pm …` · `/eng …` · `/qa …` | Talk to an agent about the active project (each agent's `command:` in `config.yaml`) |
 | `#name` anywhere in a message | Target that project for this message only |
 | `/reset <agent> …` | Fresh Claude session for those agents (exact names) in the active project |

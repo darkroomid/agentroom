@@ -150,15 +150,7 @@ func (r *Room) postPlan(ctx context.Context, project, dir string, p itemPlan, re
 		b.WriteString("\n" + s)
 	}
 	b.WriteString("\n\n" + planFooters[p.Stage])
-	var kb [][]models.InlineKeyboardButton
-	ok, no := "plan-ok:"+project+":"+p.ID, "plan-no:"+project+":"+p.ID
-	if p.Stage == stageAwaiting && len(ok) <= 64 && len(no) <= 64 { // Telegram's callback data limit
-		kb = [][]models.InlineKeyboardButton{{
-			{Text: "✅ Approve plan", CallbackData: ok},
-			{Text: "✏️ Change", CallbackData: no},
-		}}
-	}
-	if _, err := r.Post(ctx, "product", project, b.String(), kb, replyTo); err != nil {
+	if _, err := r.Post(ctx, "product", project, b.String(), planButtons(project, p), replyTo); err != nil {
 		return // not announced; try again after the next run
 	}
 	if p.Stage != stageAwaiting || readLines(announcedPath(dir))[p.ID] {
@@ -169,17 +161,78 @@ func (r *Room) postPlan(ctx context.Context, project, dir string, p itemPlan, re
 	}
 }
 
+// planButtons are Approve / Change for a plan awaiting approval, and none for any other.
+func planButtons(project string, p itemPlan) [][]models.InlineKeyboardButton {
+	ok, no := "plan-ok:"+project+":"+p.ID, "plan-no:"+project+":"+p.ID
+	if p.Stage != stageAwaiting || len(ok) > 64 || len(no) > 64 { // Telegram's callback data limit
+		return nil
+	}
+	return [][]models.InlineKeyboardButton{{
+		{Text: "✅ Approve plan", CallbackData: ok},
+		{Text: "✏️ Change", CallbackData: no},
+	}}
+}
+
+var stageNames = map[backlogStage]string{
+	stageAwaiting: "waiting for approval",
+	stageQueued:   "approved",
+	stageDone:     "done",
+}
+
+// A feature doc is posted in pieces of at most detailPiece bytes, so the "[project] " prefix and
+// the truncation note still fit one Telegram message, and in at most detailMessages messages.
+const (
+	detailPiece    = 3600
+	detailMessages = 3
+)
+
+// postPlanDetail posts p's whole feature doc as plain text (Telegram's Markdown mode rejects the
+// stray _ * [ that docs are full of). The last message carries the buttons while p awaits approval.
+func (r *Room) postPlanDetail(ctx context.Context, project, dir string, p itemPlan, replyTo int) {
+	if p.Doc == "" {
+		r.say(ctx, "Item #"+p.ID+" has no feature doc (its line has no link to a .md file).", replyTo)
+		return
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, p.Doc))
+	if err != nil {
+		r.say(ctx, "Item #"+p.ID+"'s feature doc "+p.Doc+" is missing.", replyTo)
+		return
+	}
+	header := fmt.Sprintf("📄 #%s %s · %s\n%s\n\n", p.ID, p.Title, stageNames[p.Stage], p.Doc)
+	pieces := split(header+strings.TrimSpace(string(raw)), detailPiece)
+	if len(pieces) > detailMessages {
+		pieces = pieces[:detailMessages]
+		pieces[detailMessages-1] += "\n\n… truncated, full doc: " + p.Doc
+	}
+	for i, piece := range pieces {
+		var kb [][]models.InlineKeyboardButton
+		if i == len(pieces)-1 {
+			kb = planButtons(project, p)
+		}
+		if _, err := r.Post(ctx, "product", project, piece, kb, replyTo); err != nil {
+			return
+		}
+	}
+}
+
 var itemNumber = regexp.MustCompile(`^#?([0-9]+)$`)
 
-// plansCmd answers /plans <id> [project]: that item's plan at any stage. One still waiting for
-// approval comes with its buttons, so a card that scrolled away can still be approved; an
-// approved or done one is shown without them. The project comes from the words after the id,
-// so "#3" is the item, not a project tag.
+// plansCmd answers /plans <id> [project] and /plans detail <id> [project]: that item's plan
+// steps, or its whole feature doc, at any stage. One still waiting for approval comes with its
+// buttons, so a card that scrolled away can still be approved; an approved or done one is shown
+// without them. The project comes from the words after the id, so "#3" is the item, not a
+// project tag.
 func (r *Room) plansCmd(ctx context.Context, arg string, replyTo int) {
 	first, rest, _ := strings.Cut(arg, " ")
+	detail := first == "detail"
+	usage := "Usage: /plans <id> [#project], e.g. /plans 3. Whole doc: /plans detail <id>"
+	if detail {
+		first, rest, _ = strings.Cut(strings.TrimSpace(rest), " ")
+		usage = "Usage: /plans detail <id> [#project], e.g. /plans detail 3"
+	}
 	m := itemNumber.FindStringSubmatch(first)
 	if m == nil {
-		r.say(ctx, "Usage: /plans <id> [#project], e.g. /plans 3", replyTo)
+		r.say(ctx, usage, replyTo)
 		return
 	}
 	rest = strings.TrimSpace(rest)
@@ -190,6 +243,10 @@ func (r *Room) plansCmd(ctx context.Context, arg string, replyTo int) {
 	p, found := findPlan(dir, m[1])
 	if !found {
 		r.say(ctx, "📋 No item #"+m[1]+" in "+name+"'s backlog. /todos lists it.", replyTo)
+		return
+	}
+	if detail {
+		r.postPlanDetail(ctx, name, dir, p, replyTo)
 		return
 	}
 	r.postPlan(ctx, name, dir, p, replyTo)

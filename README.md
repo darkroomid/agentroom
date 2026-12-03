@@ -15,6 +15,7 @@ Telegram group ⇄ Claude Code (pstack) ⇄ Noodle, across every repo in one wor
     /noodle start|stop [name]   run or stop the Noodle loop for a project
     /todos [name]          show the backlog: awaiting approval, queued, done
     /plans <id> [name]     show plan <id>; with Approve/Change buttons only while it waits for approval
+    /plans detail <id> [name]   the whole feature doc of item <id>, with the same buttons
     /prd [add|sync|rm] [page]   mirror Confluence PRDs as Markdown in workspace_root/.prds/
     /pm /eng /qa <text>    talk to an agent about the active project (names set by `command:` in config.yaml)
     #name                  anywhere in a message: target that project for this message only

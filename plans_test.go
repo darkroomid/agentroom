@@ -43,7 +43,7 @@ func TestPlansCommandShowsOnePlanByID(t *testing.T) {
 	})
 
 	for _, text := range []string{"/plans", "/plans please", "/plans proj"} {
-		if got, _ := say(text); got != "Usage: /plans <id> [#project], e.g. /plans 3" {
+		if got, _ := say(text); got != "Usage: /plans <id> [#project], e.g. /plans 3. Whole doc: /plans detail <id>" {
 			t.Errorf("%s: %q", text, got)
 		}
 	}
