@@ -139,6 +139,9 @@ leftover `<…>` placeholder, extra slash or whitespace).
    posts for it. That project's plan and review cards, QA reports and outbox posts go there.
    A message you write in a project's topic is about that project, so you need no `#project`
    or `/use` there. Without Topics everything stays in one chat, tagged `[project]`.
+   You can also make a project's topic yourself. Name it after the project (case, spaces,
+   dashes and underscores don't matter) and the first message in it links it. For any other
+   name, send `/use <project>` in the topic. `/where` in a topic says which project it is.
 3. Make the **PM bot an admin**. With Topics on, give it the **Manage topics** right too, or
    it can't create the project topics. It then says so once in General and posts there until
    it can.
@@ -799,7 +802,7 @@ an account, so each agent starts a fresh session there on its next message.
 | Command | Does |
 |---|---|
 | `/projects` | List projects (▶ = active, shows which have Noodle running) |
-| `/use <name>` | Switch active project |
+| `/use <name>` | Switch active project. Inside a topic: link that topic to `<name>` |
 | `/where` | Show active project |
 | `/new <name>` | Create folder + `git init` + `docs/features/`, switch to it |
 | `/noodle start` · `/noodle stop [name]` | Run/stop the Noodle loop for a project |

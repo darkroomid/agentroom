@@ -105,6 +105,7 @@ func (r *Room) onMessage(ctx context.Context, m *models.Message) {
 	if m.IsTopicMessage {
 		r.forum.Store(true)
 		r.noteTopic(m.ID, m.MessageThreadID)
+		r.learnTopic(m)
 	}
 	text := strings.TrimSpace(m.Text)
 	cmd, arg := splitCommand(text)
@@ -118,11 +119,7 @@ func (r *Room) onMessage(ctx context.Context, m *models.Message) {
 		r.useProject(ctx, arg, m.ID)
 		return
 	case "/where":
-		where := "📂 Active project: " + orNone(r.state.ActiveProject())
-		if here := r.projectHere(m.ID); here != r.state.ActiveProject() {
-			where = "📂 This topic is " + here + ". Active project elsewhere: " + orNone(r.state.ActiveProject())
-		}
-		r.say(ctx, where, m.ID)
+		r.where(ctx, m.ID)
 		return
 	case "/new":
 		r.newProject(ctx, arg, m.ID)
@@ -236,6 +233,25 @@ func (r *Room) listProjects(ctx context.Context, replyTo int) {
 	r.say(ctx, b.String(), replyTo)
 }
 
+// where answers /where: the project of the topic it was asked in, else the active project.
+func (r *Room) where(ctx context.Context, msg int) {
+	active := orNone(r.state.ActiveProject())
+	thread := r.threadOf(msg)
+	switch here := r.projectHere(msg); {
+	case thread == 0:
+		r.say(ctx, "📂 Active project: "+active, msg)
+	case r.state.TopicProject(thread) == "":
+		r.say(ctx, "📂 This topic isn't linked to a project, so the active project applies: "+active+
+			"\n/use <project> here links it.", msg)
+	case here == r.state.ActiveProject():
+		r.say(ctx, "📂 This topic is "+here+".", msg)
+	default:
+		r.say(ctx, "📂 This topic is "+here+". Active project elsewhere: "+active, msg)
+	}
+}
+
+// useProject answers /use. In a topic it links that topic to the project; elsewhere it
+// switches the active project.
 func (r *Room) useProject(ctx context.Context, name string, replyTo int) {
 	if name == "" {
 		r.say(ctx, "Usage: /use <project>", replyTo)
@@ -244,6 +260,11 @@ func (r *Room) useProject(ctx context.Context, name string, replyTo int) {
 	dir, err := r.cfg.ProjectDir(name)
 	if err != nil {
 		r.say(ctx, "❌ "+err.Error(), replyTo)
+		return
+	}
+	if thread := r.threadOf(replyTo); thread != 0 {
+		r.state.SetTopic(name, thread)
+		r.say(ctx, "📌 This topic is now "+name+". Its posts come here, and messages here are about it.", replyTo)
 		return
 	}
 	r.state.SetActive(name)

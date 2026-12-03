@@ -10,7 +10,7 @@ Telegram group ⇄ Claude Code (pstack) ⇄ Noodle, across every repo in one wor
 ## Chat commands
 
     /projects              list folders in workspace_root (▶ = active, noodle status)
-    /use <name>            switch the active project
+    /use <name>            switch the active project; inside a topic, link that topic to <name>
     /where                 show the active project
     /new <name>            create a folder (git init, docs/features/) and switch to it
     /noodle start|stop [name]   run or stop the Noodle loop for a project

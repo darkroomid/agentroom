@@ -5,6 +5,7 @@ import (
 	"log"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
@@ -22,13 +23,18 @@ func (s *State) Topic(project string) int {
 	return s.Topics[project]
 }
 
-// SetTopic records project's topic; 0 forgets it.
+// SetTopic records project's topic; 0 forgets it. A topic belongs to one project, so any
+// other project linked to it loses it.
 func (s *State) SetTopic(project string, thread int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if thread == 0 {
-		delete(s.Topics, project)
-	} else {
+	for p, t := range s.Topics {
+		if t == thread {
+			delete(s.Topics, p)
+		}
+	}
+	delete(s.Topics, project)
+	if thread != 0 {
 		s.Topics[project] = thread
 	}
 	s.save()
@@ -89,6 +95,39 @@ func (r *Room) projectTopic(ctx context.Context, project string) int {
 	}
 	r.state.SetTopic(project, t.MessageThreadID)
 	return t.MessageThreadID
+}
+
+// learnTopic links a topic someone made by hand to the project it is named after. Telegram
+// sends every message in a topic as a reply to the message that created it, which carries
+// the topic's name. A topic already linked, or named after no project, is left alone.
+func (r *Room) learnTopic(m *models.Message) {
+	created := m.ReplyToMessage
+	if r.state.TopicProject(m.MessageThreadID) != "" || created == nil ||
+		created.ID != m.MessageThreadID || created.ForumTopicCreated == nil {
+		return
+	}
+	if p := r.projectNamed(created.ForumTopicCreated.Name); p != "" {
+		r.state.SetTopic(p, m.MessageThreadID)
+	}
+}
+
+// projectNamed is the project a topic name means, ignoring case, spaces, dashes and
+// underscores ("Document Generator Service" is Document-Generator-Service), "" if none.
+func (r *Room) projectNamed(name string) string {
+	norm := func(s string) string {
+		return strings.Map(func(c rune) rune {
+			if c == ' ' || c == '-' || c == '_' {
+				return -1
+			}
+			return unicode.ToLower(c)
+		}, s)
+	}
+	for _, p := range r.cfg.Projects() {
+		if norm(p) == norm(name) {
+			return p
+		}
+	}
+	return ""
 }
 
 // projectHere is the project a message is about by where it was written: the project whose
