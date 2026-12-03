@@ -10,10 +10,8 @@ Write to a temp name first and rename it into place so the file is never half-wr
 
 Shape:
   {"agent": "engineer", "text": "…"}
-Optional buttons for a human decision (only approve/reject are accepted):
-  {"agent": "qa", "text": "…",
-   "buttons": [{"text": "✅ Approve", "data": "approve:<order-id>"},
-               {"text": "❌ Reject",  "data": "reject:<order-id>"}]}
+Messages are text only. agentroom adds Approve/Reject itself, to its own card for a stage Noodle
+is holding for review, so never ask for buttons.
 
 Rules:
 - Plain text, under ~1500 characters. Link to files instead of pasting long logs.

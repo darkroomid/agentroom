@@ -4,7 +4,7 @@ Telegram group ⇄ Claude Code (pstack) ⇄ Noodle, across every repo in one wor
 
 - `product` bot: turns requests into feature docs + Noodle backlog items.
 - `engineer` bot: Noodle's voice; posts progress and answers technical questions.
-- `qa` bot: posts Noodle's QA-stage verdicts with Approve/Reject buttons; answers re-check requests.
+- `qa` bot: posts QA verdicts and the Approve/Reject card for each stage Noodle holds for review; answers re-check requests.
 
 ## Chat commands
 

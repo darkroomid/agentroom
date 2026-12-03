@@ -10,27 +10,22 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strings"
 	"time"
-
-	"github.com/go-telegram/bot/models"
 )
 
 // OutboxMessage is what agents (via the telegram-post skill) drop into
 // <workspace>/<project>/.agentroom/outbox/.
 //
-//	{"agent":"qa","text":"PASS: feature 4 …","buttons":[{"text":"Approve","data":"approve:ord-12"}]}
+//	{"agent":"qa","text":"PASS: feature 4 …"}
 //
+// Messages are text only: the only Approve/Reject buttons are on agentroom's own card for a
+// stage Noodle holds for review (announceReviews), so a button can't point at nothing.
 // The project is taken from the folder the file was found in, never from the file itself.
 // A post that @mentions another agent hands off to it, like a direct reply.
 type OutboxMessage struct {
-	Agent   string `json:"agent"`
-	Text    string `json:"text"`
-	Buttons []struct {
-		Text string `json:"text"`
-		Data string `json:"data"`
-	} `json:"buttons"`
-	Hops int `json:"hops,omitempty"` // handoff depth of a reply agentroom queued; agents' files start at 0
+	Agent string `json:"agent"`
+	Text  string `json:"text"`
+	Hops  int    `json:"hops,omitempty"` // handoff depth of a reply agentroom queued; agents' files start at 0
 }
 
 // WatchOutbox polls every project's outbox and posts each message as the named agent. It also
@@ -113,19 +108,7 @@ func (r *Room) deliver(ctx context.Context, project, path string) error {
 	if _, ok := r.cfg.Agents[m.Agent]; !ok {
 		m.Agent = r.cfg.Listener
 	}
-	var row []models.InlineKeyboardButton
-	for _, b := range m.Buttons {
-		action, id, _ := strings.Cut(b.Data, ":")
-		data := action + ":" + project + ":" + id
-		if (action == "approve" || action == "reject") && safeID.MatchString(id) && len(data) <= 64 {
-			row = append(row, models.InlineKeyboardButton{Text: b.Text, CallbackData: data})
-		}
-	}
-	var kb [][]models.InlineKeyboardButton
-	if len(row) > 0 {
-		kb = [][]models.InlineKeyboardButton{row}
-	}
-	post, err := r.Post(ctx, m.Agent, project, m.Text, kb, 0)
+	post, err := r.Post(ctx, m.Agent, project, m.Text, nil, 0)
 	if err != nil {
 		return err
 	}

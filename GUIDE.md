@@ -2,7 +2,7 @@
 
 A Telegram group where three AI agents — **Product**, **Engineer** and **QA** — work with you on
 any repo in a workspace folder on your VM. You talk to them in the group; Noodle does the coding
-in the background using pstack playbooks; QA reports back with Approve/Reject buttons.
+in the background using pstack playbooks; QA reports back, and each stage Noodle holds for review gets an Approve/Reject card.
 
 ---
 
@@ -50,7 +50,7 @@ in the background using pstack playbooks; QA reports back with Approve/Reject bu
         └── qa stage       → verifies acceptance criteria → verdict
                  │
                  ▼  both write JSON messages into <project>/.agentroom/outbox/
- agentroom watches every outbox → posts as Engineer / QA (with Approve/Reject buttons)
+ agentroom watches every outbox → posts as Engineer / QA (text only; Approve/Reject is on agentroom's own review card)
 ```
 
 | Piece | Role |
@@ -222,7 +222,7 @@ If agentroom has no `config.yaml` yet, the first run also writes one (see 8.3). 
   folds the commits into one with `backlog-bundle`, and posts start/finish to the group as
   Engineer.
 - `qa` — runs the spec's build, lint and test commands plus the project's own verification
-  skills against the acceptance criteria, and posts the verdict with Approve/Reject buttons.
+  skills against the acceptance criteria, and posts the verdict as text. Approve/Reject is on the review card for the held stage.
 - `.shared-adapters/` — let Noodle read each project's backlog and close finished items, and
   let the build stage land an item as one commit (see 6.2).
 - `.shared-pstack` — pstack's skills live under a versioned folder that moves on every plugin

@@ -28,6 +28,16 @@ func reviewsAnnouncedPath(dir string) string {
 	return filepath.Join(dir, ".agentroom", "reviews-announced")
 }
 
+// reviewPending reports whether Noodle holds a stage of order id for review.
+func reviewPending(dir, id string) bool {
+	for _, p := range pendingReviews(dir) {
+		if p.OrderID == id {
+			return true
+		}
+	}
+	return false
+}
+
 func pendingReviews(dir string) []pendingReview {
 	raw, err := os.ReadFile(filepath.Join(dir, ".noodle", "pending-review.json"))
 	if err != nil {

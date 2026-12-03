@@ -499,17 +499,28 @@ func (r *Room) onButton(ctx context.Context, receiver *bot.Bot, q *models.Callba
 		return
 	}
 	action, project, id := parts[0], parts[1], parts[2]
-	if _, err := r.cfg.ProjectDir(project); err != nil {
+	dir, err := r.cfg.ProjectDir(project)
+	if err != nil {
 		return
 	}
 	who := "@" + q.From.Username
 	switch action {
 	case "plan-ok", "plan-no":
 		_, _ = receiver.AnswerCallbackQuery(ctx, &bot.AnswerCallbackQueryParams{CallbackQueryID: q.ID})
-		r.onPlanButton(ctx, action, project, id, who)
+		if r.onPlanButton(ctx, action, project, id, who) {
+			r.clearButtons(ctx, receiver, q)
+		}
 		return
 	case "approve", "reject":
 	default:
+		return
+	}
+	// The card was posted for a stage Noodle held for review. Once it isn't held any more
+	// (decided, by this card or another way), the card is stale: say so to the tapper only.
+	if !reviewPending(dir, id) {
+		_, _ = receiver.AnswerCallbackQuery(ctx, &bot.AnswerCallbackQueryParams{
+			CallbackQueryID: q.ID, Text: "Nothing of order " + id + " is waiting for review any more."})
+		r.clearButtons(ctx, receiver, q)
 		return
 	}
 	_, _ = receiver.AnswerCallbackQuery(ctx, &bot.AnswerCallbackQueryParams{CallbackQueryID: q.ID})
@@ -531,8 +542,21 @@ func (r *Room) onButton(ctx context.Context, receiver *bot.Bot, q *models.Callba
 			r.Post(ctx, "qa", project, fmt.Sprintf("❌ %s of %s failed: %s", action, id, tail(err.Error(), 300)), nil, 0)
 		default:
 			r.Post(ctx, "qa", project, done, nil, 0)
+			r.clearButtons(ctx, receiver, q)
 		}
 	}()
+}
+
+// clearButtons removes the buttons from the message q was tapped on, once its decision is made.
+// The message itself stays. Failing only leaves stale buttons, which explain themselves.
+func (r *Room) clearButtons(ctx context.Context, receiver *bot.Bot, q *models.CallbackQuery) {
+	if q.Message.Message == nil {
+		return
+	}
+	if _, err := receiver.EditMessageReplyMarkup(ctx, &bot.EditMessageReplyMarkupParams{
+		ChatID: q.Message.Message.Chat.ID, MessageID: q.Message.Message.ID}); err != nil {
+		log.Printf("clear buttons on message %d: %v", q.Message.Message.ID, err)
+	}
 }
 
 func orNone(s string) string {

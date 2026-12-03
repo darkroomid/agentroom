@@ -24,8 +24,8 @@ Report with the telegram-post skill as agent "qa":
   "<PASS|FAIL> · <item title> (order <order-id>)
    Criteria: 5/5 passed  (or list the failures)
    Checks: <each command or skill> ✓/✗ (· interrogate: <1-line summary>, when it ran)"
-On PASS, add Approve/Reject buttons with data approve:<order-id> / reject:<order-id>.
-On FAIL, no buttons; add the problem as a #bug item to the pending backlog,
+No buttons: this stage changes no code, so Noodle holds nothing for review after it.
+On FAIL, add the problem as a #bug item to the pending backlog,
 `<main checkout>/.agentroom/backlog/todos.md` (the main checkout is the parent folder of
 `git rev-parse --path-format=absolute --git-common-dir`). Take its number from the file's
 `<!-- next-id: N -->` comment and raise the comment by one, and name the feature's item number

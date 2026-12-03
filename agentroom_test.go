@@ -35,6 +35,8 @@ type fakeTelegram struct {
 	replyTo    []int               // message each sent message replies to (0 if none); message N gets ID 1000+N
 	threads    []int               // forum topic each sent message went to (0 if none)
 	myCommands []map[string]string // form fields of each setMyCommands call
+	answers    []string            // text of each answerCallbackQuery ("" for a silent one)
+	cleared    []string            // message_id of each editMessageReplyMarkup without reply_markup
 }
 
 func (f *fakeTelegram) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -61,6 +63,14 @@ func (f *fakeTelegram) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		thread, _ := strconv.Atoi(r.FormValue("message_thread_id"))
 		f.threads = append(f.threads, thread)
 		fmt.Fprintf(w, `{"ok":true,"result":{"message_id":%d,"date":0,"chat":{"id":1,"type":"group"}}}`, 1000+len(f.sent))
+	case strings.HasSuffix(r.URL.Path, "/answerCallbackQuery"):
+		f.answers = append(f.answers, r.FormValue("text"))
+		w.Write([]byte(`{"ok":true,"result":true}`))
+	case strings.HasSuffix(r.URL.Path, "/editMessageReplyMarkup"):
+		if r.FormValue("reply_markup") == "" {
+			f.cleared = append(f.cleared, r.FormValue("message_id"))
+		}
+		w.Write([]byte(`{"ok":true,"result":true}`))
 	case strings.HasSuffix(r.URL.Path, "/setMyCommands"):
 		f.myCommands = append(f.myCommands, map[string]string{
 			"commands": r.FormValue("commands"), "scope": r.FormValue("scope")})
@@ -557,9 +567,16 @@ func TestApproveAndRejectButtonsReportNoodlesVerdict(t *testing.T) {
 	h := newHarness(t)
 	h.room.cfg.AllowedUsers = []int64{7}
 	h.room.cfg.NoodleCmd = []string{"sh", "-c", fakeNoodle}
-	tap := func(id, data string) {
+	dir, _ := h.room.cfg.ProjectDir(h.project)
+	// Noodle holds ord-ok and ord-gone for review; ord-gone is decided outside this card, so
+	// Noodle no longer has it when the tap reaches it.
+	writeFiles(t, dir, map[string]string{".noodle/pending-review.json": `{"items":[` +
+		`{"order_id":"ord-ok","task_key":"execute","session_id":"s1"},` +
+		`{"order_id":"ord-gone","task_key":"execute","session_id":"s2"}]}`})
+	tap := func(id, data string, msg int) {
 		h.room.onButton(context.Background(), h.room.bots["product"],
-			&models.CallbackQuery{ID: id, From: models.User{ID: 7, Username: "me"}, Data: data})
+			&models.CallbackQuery{ID: id, From: models.User{ID: 7, Username: "me"}, Data: data,
+				Message: models.MaybeInaccessibleMessage{Message: &models.Message{ID: msg, Chat: models.Chat{ID: 1}}}})
 	}
 	lastMessage := func(want string) {
 		t.Helper()
@@ -568,15 +585,33 @@ func TestApproveAndRejectButtonsReportNoodlesVerdict(t *testing.T) {
 			return len(msgs) > 0 && strings.Contains(msgs[len(msgs)-1], want)
 		})
 	}
+	cleared := func() []string { h.tg.mu.Lock(); defer h.tg.mu.Unlock(); return append([]string(nil), h.tg.cleared...) }
 
-	tap("cb0", "approve:proj:ord-ok")
+	tap("cb0", "approve:proj:ord-ok", 50)
 	lastMessage("Noodle isn't running for proj")
+	if c := cleared(); len(c) != 0 {
+		t.Errorf("a failed approve removed the buttons: %v", c)
+	}
 
 	startLoop(t, h)
-	tap("cb1", "approve:proj:ord-ok")
+	tap("cb1", "approve:proj:ord-ok", 51)
 	lastMessage("✅ ord-ok approved by @me")
-	tap("cb2", "reject:proj:ord-gone")
+	waitFor(t, "the approved card loses its buttons", func() bool { return slices.Contains(cleared(), "51") })
+	tap("cb2", "reject:proj:ord-gone", 52)
 	lastMessage("❌ reject of ord-gone failed: no pending review")
+
+	// A card for an order Noodle no longer holds: a note to the tapper, and the buttons go.
+	sent := len(h.tg.messages())
+	tap("cb3", "approve:proj:ord-qa", 53)
+	if got := h.tg.answers[len(h.tg.answers)-1]; got != "Nothing of order ord-qa is waiting for review any more." {
+		t.Errorf("stale card answer: %q", got)
+	}
+	if !slices.Contains(cleared(), "53") {
+		t.Errorf("the stale card kept its buttons: %v", cleared())
+	}
+	if n := len(h.tg.messages()); n != sent {
+		t.Errorf("a stale tap posted to the group: %q", h.tg.messages()[sent:])
+	}
 }
 
 func TestEachProjectRunsOnItsOwnClaudeAccount(t *testing.T) {

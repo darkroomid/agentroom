@@ -255,25 +255,29 @@ func (r *Room) plansCmd(ctx context.Context, arg string, replyTo int) {
 // onPlanButton applies a plan decision. Approve removes #awaiting-approval from the item's
 // line, which makes backlog-sync hand it to Noodle on the next cycle. Change keeps it held and
 // re-arms the announcement, so Product's revised plan is posted again after its next run.
-func (r *Room) onPlanButton(ctx context.Context, action, project, id, who string) {
+// It reports whether the card is settled (decided, or no longer waiting), so its buttons can go.
+// Change settles it too: the revised plan gets a card of its own.
+func (r *Room) onPlanButton(ctx context.Context, action, project, id, who string) bool {
 	dir, err := r.cfg.ProjectDir(project)
 	if err != nil {
-		return
+		return false
 	}
 	if action == "plan-no" {
 		removeLine(announcedPath(dir), id)
 		r.Post(ctx, "product", project, fmt.Sprintf("✏️ %s wants changes to plan #%s. Say what to change: /pm #%s change plan %s: …", who, id, project, id), nil, 0)
-		return
+		return true
 	}
 	changed, err := approvePlan(dir, id)
 	switch {
 	case err != nil:
 		r.Post(ctx, "product", project, fmt.Sprintf("❌ Couldn't approve plan #%s: %v", id, err), nil, 0)
+		return false
 	case !changed:
 		r.Post(ctx, "product", project, fmt.Sprintf("Plan #%s isn't waiting for approval (already approved, done, or removed).", id), nil, 0)
 	default:
 		r.Post(ctx, "product", project, fmt.Sprintf("✅ Plan #%s approved by %s. Noodle picks it up on its next cycle.", id, who), nil, 0)
 	}
+	return true
 }
 
 // approvePlan removes #awaiting-approval from pending item id. It reports whether it changed
