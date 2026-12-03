@@ -792,7 +792,8 @@ an account, so each agent starts a fresh session there on its next message.
 | `/where` | Show active project |
 | `/new <name>` | Create folder + `git init` + `docs/features/`, switch to it |
 | `/noodle start` · `/noodle stop [name]` | Run/stop the Noodle loop for a project |
-| `/pm …` · `/eng …` · `/qa …` | Talk to an agent about the active project |
+| `/todos [name]` | Show the backlog grouped as awaiting approval, queued and done |
+| `/pm …` · `/eng …` · `/qa …` | Talk to an agent about the active project (each agent's `command:` in `config.yaml`) |
 | `#name` anywhere in a message | Target that project for this message only |
 | `/reset <agent> …` | Fresh Claude session for those agents (exact names) in the active project |
 | `/prd [add\|sync\|rm] [page]` | Mirror Confluence PRDs into `.prds/` (9.1) |
@@ -1030,6 +1031,10 @@ it came from.
 | `config.go` | Config schema and validation |
 | `projects.go` | Workspace projects: safe path resolution, list, create |
 | `room.go` | Telegram handling: commands, routing, replies, buttons |
+| `commands.go` | The workspace commands and the "/" menu registered on startup |
+| `todos.go` | `/todos`: reads the pending and built backlog |
+| `plans.go` | Posts plans awaiting approval with Approve/Change buttons |
+| `reviews.go` | Announces Noodle stages waiting for review |
 | `prd.go` · `adf.go` | `/prd`: mirrors Confluence pages into `.prds/`, converting their ADF body to Markdown |
 | `relay.go` | Agent-to-agent handoffs, their guards, and read-only tools for those turns |
 | `claude.go` | Runs `claude -p` per agent/project with permissions and session resume |
@@ -1039,8 +1044,9 @@ it came from.
 | `prompts/*.md` | Role prompts for product, engineer, qa |
 | `skills/` | `telegram-post`, `schedule`, `execute` and `qa`, shared by every project |
 | `adapters/` | Noodle backlog adapters, and `backlog-bundle`, which lands an item as one commit |
-| `agentroom_test.go` | Behavior tests against a fake Telegram server and a fake `claude` |
+| `agentroom_test.go` · `prd_test.go` | Behavior tests against a fake Telegram server and a fake `claude` |
 | `scripts/make-installer.sh` | Builds `install-agentroom.sh` from the files git tracks |
+| `.github/workflows/release.yml` | On a `vX.Y.Z` tag: test, build the archives, attach them to the release |
 | `scripts/build-release.sh` | Builds the per-platform release archives into `dist/` (run by the release workflow) |
 | `scripts/install.sh` | Downloads and unpacks the release for this machine's OS and CPU |
 | `scripts/setup-workspace.sh` | Puts shared skills, role prompts, adapters and the pstack link into the workspace |

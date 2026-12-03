@@ -6,6 +6,7 @@ state_file: /home/you/.agentroom/state.json
 listener: product              # this bot receives group messages (privacy mode OFF)
 default_agent: ""              # "" = only answer when addressed
 timeout_minutes: 20
+# claude_bin: /home/you/.local/bin/claude   # if `claude` isn't on PATH
 
 # Which Claude account (Claude Code config folder) each project uses, for its chat agents and
 # its Noodle loop. Leave both out to use agentroom's own CLAUDE_CONFIG_DIR.

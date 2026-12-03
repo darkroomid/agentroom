@@ -13,7 +13,9 @@ Telegram group ⇄ Claude Code (pstack) ⇄ Noodle, across every repo in one wor
     /where                 show the active project
     /new <name>            create a folder (git init, docs/features/) and switch to it
     /noodle start|stop [name]   run or stop the Noodle loop for a project
-    /pm /eng /qa <text>    talk to an agent about the active project
+    /todos [name]          show the backlog: awaiting approval, queued, done
+    /prd [add|sync|rm] [page]   mirror Confluence PRDs as Markdown in workspace_root/.prds/
+    /pm /eng /qa <text>    talk to an agent about the active project (names set by `command:` in config.yaml)
     #name                  anywhere in a message: target that project for this message only
     /reset <agent>         fresh Claude session for that agent in the active project
 
@@ -27,7 +29,8 @@ Each agent keeps a separate Claude session per project, so contexts never mix.
     export TG_PRODUCT_TOKEN=... TG_ENGINEER_TOKEN=... TG_QA_TOKEN=...
     go test -race ./... && go run . config.yaml
 
-Both scripts are safe to rerun (GUIDE.md 5–6).
+Both scripts are safe to rerun (GUIDE.md 5–6). To install a published release instead of
+building, see GUIDE.md 8.1; Jira and Confluence setup is in 9.1.
 
 Noodle loops run in their own process group and survive an agentroom restart; agentroom
 finds them again through `<project>/.agentroom/noodle.pid`.
