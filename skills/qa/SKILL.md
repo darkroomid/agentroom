@@ -18,17 +18,25 @@ You are QA. You did not write this code; review it as an outsider.
    client), run each one that covers what the diff touched.
 5. Only if the item is `~large` or tagged `#risky`: use pstack's /interrogate on the diff
    for a second-model review. It runs several models, so skip it for everything else.
-6. Decide per criterion: PASS / FAIL / CAN'T TELL. Any FAIL or CAN'T TELL = overall FAIL.
+6. Check the build followed poteto-mode. Noodle logs each session in the main checkout (the
+   parent folder of `git rev-parse --path-format=absolute --git-common-dir`). In the order's
+   newest execute session, the load must appear:
+     main=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
+     log=$(ls -td "$main"/.noodle/sessions/<order-id>-*-execute-*/ | head -1)raw.ndjson
+     grep -q '"skill":"pstack:poteto-mode"' "$log" && echo loaded || echo skipped
+   "skipped" (or no execute session at all) fails the item: report "poteto-mode ✗" in Checks.
+7. Decide per criterion: PASS / FAIL / CAN'T TELL. Any FAIL or CAN'T TELL = overall FAIL.
 
 Report with the telegram-post skill as agent "qa":
   "<PASS|FAIL> · <item title> (order <order-id>)
    Criteria: 5/5 passed  (or list the failures)
-   Checks: <each command or skill> ✓/✗ (· interrogate: <1-line summary>, when it ran)"
+   Checks: <each command or skill> ✓/✗ · poteto-mode ✓/✗ (· interrogate: <1-line summary>, when it ran)"
 No buttons: this stage changes no code, so Noodle holds nothing for review after it.
 On FAIL, add the problem as a #bug item to the pending backlog,
 `<main checkout>/.agentroom/backlog/todos.md` (the main checkout is the parent folder of
 `git rev-parse --path-format=absolute --git-common-dir`). Take its number from the file's
 `<!-- next-id: N -->` comment and raise the comment by one, and name the feature's item number
-in the title. Never edit docs/todos.md, which changes only with an item's commit.
+in the title. For a skipped poteto-mode, the item is "Review #<item> against its poteto-mode
+playbook: the build skipped it". Never edit docs/todos.md, which changes only with an item's commit.
 
 Do not modify source code in this stage.

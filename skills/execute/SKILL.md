@@ -11,8 +11,12 @@ work is committed and verified, or you're blocked.
 
 ## Before you start
 
-1. Read `docs/spec.md`: the stack, the rules, and the build, lint and test commands.
-2. Read the order's plan if it has one: an absolute path to the item's feature doc in the
+1. Load pstack's poteto-mode with the Skill tool, skill `pstack:poteto-mode`, before anything
+   else. Don't look for its file on disk. It routes you to a playbook (Feature, Bug fix,
+   Refactoring, …); follow that playbook within the approved plan's steps. QA reads this
+   session's log, and fails the item if the load isn't in it.
+2. Read `docs/spec.md`: the stack, the rules, and the build, lint and test commands.
+3. Read the order's plan if it has one: an absolute path to the item's feature doc in the
    main checkout's pending backlog, such as
    `/home/you/workspace/s3gate/.agentroom/backlog/features/12-presign-put.md`. Read it there.
    Don't copy or edit it, because `backlog-bundle` adds it to `docs/features/` (see Finish). Its
@@ -23,9 +27,6 @@ work is committed and verified, or you're blocked.
    If the doc has a `## Spec changes` section, make exactly those edits to `docs/spec.md` in
    your worktree and commit them with the step they belong to. They are part of the build, not
    an extra step, and they land in the item's commit.
-3. Read pstack's poteto-mode `SKILL.md` in full, including its Principles index. Pick the
-   matching playbook (Feature, Bug fix, Refactoring, …) and follow it within the approved
-   plan's steps.
 
 ## Where you work
 
