@@ -817,6 +817,16 @@ an account, so each agent starts a fresh session there on its next message.
 Each agent keeps a **separate session per project**; contexts never mix. Every agent message is
 prefixed with `[project]`.
 
+### Formatting
+
+Agents write Markdown, and agentroom shows it formatted: bold, italic, strikethrough, `code`,
+code blocks, links, quotes and lists. Headings become bold lines, and tables become monospace
+columns, since Telegram has neither. Relative links, such as a feature doc's path, show as
+text. If Telegram ever refuses a formatted message, agentroom sends it again as the Markdown
+it was written in, so nothing is lost. agentroom's own replies to commands stay plain text.
+To check every message your group has seen converts cleanly:
+`AGENTROOM_STATE=<workspace>/.agentroom/state.json go test -run RealMessages ./...`
+
 ### Replies and handoffs
 
 - **A reply to an agent's message addresses that agent**, the same as an @mention. A command or
@@ -1062,6 +1072,8 @@ it came from.
 | `plans.go` | Posts plans awaiting approval with Approve/Change buttons |
 | `reviews.go` | Announces Noodle stages waiting for review |
 | `prd.go` · `adf.go` | `/prd`: mirrors Confluence pages into `.prds/`, converting their ADF body to Markdown |
+| `telegram_html.go` | Renders agents' Markdown as the HTML Telegram formats |
+| `topics.go` | One forum topic per project, and which project a topic is |
 | `relay.go` | Agent-to-agent handoffs, their guards, and read-only tools for those turns |
 | `claude.go` | Runs `claude -p` per agent/project with permissions and session resume |
 | `state.go` | Active project, sessions per agent+project, shared transcript |

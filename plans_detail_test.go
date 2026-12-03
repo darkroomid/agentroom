@@ -41,10 +41,12 @@ func TestPlansDetailPostsTheWholeDoc(t *testing.T) {
 		".agentroom/plans-announced":            "3\n4\n",
 	})
 
-	// Waiting: the whole doc as written, with the buttons.
+	// Waiting: the whole doc, formatted, with the buttons.
 	for _, text := range []string{"/plans detail 3", "/plans detail #3", "/plans detail 3 #proj", "/plans  detail  3  proj"} {
 		got := say(text)
-		want := "[proj] 📄 #3 Return IDs · waiting for approval\n.agentroom/backlog/features/3-ids.md\n\n" + strings.TrimSpace(doc)
+		want := "[proj] 📄 #3 Return IDs · waiting for approval\n.agentroom/backlog/features/3-ids.md\n\n" +
+			"<b>Return IDs</b>\n\nGoal: callers get our row IDs.\n\n<b>Acceptance criteria</b>\n\n" +
+			"1. <code>id</code> in user_certificate response.\n\n<b>Plan</b>\n\n1. Add id to both responses."
 		if len(got) != 1 || got[0] != want {
 			t.Errorf("%s:\n%q\nwant\n%q", text, got, want)
 		}
@@ -55,8 +57,8 @@ func TestPlansDetailPostsTheWholeDoc(t *testing.T) {
 
 	// Approved and done: the doc, without buttons. A done item's doc is read from docs/.
 	for id, want := range map[string]string{
-		"2": "[proj] 📄 #2 Approved one · approved\n.agentroom/backlog/features/2-a.md\n\n# Approved one\n\nQueued.",
-		"1": "[proj] 📄 #1 Built one · done\ndocs/features/1-built.md\n\n# Built one\n\nShipped.",
+		"2": "[proj] 📄 #2 Approved one · approved\n.agentroom/backlog/features/2-a.md\n\n<b>Approved one</b>\n\nQueued.",
+		"1": "[proj] 📄 #1 Built one · done\ndocs/features/1-built.md\n\n<b>Built one</b>\n\nShipped.",
 	} {
 		if got := say("/plans detail " + id); len(got) != 1 || got[0] != want || lastMarkup() != "" {
 			t.Errorf("plan %s: %q markup %q, want %q without buttons", id, got, lastMarkup(), want)

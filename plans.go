@@ -182,12 +182,12 @@ var stageNames = map[backlogStage]string{
 // A feature doc is posted in pieces of at most detailPiece bytes, so the "[project] " prefix and
 // the truncation note still fit one Telegram message, and in at most detailMessages messages.
 const (
-	detailPiece    = 3600
+	detailPiece    = 3400 // under the 3500 Post splits at, so each piece stays one message
 	detailMessages = 3
 )
 
-// postPlanDetail posts p's whole feature doc as plain text (Telegram's Markdown mode rejects the
-// stray _ * [ that docs are full of). The last message carries the buttons while p awaits approval.
+// postPlanDetail posts p's whole feature doc, formatted. The last message carries the buttons
+// while p awaits approval.
 func (r *Room) postPlanDetail(ctx context.Context, project, dir string, p itemPlan, replyTo int) {
 	if p.Doc == "" {
 		r.say(ctx, "Item #"+p.ID+" has no feature doc (its line has no link to a .md file).", replyTo)
@@ -199,7 +199,7 @@ func (r *Room) postPlanDetail(ctx context.Context, project, dir string, p itemPl
 		return
 	}
 	header := fmt.Sprintf("📄 #%s %s · %s\n%s\n\n", p.ID, p.Title, stageNames[p.Stage], p.Doc)
-	pieces := split(header+strings.TrimSpace(string(raw)), detailPiece)
+	pieces := splitMarkdown(header+strings.TrimSpace(string(raw)), detailPiece)
 	if len(pieces) > detailMessages {
 		pieces = pieces[:detailMessages]
 		pieces[detailMessages-1] += "\n\n… truncated, full doc: " + p.Doc

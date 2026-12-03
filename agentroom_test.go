@@ -41,6 +41,8 @@ type fakeTelegram struct {
 	topics     []string            // name of each createForumTopic call; topic N gets thread 900+N
 	noTopics   bool                // createForumTopic is refused (no "Manage topics" right)
 	gone       map[int]string      // thread -> the error sendMessage gets there ("thread not found", "TOPIC_CLOSED")
+	parseModes []string            // parse_mode of each sent message ("" for plain text)
+	rejectHTML bool                // sendMessage refuses parse_mode=HTML as unparsable
 }
 
 func (f *fakeTelegram) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -67,8 +69,12 @@ func (f *fakeTelegram) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `{"ok":true,"result":{"message_thread_id":%d,"name":%q,"icon_color":0}}`, 900+len(f.topics), r.FormValue("name"))
 	case strings.HasSuffix(r.URL.Path, "/getChat"):
 		fmt.Fprintf(w, `{"ok":true,"result":{"id":1,"type":"supergroup","is_forum":%t}}`, f.forum)
+	case strings.HasSuffix(r.URL.Path, "/sendMessage") && f.rejectHTML && r.FormValue("parse_mode") == "HTML":
+		w.WriteHeader(http.StatusBadRequest)
+		w.Write([]byte(`{"ok":false,"error_code":400,"description":"Bad Request: can't parse entities: unexpected end tag"}`))
 	case strings.HasSuffix(r.URL.Path, "/sendMessage"):
 		f.sent = append(f.sent, r.FormValue("text"))
+		f.parseModes = append(f.parseModes, r.FormValue("parse_mode"))
 		f.markups = append(f.markups, r.FormValue("reply_markup"))
 		var reply struct {
 			MessageID int `json:"message_id"`

@@ -49,7 +49,7 @@ func TestPlansCommandShowsOnePlanByID(t *testing.T) {
 	}
 
 	// A plan waiting for approval comes with its buttons, and only that one card is posted.
-	waiting := "[proj] 📋 Plan for #3 Return IDs (.agentroom/backlog/features/3-ids.md)\n1. Add id to both responses.\n\nApprove to let Noodle build it."
+	waiting := "[proj] 📋 Plan for #3 Return IDs (.agentroom/backlog/features/3-ids.md)\n\n1. Add id to both responses.\n\nApprove to let Noodle build it."
 	for _, text := range []string{"/plans 3", "/plans #3", "/plans 3 proj", "/plans 3 #proj", "/plans@pm_bot 3"} {
 		before := sent()
 		got, markup := say(text)
@@ -66,8 +66,8 @@ func TestPlansCommandShowsOnePlanByID(t *testing.T) {
 
 	// Approved and built plans are shown as they stand, without buttons.
 	for id, want := range map[string]string{
-		"2": "[proj] 📋 Plan for #2 Approved one (.agentroom/backlog/features/2-a.md)\n1. Do a.\n\n✅ Approved: Noodle builds it on its next cycle.",
-		"1": "[proj] 📋 Plan for #1 Built one (docs/features/1-built.md)\n1. Build it.\n\n✔️ Done: built and committed.",
+		"2": "[proj] 📋 Plan for #2 Approved one (.agentroom/backlog/features/2-a.md)\n\n1. Do a.\n\n✅ Approved: Noodle builds it on its next cycle.",
+		"1": "[proj] 📋 Plan for #1 Built one (docs/features/1-built.md)\n\n1. Build it.\n\n✔️ Done: built and committed.",
 	} {
 		got, markup := say("/plans " + id)
 		if got != want {

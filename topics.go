@@ -149,11 +149,12 @@ func (r *Room) postIn(ctx context.Context, agent, project, text string, buttons 
 	if replyTo == 0 {
 		thread = r.projectTopic(ctx, project)
 	}
-	tagged := func(thread int) string {
+	tagged := func(thread int) outgoing {
+		o := outgoing{tag: "[" + project + "] ", text: text, markdown: true}
 		if thread != 0 && thread == r.state.Topic(project) {
-			return text
+			o.tag = ""
 		}
-		return "[" + project + "] " + text
+		return o
 	}
 	id, err := r.sendIn(ctx, agent, thread, tagged(thread), buttons, replyTo)
 	if err == nil || replyTo != 0 || thread == 0 {

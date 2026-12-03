@@ -14,7 +14,7 @@ Messages are text only. agentroom adds Approve/Reject itself, to its own card fo
 is holding for review, so never ask for buttons.
 
 Rules:
-- Plain text, under ~1500 characters. Link to files instead of pasting long logs.
+- Under ~1500 characters. Markdown shows formatted (bold, italic, `code`, code blocks, lists, links); tables show as monospace, so prefer lists. Link to files instead of pasting long logs.
 - One message per milestone. Don't post every small step.
 - If AGENTROOM_OUTBOX is not set, skip posting and mention it in your commit message.
 
