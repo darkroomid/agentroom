@@ -27,6 +27,8 @@ type fakePage struct {
 	title   string
 	version int
 	adf     string
+	status  int // when set, answer with this status and body instead of the page
+	errBody string
 }
 
 func (f *fakeConfluence) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -38,6 +40,11 @@ func (f *fakeConfluence) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p, found := f.pages[id]
 	if !ok || !found {
 		http.NotFound(w, r)
+		return
+	}
+	if p.status != 0 {
+		w.WriteHeader(p.status)
+		w.Write([]byte(p.errBody))
 		return
 	}
 	json.NewEncoder(w).Encode(map[string]any{
@@ -144,6 +151,35 @@ func TestPRDCommandsMirrorConfluencePages(t *testing.T) {
 	}
 	if h.prompts() != "" {
 		t.Errorf("/prd called Claude:\n%s", h.prompts())
+	}
+}
+
+func TestPRDErrorsSayWhyConfluenceRefused(t *testing.T) {
+	h := newHarness(t)
+	h.room.cfg.AllowedUsers = []int64{7}
+	srv := httptest.NewServer(&fakeConfluence{pages: map[string]fakePage{
+		"1": {status: 401, errBody: `{"code":401,"message":"Unauthorized; scope does not match"}`},
+		"2": {status: 401, errBody: `<!doctype html><title>HTTP Status 401</title>`},
+		"3": {status: 403, errBody: `{"message":"Page is restricted"}`},
+	}})
+	t.Cleanup(srv.Close)
+	t.Setenv("CONFLUENCE_URL", srv.URL+"/wiki")
+	t.Setenv("CONFLUENCE_USERNAME", "me@yourco.com")
+	t.Setenv("CONFLUENCE_API_TOKEN", "tok")
+	say := func(text string) string {
+		h.room.onMessage(context.Background(), &models.Message{ID: 1, Chat: models.Chat{ID: 1},
+			From: &models.User{ID: 7, Username: "me"}, Text: text})
+		msgs := h.tg.messages()
+		return msgs[len(msgs)-1]
+	}
+	for page, want := range map[string]string{
+		"1": "❌ Page 1: Confluence refused the credentials (Unauthorized; scope does not match). CONFLUENCE_USERNAME must be",
+		"2": "❌ Page 2: Confluence refused the credentials. CONFLUENCE_USERNAME must be",
+		"3": "❌ Page 3: no permission to read this page (Page is restricted)",
+	} {
+		if got := say("/prd add " + page); !strings.HasPrefix(got, want) {
+			t.Errorf("page %s: %q, want it to start with %q", page, got, want)
+		}
 	}
 }
 

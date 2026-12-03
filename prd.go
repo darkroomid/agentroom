@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -69,12 +70,16 @@ func (c *confluence) page(ctx context.Context, id string) (prdPage, error) {
 	defer resp.Body.Close()
 	switch resp.StatusCode {
 	case http.StatusOK:
-	case http.StatusUnauthorized, http.StatusForbidden:
-		return prdPage{}, errors.New("Confluence refused the credentials")
+	case http.StatusUnauthorized:
+		return prdPage{}, errors.New("Confluence refused the credentials" + confluenceReason(resp) +
+			". CONFLUENCE_USERNAME must be your Atlassian account email and CONFLUENCE_API_TOKEN a token" +
+			" made with \"Create API token\", not \"Create API token with scopes\"")
+	case http.StatusForbidden:
+		return prdPage{}, errors.New("no permission to read this page" + confluenceReason(resp))
 	case http.StatusNotFound:
 		return prdPage{}, errors.New("not found (deleted, or no access)")
 	default:
-		return prdPage{}, fmt.Errorf("Confluence answered %s", resp.Status)
+		return prdPage{}, fmt.Errorf("Confluence answered %s%s", resp.Status, confluenceReason(resp))
 	}
 	var p struct {
 		ID      string `json:"id"`
@@ -104,6 +109,18 @@ func (c *confluence) page(ctx context.Context, id string) (prdPage, error) {
 		base = c.base
 	}
 	return prdPage{ID: p.ID, Title: p.Title, URL: base + p.Links.WebUI, Version: p.Version.Number, Body: body}, nil
+}
+
+// confluenceReason is the "message" of an error answer, e.g. ` ("Unauthorized; scope does not
+// match")`, or "" when the answer has none (the site answers a bad login with an HTML page).
+func confluenceReason(resp *http.Response) string {
+	var e struct {
+		Message string `json:"message"`
+	}
+	if json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&e) != nil || e.Message == "" {
+		return ""
+	}
+	return " (" + e.Message + ")"
 }
 
 var (

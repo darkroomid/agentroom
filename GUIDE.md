@@ -629,7 +629,10 @@ Confluence PRDs live as Markdown files in `<workspace_root>/.prds/`, one per pag
 Product reads Jira through an MCP server. With both set up, `/pm import PROJ-123` turns a Jira
 issue and its sub-tasks into backlog items, with goals and acceptance criteria taken from the PRD.
 
-Make an API token at <https://id.atlassian.com/manage-profile/security/api-tokens>.
+Make an API token at <https://id.atlassian.com/manage-profile/security/api-tokens> with
+**Create API token**, not "Create API token with scopes": a scoped token is refused on
+`yourco.atlassian.net`, and `/prd` answers "Confluence refused the credentials". The username
+is the email of that Atlassian account.
 
 **PRDs.** agentroom fetches pages itself (no Claude call), so give it the credentials. Add them
 to `~/.config/agentroom/env` (10.2) or export them before `go run`:
