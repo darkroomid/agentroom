@@ -37,6 +37,10 @@ type fakeTelegram struct {
 	myCommands []map[string]string // form fields of each setMyCommands call
 	answers    []string            // text of each answerCallbackQuery ("" for a silent one)
 	cleared    []string            // message_id of each editMessageReplyMarkup without reply_markup
+	forum      bool                // getChat reports Topics on
+	topics     []string            // name of each createForumTopic call; topic N gets thread 900+N
+	noTopics   bool                // createForumTopic is refused (no "Manage topics" right)
+	gone       map[int]string      // thread -> the error sendMessage gets there ("thread not found", "TOPIC_CLOSED")
 }
 
 func (f *fakeTelegram) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -52,6 +56,17 @@ func (f *fakeTelegram) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case (strings.HasSuffix(r.URL.Path, "/sendMessage") || strings.HasSuffix(r.URL.Path, "/setMyCommands")) && f.failing:
 		w.WriteHeader(http.StatusBadRequest)
 		w.Write([]byte(`{"ok":false,"error_code":400,"description":"Bad Request: boom"}`))
+	case strings.HasSuffix(r.URL.Path, "/sendMessage") && f.gone[atoi(r.FormValue("message_thread_id"))] != "":
+		w.WriteHeader(http.StatusBadRequest)
+		fmt.Fprintf(w, `{"ok":false,"error_code":400,"description":"Bad Request: %s"}`, f.gone[atoi(r.FormValue("message_thread_id"))])
+	case strings.HasSuffix(r.URL.Path, "/createForumTopic") && f.noTopics:
+		w.WriteHeader(http.StatusBadRequest)
+		w.Write([]byte(`{"ok":false,"error_code":400,"description":"Bad Request: not enough rights to create a topic"}`))
+	case strings.HasSuffix(r.URL.Path, "/createForumTopic"):
+		f.topics = append(f.topics, r.FormValue("name"))
+		fmt.Fprintf(w, `{"ok":true,"result":{"message_thread_id":%d,"name":%q,"icon_color":0}}`, 900+len(f.topics), r.FormValue("name"))
+	case strings.HasSuffix(r.URL.Path, "/getChat"):
+		fmt.Fprintf(w, `{"ok":true,"result":{"id":1,"type":"supergroup","is_forum":%t}}`, f.forum)
 	case strings.HasSuffix(r.URL.Path, "/sendMessage"):
 		f.sent = append(f.sent, r.FormValue("text"))
 		f.markups = append(f.markups, r.FormValue("reply_markup"))

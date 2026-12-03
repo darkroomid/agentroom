@@ -27,7 +27,8 @@ type State struct {
 	Sessions map[string]string `json:"sessions"`  // "agent@project" -> claude session_id
 	LastSeen map[string]int    `json:"last_seen"` // "agent@project" -> transcript index
 	Log      []Entry           `json:"log"`
-	Offset   int               `json:"offset"` // index of Log[0] in the full history
+	Offset   int               `json:"offset"`           // index of Log[0] in the full history
+	Topics   map[string]int    `json:"topics,omitempty"` // project -> its forum topic (thread ID)
 }
 
 const maxLog = 500
@@ -44,6 +45,9 @@ func LoadState(path string) *State {
 	}
 	if s.LastSeen == nil {
 		s.LastSeen = map[string]int{}
+	}
+	if s.Topics == nil {
+		s.Topics = map[string]int{}
 	}
 	s.path = path
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {

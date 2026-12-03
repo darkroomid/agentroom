@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -26,6 +27,11 @@ type Room struct {
 	topic map[int]int            // message ID -> the forum topic (thread ID) it is in
 	runs  sync.WaitGroup         // Claude runs in flight; shutdown waits for them
 	relay relay
+
+	forum            atomic.Bool // the group has Topics on: each project posts in its own topic
+	topicMu          sync.Mutex  // one topic creation at a time, so a project never gets two
+	topicFailedUntil time.Time   // creating a topic failed; don't retry before this
+	topicWarned      bool        // the group was told once why topics can't be created
 }
 
 func NewRoom(ctx context.Context, cfg *Config) (*Room, error) {
@@ -64,6 +70,7 @@ func NewRoom(ctx context.Context, cfg *Config) (*Room, error) {
 // cancelled context kills running Claude calls; Listen returns once they're gone. Noodle
 // loops keep running and are picked up again on the next start.
 func (r *Room) Listen(ctx context.Context) {
+	r.detectForum(ctx)
 	r.runs.Add(1) // the watcher starts handoffs, so the wait below covers it too
 	go func() {
 		defer r.runs.Done()
@@ -96,6 +103,7 @@ func (r *Room) onMessage(ctx context.Context, m *models.Message) {
 		return
 	}
 	if m.IsTopicMessage {
+		r.forum.Store(true)
 		r.noteTopic(m.ID, m.MessageThreadID)
 	}
 	text := strings.TrimSpace(m.Text)
@@ -110,7 +118,11 @@ func (r *Room) onMessage(ctx context.Context, m *models.Message) {
 		r.useProject(ctx, arg, m.ID)
 		return
 	case "/where":
-		r.say(ctx, "📂 Active project: "+orNone(r.state.ActiveProject()), m.ID)
+		where := "📂 Active project: " + orNone(r.state.ActiveProject())
+		if here := r.projectHere(m.ID); here != r.state.ActiveProject() {
+			where = "📂 This topic is " + here + ". Active project elsewhere: " + orNone(r.state.ActiveProject())
+		}
+		r.say(ctx, where, m.ID)
 		return
 	case "/new":
 		r.newProject(ctx, arg, m.ID)
@@ -129,7 +141,7 @@ func (r *Room) onMessage(ctx context.Context, m *models.Message) {
 		return
 	}
 
-	project := r.state.ActiveProject()
+	project := r.projectHere(m.ID)
 	if mt := projectTag.FindStringSubmatch(text); mt != nil {
 		if _, err := r.cfg.ProjectDir(mt[1]); err == nil {
 			project = mt[1]
@@ -255,7 +267,7 @@ func (r *Room) noodleCmd(ctx context.Context, arg string, replyTo int) {
 	action, name, _ := strings.Cut(arg, " ")
 	name = strings.TrimSpace(name)
 	if name == "" {
-		name = r.state.ActiveProject()
+		name = r.projectHere(replyTo)
 	}
 	if name == "" {
 		r.say(ctx, "No active project. Use /use <name> first.", replyTo)
@@ -345,7 +357,7 @@ func (r *Room) runAgent(ctx context.Context, agent, project string, replyTo int,
 	}
 	defer lock.Unlock()
 
-	stopTyping := r.typing(ctx, agent)
+	stopTyping := r.typing(ctx, agent, r.threadOf(replyTo))
 	defer stopTyping()
 
 	a := r.cfg.Agents[agent]
@@ -402,14 +414,15 @@ func (r *Room) say(ctx context.Context, text string, replyTo int) {
 	r.Send(ctx, r.cfg.Listener, text, nil, replyTo)
 }
 
-// Post sends a message as an agent, tagged with its project, and records it in the
-// transcript once Telegram accepted it. It returns the ID of the first message it sent.
+// Post sends a message as an agent, tagged with its project (in the project's topic, if the
+// group has Topics), and records it in the transcript once Telegram accepted it. It returns
+// the ID of the first message it sent.
 func (r *Room) Post(ctx context.Context, agent, project, text string, buttons [][]models.InlineKeyboardButton, replyTo int) (int, error) {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return 0, nil
 	}
-	id, err := r.Send(ctx, agent, "["+project+"] "+text, buttons, replyTo)
+	id, err := r.postIn(ctx, agent, project, text, buttons, replyTo)
 	if err != nil {
 		return 0, err
 	}
@@ -422,13 +435,15 @@ func (r *Room) Post(ctx context.Context, agent, project, text string, buttons []
 // returns the first chunk's message ID, which is what a reply to this post points at.
 // A reply to a message in a forum topic goes to that topic.
 func (r *Room) Send(ctx context.Context, agent, text string, buttons [][]models.InlineKeyboardButton, replyTo int) (int, error) {
+	return r.sendIn(ctx, agent, r.threadOf(replyTo), text, buttons, replyTo)
+}
+
+// sendIn is Send into forum topic topic (0 for General).
+func (r *Room) sendIn(ctx context.Context, agent string, topic int, text string, buttons [][]models.InlineKeyboardButton, replyTo int) (int, error) {
 	b := r.bots[agent]
 	if b == nil {
 		b, agent = r.bots[r.cfg.Listener], r.cfg.Listener
 	}
-	r.mu.Lock()
-	topic := r.topic[replyTo]
-	r.mu.Unlock()
 	chunks := split(text, 3900)
 	first := 0
 	for i, c := range chunks {
@@ -465,14 +480,14 @@ func (r *Room) noteTopic(msg, topic int) {
 	r.topic[msg] = topic
 }
 
-func (r *Room) typing(ctx context.Context, agent string) func() {
+func (r *Room) typing(ctx context.Context, agent string, thread int) func() {
 	ctx, cancel := context.WithCancel(ctx)
 	go func() {
 		t := time.NewTicker(4 * time.Second)
 		defer t.Stop()
 		for {
 			_, _ = r.bots[agent].SendChatAction(ctx, &bot.SendChatActionParams{
-				ChatID: r.cfg.ChatID, Action: models.ChatActionTyping})
+				ChatID: r.cfg.ChatID, MessageThreadID: thread, Action: models.ChatActionTyping})
 			select {
 			case <-ctx.Done():
 				return

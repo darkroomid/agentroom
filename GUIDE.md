@@ -134,9 +134,14 @@ leftover `<…>` placeholder, extra slash or whitespace).
 ## 3. Create the group and get IDs
 
 1. Create a group; add yourself and all three bots.
-2. **Topics are optional.** An agent answers in the topic you asked in, but outbox posts and plan
-   and review announcements land in "General".
-3. Make the **PM bot an admin**.
+2. **Topics are optional, and give each project a topic of its own.** Turn them on in the
+   group's settings and agentroom creates a topic named after each project the first time it
+   posts for it. That project's plan and review cards, QA reports and outbox posts go there.
+   A message you write in a project's topic is about that project, so you need no `#project`
+   or `/use` there. Without Topics everything stays in one chat, tagged `[project]`.
+3. Make the **PM bot an admin**. With Topics on, give it the **Manage topics** right too, or
+   it can't create the project topics. It then says so once in General and posts there until
+   it can.
 4. **Only now**, send a test message in the group and fetch updates
    (agentroom must *not* be running, or it will consume them):
    ```sh
@@ -817,8 +822,12 @@ prefixed with `[project]`.
   In a group with Topics on, Telegram marks each message in a topic as a reply to the topic's
   first message. agentroom ignores that mark, so a plain message in a topic goes to
   `default_agent`. An agent posts its answer in the topic of the message it replies to, so the
-  answer and any handoff it starts stay in your topic. Outbox posts and plan and review
-  announcements reply to no message, so they go to "General".
+  answer and any handoff it starts stay in your topic. Posts that reply to no message (outbox
+  posts, plan and review cards, results of an Approve tap) go to their project's topic.
+- **In a project's topic, that project is the one you're working on.** Agents, `/todos`,
+  `/plans`, `/noodle` and `/where` use it instead of the active project; a `#project` tag still
+  wins. agentroom keeps each project's topic in `.agentroom/state.json`. If you delete a topic
+  it creates a new one on the next post; if you close one, posts for it go to General.
 - **Agents can hand a question to each other.** When an agent's reply @mentions another agent's
   bot, agentroom runs that agent next, with the reply in its new messages. Telegram never shows
   one bot's messages to another, so agentroom passes them on itself. An agent that mentions
