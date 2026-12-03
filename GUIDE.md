@@ -801,12 +801,14 @@ an account, so each agent starts a fresh session there on its next message.
 
 | Command | Does |
 |---|---|
+| `/menu` | Put the command keys at the bottom of the chat (see Buttons below) |
 | `/projects` | List projects (▶ = active, shows which have Noodle running) |
 | `/use <name>` | Switch active project. Inside a topic: link that topic to `<name>` |
 | `/where` | Show active project |
 | `/new <name>` | Create folder + `git init` + `docs/features/`, switch to it |
 | `/noodle start` · `/noodle stop [name]` | Run/stop the Noodle loop for a project |
 | `/todos [name]` | Show the backlog grouped as awaiting approval, queued and done |
+| `/plans [name]` | The plans waiting for approval, each with Plan, Docs and Write spec buttons |
 | `/plans <id> [name]` | Show plan `<id>` at any stage; Approve/Change buttons only while it waits for approval |
 | `/plans detail <id> [name]` | Item `<id>`'s plan, TRD and TSD, each as an HTML file with a button per section that posts just that section; the Confluence PRDs they cite; Approve/Change while it waits |
 | `/spec <id> [name]` | The engineer writes, or redoes, item `<id>`'s TRD and TSD; a card already posted is posted again with them |
@@ -817,6 +819,34 @@ an account, so each agent starts a fresh session there on its next message.
 
 Each agent keeps a **separate session per project**; contexts never mix. Every agent message is
 prefixed with `[project]`.
+
+### Buttons
+
+`/menu` (or `/start`) puts six keys at the bottom of the chat, in place of the phone keyboard
+until you hide it with the keyboard icon in the message box:
+
+```
+[ 📋 Todos ]    [ 🗂 Plans ]  [ 🍜 Noodle ]
+[ 📁 Projects ] [ 📍 Where ]  [ 📄 PRDs ]
+```
+
+A key sends its label, and agentroom runs the command it stands for, for the project of the
+topic you're in (else the active one). The answers then carry buttons for what you'd type next:
+
+| Answer | Buttons |
+|---|---|
+| Todos | `📄 #12` per item not built yet: its plan, TRD and TSD |
+| Plans | per waiting plan: `📋 #12 Plan` (steps, Approve, Change), `📄 Docs`, `📐 Write spec` while it has none |
+| A plan card | Approve, Change, `📄 Docs`, and `📐 Write spec` while it has none |
+| Projects | `▶️ <name>` per project: switch to it, or in a topic link the topic |
+| Noodle | `▶️ Start` or `⏹ Stop` |
+| Where | `🧹 Reset <agent>` per agent |
+| PRDs | `🔄 Sync all`, `🗑 <page>` per page |
+
+A button runs exactly the typed command (its data is `run:<project>:<token>`, such as
+`run:s3gate:detail.12` for `/plans detail 12 s3gate`), so typing still works the same. Stop,
+Reset and Remove ask "Sure?" first. Taps check the allowed users like messages do, and an old
+button acts on things as they are now. Only `/new <name>` and `/prd add <url>` need typing.
 
 ### Long docs
 
@@ -1104,6 +1134,7 @@ it came from.
 | `prd.go` · `adf.go` | `/prd`: mirrors Confluence pages into `.prds/`, converting their ADF body to Markdown |
 | `telegram_html.go` | Renders agents' Markdown as the HTML Telegram formats |
 | `techspec.go` · `skills/tech-spec/` | The engineer writes each plan's TRD and TSD before its card goes up; `/spec` |
+| `taps.go` | `/menu`'s bottom keys, and the buttons on answers that run a command (`run:<project>:<token>`) |
 | `docview.go` | `/plans detail`: plan, TRD and TSD as HTML files, section buttons, cited PRD links |
 | `topics.go` | One forum topic per project, and which project a topic is |
 | `relay.go` | Agent-to-agent handoffs, their guards, and read-only tools for those turns |

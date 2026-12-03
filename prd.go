@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/go-telegram/bot/models"
 )
 
 // A PRD is a Confluence page mirrored as Markdown in <workspace_root>/.prds/<id>-<slug>.md.
@@ -245,7 +247,19 @@ func (r *Room) prdCmd(ctx context.Context, arg string, replyTo int) {
 	var reply string
 	switch sub {
 	case "":
-		reply = listPRDs(dir)
+		var buttons []models.InlineKeyboardButton
+		files, _ := readPRDs(dir)
+		if len(files) > 0 {
+			b, _ := tap("🔄 Sync all", "-", "prdsync")
+			buttons = append(buttons, b)
+		}
+		for _, f := range files {
+			if b, ok := tap("🗑 "+sectionLabel(f.Title), "-", "prdrm."+f.ID); ok {
+				buttons = append(buttons, b)
+			}
+		}
+		r.sayWith(ctx, listPRDs(dir), tapRows(2, buttons...), replyTo)
+		return
 	case "add":
 		reply = r.addPRD(ctx, dir, rest)
 	case "sync":

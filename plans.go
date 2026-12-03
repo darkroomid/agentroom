@@ -160,7 +160,8 @@ func (r *Room) postPlan(ctx context.Context, project, dir string, p itemPlan, re
 		b.WriteString("\n\n" + line)
 	}
 	b.WriteString("\n\n" + planFooters[p.Stage])
-	if _, err := r.Post(ctx, "product", project, b.String(), planButtons(project, p), replyTo); err != nil {
+	buttons := append(planButtons(project, p), r.planTaps(project, dir, p)...)
+	if _, err := r.Post(ctx, "product", project, b.String(), buttons, replyTo); err != nil {
 		return // not announced; try again after the next run
 	}
 	if p.Stage != stageAwaiting || readLines(announcedPath(dir))[p.ID] {
@@ -212,6 +213,16 @@ func (r *Room) plansCmd(ctx context.Context, arg string, replyTo int) {
 		usage = "Usage: /plans detail <id> [#project], e.g. /plans detail 3"
 	}
 	m := itemNumber.FindStringSubmatch(first)
+	if m == nil && !detail {
+		if project := strings.TrimPrefix(first, "#"); rest == "" {
+			if _, err := r.cfg.ProjectDir(project); first == "" || err == nil {
+				if name, dir, ok := r.commandProject(ctx, project, project, replyTo); ok {
+					r.waitingPlans(ctx, name, dir, replyTo)
+				}
+				return
+			}
+		}
+	}
 	if m == nil {
 		r.say(ctx, usage, replyTo)
 		return

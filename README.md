@@ -9,12 +9,18 @@ Telegram group ⇄ Claude Code (pstack) ⇄ Noodle, across every repo in one wor
 
 ## Chat commands
 
+Send `/menu` once: the commands become keys at the bottom of the chat (Todos, Plans, Noodle,
+Projects, Where, PRDs), and their answers carry buttons for the next step (a project to switch
+to, an item's docs, Start/Stop, Write spec, Reset). Only `/new` and `/prd add` still need typing.
+
+    /menu                  put the command keys at the bottom of the chat
     /projects              list folders in workspace_root (▶ = active, noodle status)
     /use <name>            switch the active project; inside a topic, link that topic to <name>
     /where                 show the active project
     /new <name>            create a folder (git init, docs/features/) and switch to it
     /noodle start|stop [name]   run or stop the Noodle loop for a project
     /todos [name]          show the backlog: awaiting approval, queued, done
+    /plans [name]          the plans waiting for approval, each with Plan, Docs and Write spec buttons
     /plans <id> [name]     show plan <id>; with Approve/Change buttons only while it waits for approval
     /plans detail <id> [name]   item <id>'s plan, TRD and TSD as HTML files, a button per section, the PRDs they cite
     /spec <id> [name]      the engineer writes (or redoes) item <id>'s TRD and TSD

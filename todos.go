@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/go-telegram/bot/models"
 )
 
 // A project's backlog is two todos files in one format. Items not built yet live in the
@@ -177,6 +179,12 @@ func (r *Room) todosCmd(ctx context.Context, arg, text string, replyTo int) {
 	case err != nil:
 		r.say(ctx, "❌ Couldn't read "+name+"'s backlog: "+err.Error(), replyTo)
 	default:
-		r.say(ctx, formatBacklog(name, items), replyTo)
+		var buttons []models.InlineKeyboardButton
+		for _, it := range items {
+			if t, ok := tap("📄 #"+it.ID, name, "detail."+it.ID); ok && it.Stage != stageDone && len(buttons) < 16 {
+				buttons = append(buttons, t)
+			}
+		}
+		r.sayWith(ctx, formatBacklog(name, items), tapRows(4, buttons...), replyTo)
 	}
 }

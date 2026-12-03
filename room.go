@@ -109,6 +109,9 @@ func (r *Room) onMessage(ctx context.Context, m *models.Message) {
 		r.learnTopic(m)
 	}
 	text := strings.TrimSpace(m.Text)
+	if c, ok := menuCommand(text); ok { // a key of the bottom keyboard
+		text = c
+	}
 	if r.command(ctx, text, m.ID) {
 		return
 	}
@@ -178,6 +181,8 @@ func (r *Room) command(ctx context.Context, text string, replyTo int) bool {
 		r.specCmd(ctx, arg, replyTo)
 	case "/reset":
 		r.resetCmd(ctx, arg, text, replyTo)
+	case "/menu", "/start":
+		r.showMenu(ctx, replyTo)
 	default:
 		return false
 	}
@@ -248,25 +253,40 @@ func (r *Room) listProjects(ctx context.Context, replyTo int) {
 		}
 		b.WriteString(mark + p + flags + "\n")
 	}
-	b.WriteString("\n/use <name> to switch · #name in a message to target one project once")
-	r.say(ctx, b.String(), replyTo)
+	b.WriteString("\nTap one, or /use <name>, to switch · #name in a message to target one project once")
+	var buttons []models.InlineKeyboardButton
+	for _, p := range r.cfg.Projects() {
+		if t, ok := tap("▶️ "+p, p, "use"); ok {
+			buttons = append(buttons, t)
+		}
+	}
+	r.sayWith(ctx, b.String(), tapRows(2, buttons...), replyTo)
 }
 
 // where answers /where: the project of the topic it was asked in, else the active project.
 func (r *Room) where(ctx context.Context, msg int) {
 	active := orNone(r.state.ActiveProject())
 	thread := r.threadOf(msg)
-	switch here := r.projectHere(msg); {
+	here := r.projectHere(msg)
+	var text string
+	switch {
 	case thread == 0:
-		r.say(ctx, "📂 Active project: "+active, msg)
+		text = "📂 Active project: " + active
 	case r.state.TopicProject(thread) == "":
-		r.say(ctx, "📂 This topic isn't linked to a project, so the active project applies: "+active+
-			"\n/use <project> here links it.", msg)
+		text = "📂 This topic isn't linked to a project, so the active project applies: " + active +
+			"\n/use <project> here links it."
 	case here == r.state.ActiveProject():
-		r.say(ctx, "📂 This topic is "+here+".", msg)
+		text = "📂 This topic is " + here + "."
 	default:
-		r.say(ctx, "📂 This topic is "+here+". Active project elsewhere: "+active, msg)
+		text = "📂 This topic is " + here + ". Active project elsewhere: " + active
 	}
+	var buttons []models.InlineKeyboardButton
+	for _, name := range r.agentNames() {
+		if t, ok := tap("🧹 Reset "+name, here, "reset."+name); ok && here != "" {
+			buttons = append(buttons, t)
+		}
+	}
+	r.sayWith(ctx, text, tapRows(3, buttons...), msg)
 }
 
 // useProject answers /use. In a topic it links that topic to the project; elsewhere it
@@ -332,11 +352,14 @@ func (r *Room) noodleCmd(ctx context.Context, arg string, replyTo int) {
 		}
 		r.say(ctx, "🛑 Stopping Noodle for "+name+".", replyTo)
 	default:
-		state := "stopped"
+		state, b, _ := "stopped", models.InlineKeyboardButton{}, false
 		if r.loops.Running(name) {
 			state = "running"
+			b, _ = tap("⏹ Stop", name, "stop")
+		} else {
+			b, _ = tap("▶️ Start", name, "start")
 		}
-		r.say(ctx, "🍜 Noodle for "+name+": "+state+"\n/noodle start|stop [project]", replyTo)
+		r.sayWith(ctx, "🍜 Noodle for "+name+": "+state+"\n/noodle start|stop [project]", [][]models.InlineKeyboardButton{{b}}, replyTo)
 	}
 }
 
@@ -602,6 +625,10 @@ func (r *Room) onButton(ctx context.Context, receiver *bot.Bot, q *models.Callba
 		return
 	}
 	action, project, id := parts[0], parts[1], parts[2]
+	if action == "run" {
+		r.onTap(ctx, receiver, q, project, id)
+		return
+	}
 	dir, err := r.cfg.ProjectDir(project)
 	if err != nil {
 		return

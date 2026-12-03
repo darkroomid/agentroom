@@ -42,9 +42,20 @@ func TestPlansCommandShowsOnePlanByID(t *testing.T) {
 		".agentroom/plans-announced":           "3\n4\n",
 	})
 
-	for _, text := range []string{"/plans", "/plans please", "/plans proj"} {
-		if got, _ := say(text); got != "Usage: /plans <id> [#project], e.g. /plans 3. Whole doc: /plans detail <id>" {
+	if got, _ := say("/plans please"); got != "Usage: /plans <id> [#project], e.g. /plans 3. Whole doc: /plans detail <id>" {
+		t.Errorf("/plans please: %q", got)
+	}
+	// Without an item: the plans waiting for approval, each with its Plan and Docs buttons.
+	for _, text := range []string{"/plans", "/plans proj", "/plans #proj"} {
+		got, markup := say(text)
+		if got != "🗂 Waiting for approval in proj:\n#3 Return IDs\n#4 Other plan\n\nTap Plan for its steps and Approve, Docs for the plan, TRD and TSD." {
 			t.Errorf("%s: %q", text, got)
+		}
+		for _, want := range []string{`"text":"📋 #3 Plan","callback_data":"run:proj:plan.3"`, `"text":"📄 Docs","callback_data":"run:proj:detail.3"`,
+			`"callback_data":"run:proj:plan.4"`} {
+			if !strings.Contains(markup, want) {
+				t.Errorf("%s: buttons lack %s: %s", text, want, markup)
+			}
 		}
 	}
 
@@ -64,7 +75,7 @@ func TestPlansCommandShowsOnePlanByID(t *testing.T) {
 		}
 	}
 
-	// Approved and built plans are shown as they stand, without buttons.
+	// Approved and built plans are shown as they stand, with only their Docs button.
 	for id, want := range map[string]string{
 		"2": "[proj] 📋 Plan for #2 Approved one (.agentroom/backlog/features/2-a.md)\n\n1. Do a.\n\n✅ Approved: Noodle builds it on its next cycle.",
 		"1": "[proj] 📋 Plan for #1 Built one (docs/features/1-built.md)\n\n1. Build it.\n\n✔️ Done: built and committed.",
@@ -73,7 +84,7 @@ func TestPlansCommandShowsOnePlanByID(t *testing.T) {
 		if got != want {
 			t.Errorf("plan %s:\n%s\nwant\n%s", id, got, want)
 		}
-		if markup != "" {
+		if markup != `{"inline_keyboard":[[{"text":"📄 Docs","callback_data":"run:proj:detail.`+id+`"}]]}` {
 			t.Errorf("plan %s has buttons: %s", id, markup)
 		}
 	}
@@ -94,7 +105,7 @@ func TestPlansCommandShowsOnePlanByID(t *testing.T) {
 	// Once approved, plan 3 is still shown, now without buttons.
 	h.room.onButton(ctx, h.room.bots["product"], &models.CallbackQuery{ID: "cb", From: models.User{ID: 7, Username: "me"}, Data: "plan-ok:proj:3"})
 	got, markup := say("/plans 3")
-	if !strings.HasSuffix(got, "\n\n✅ Approved: Noodle builds it on its next cycle.") || markup != "" {
+	if !strings.HasSuffix(got, "\n\n✅ Approved: Noodle builds it on its next cycle.") || strings.Contains(markup, "plan-ok") {
 		t.Errorf("after approving:\n%s\nmarkup %q", got, markup)
 	}
 	if h.prompts() != "" {
