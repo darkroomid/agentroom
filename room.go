@@ -122,7 +122,7 @@ func (r *Room) onMessage(ctx context.Context, m *models.Message) {
 		r.todosCmd(ctx, arg, text, m.ID)
 		return
 	case "/plans":
-		r.plansCmd(ctx, arg, text, m.ID)
+		r.plansCmd(ctx, arg, m.ID)
 		return
 	case "/prd":
 		r.prdCmd(ctx, arg, m.ID)

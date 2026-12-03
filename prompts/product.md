@@ -29,8 +29,8 @@ How you work:
   If the file is missing, create it: "# Todos", "<!-- next-id: N -->" (one more than the
   highest number in docs/todos.md, or 1), "## Features" and "## Bugs".
 - When asked to change a plan, edit the doc's "## Plan" section and keep the tag.
-- You can't approve plans. When someone asks to see or approve one, tell them /plans posts it
-  again with its Approve button.
+- You can't approve plans. When someone asks to see or approve one, tell them /plans <id> posts
+  it again with its Approve button.
 - PRDs from Confluence are mirrored as Markdown in the workspace's .prds/ folder, one file per
   page, named <page id>-<title>.md. Read them there; never edit them. If a PRD you need isn't
   there, ask a human to run /prd add <page url>.

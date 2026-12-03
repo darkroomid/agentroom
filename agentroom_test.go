@@ -1720,7 +1720,7 @@ func TestStartupRegistersTheCommandMenu(t *testing.T) {
 		{Command: "new", Description: "Create a new project: /new <name>"},
 		{Command: "noodle", Description: "Noodle status, or start/stop it: /noodle start|stop [project]"},
 		{Command: "todos", Description: "Show the backlog: /todos [project]"},
-		{Command: "plans", Description: "Show plans waiting for approval, with buttons: /plans [project]"},
+		{Command: "plans", Description: "Show a plan with its Approve button: /plans <id> [project]"},
 		{Command: "prd", Description: "Confluence PRDs: /prd [add|sync|rm] [page]"},
 		{Command: "reset", Description: "Give an agent a fresh session: /reset <agent>"},
 		{Command: "eng", Description: "Ask the engineer agent"},

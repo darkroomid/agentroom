@@ -133,21 +133,31 @@ func (r *Room) postPlan(ctx context.Context, project, dir string, p pendingPlan,
 	}
 }
 
-// plansCmd answers /plans [project]: every plan still waiting for approval, posted again with
-// its buttons, so a card that scrolled away (or was never seen) can still be approved.
-func (r *Room) plansCmd(ctx context.Context, arg, text string, replyTo int) {
-	name, dir, ok := r.commandProject(ctx, arg, text, replyTo)
+var itemNumber = regexp.MustCompile(`^#?([0-9]+)$`)
+
+// plansCmd answers /plans <id> [project]: that plan, posted again with its buttons if it's still
+// waiting for approval, so a card that scrolled away (or was never seen) can still be approved.
+// The project comes from the words after the id, so "#3" is the item, not a project tag.
+func (r *Room) plansCmd(ctx context.Context, arg string, replyTo int) {
+	first, rest, _ := strings.Cut(arg, " ")
+	m := itemNumber.FindStringSubmatch(first)
+	if m == nil {
+		r.say(ctx, "Usage: /plans <id> [#project], e.g. /plans 3", replyTo)
+		return
+	}
+	rest = strings.TrimSpace(rest)
+	name, dir, ok := r.commandProject(ctx, rest, rest, replyTo)
 	if !ok {
 		return
 	}
-	plans := pendingPlans(dir)
-	if len(plans) == 0 {
-		r.say(ctx, "📋 No plans in "+name+" are waiting for approval.", replyTo)
-		return
+	for _, p := range pendingPlans(dir) {
+		if p.ID == m[1] {
+			r.postPlan(ctx, name, dir, p, replyTo)
+			return
+		}
 	}
-	for _, p := range plans {
-		r.postPlan(ctx, name, dir, p, replyTo)
-	}
+	r.say(ctx, "📋 Plan #"+m[1]+" in "+name+" isn't waiting for approval (approved, done, or not in "+
+		".agentroom/backlog/todos.md). /todos shows the backlog.", replyTo)
 }
 
 // onPlanButton applies a plan decision. Approve removes #awaiting-approval from the item's

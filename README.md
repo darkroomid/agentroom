@@ -14,7 +14,7 @@ Telegram group ⇄ Claude Code (pstack) ⇄ Noodle, across every repo in one wor
     /new <name>            create a folder (git init, docs/features/) and switch to it
     /noodle start|stop [name]   run or stop the Noodle loop for a project
     /todos [name]          show the backlog: awaiting approval, queued, done
-    /plans [name]          post every plan waiting for approval again, with its Approve button
+    /plans <id> [name]     post plan <id> again, with its Approve button, if it is waiting for approval
     /prd [add|sync|rm] [page]   mirror Confluence PRDs as Markdown in workspace_root/.prds/
     /pm /eng /qa <text>    talk to an agent about the active project (names set by `command:` in config.yaml)
     #name                  anywhere in a message: target that project for this message only
