@@ -34,6 +34,8 @@ agents:
     # Product writes only the pending backlog; docs/ changes only in the commit that builds an item.
     allowed_tools: "Read,Grep,Glob,Skill,Edit(.agentroom/backlog/**),Write(.agentroom/backlog/**),Bash(noodle:*)"
     # add_dirs: ["/home/you/workspace/.shared-specs"]   # then allow Edit(//home/you/workspace/.shared-specs/**)
+    # Jira and Confluence PRDs (GUIDE 9.1): add_dirs: ["/home/you/workspace/.prds"] and append to allowed_tools
+    #   mcp__atlassian__jira_get_issue,mcp__atlassian__jira_search,mcp__atlassian__confluence_search
   engineer:
     token_env: TG_ENGINEER_TOKEN
     username: team_eng_bot

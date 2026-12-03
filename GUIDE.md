@@ -623,6 +623,75 @@ Limits:
   write to `~/workspace`.
 - These rules apply to the chat agents. Noodle's coding agents follow Noodle's settings.
 
+### 9.1 Jira and Confluence (optional)
+
+Confluence PRDs live as Markdown files in `<workspace_root>/.prds/`, one per page, and
+Product reads Jira through an MCP server. With both set up, `/pm import PROJ-123` turns a Jira
+issue and its sub-tasks into backlog items, with goals and acceptance criteria taken from the PRD.
+
+Make an API token at <https://id.atlassian.com/manage-profile/security/api-tokens>.
+
+**PRDs.** agentroom fetches pages itself (no Claude call), so give it the credentials. Add them
+to `~/.config/agentroom/env` (10.2) or export them before `go run`:
+
+```sh
+CONFLUENCE_URL=https://yourco.atlassian.net/wiki
+CONFLUENCE_USERNAME=you@yourco.com
+CONFLUENCE_API_TOKEN=<token>
+```
+
+| Command | Does |
+|---|---|
+| `/prd` | List the tracked PRDs with their Confluence version and last sync |
+| `/prd add <page url or id>` | Fetch a page into `.prds/<id>-<title>.md` |
+| `/prd sync [page]` | Refresh every PRD (or one); only pages whose version moved are rewritten |
+| `/prd rm <page>` | Stop tracking a page and delete its file |
+
+The files are the list: each one's front matter holds `confluence_id`, `title`, `url`,
+`version` and `synced`. The page body comes from Confluence as Atlassian Document Format and is
+converted to Markdown: headings, lists, task lists, tables, code, panels, expands and links
+keep their shape; images become `[attachment: name]` and macros `[Confluence macro: key]`.
+The mirror is read-only: sync overwrites local edits, so change the page in Confluence. A page
+that fails to sync keeps its last good file.
+
+Let the agents read the folder:
+
+```yaml
+  product:
+    add_dirs: ["/home/you/workspace/.prds"]
+```
+
+**Jira.** Product reads issues through the
+[mcp-atlassian](https://github.com/sooperset/mcp-atlassian) MCP server, read-only. Install
+[uv](https://docs.astral.sh/uv/) on the VM (the server runs with `uvx`), then add the server to
+the account the project runs on (10.3):
+
+```sh
+CLAUDE_CONFIG_DIR=~/.claude-work claude mcp add --scope user atlassian \
+  -e JIRA_URL=https://yourco.atlassian.net \
+  -e JIRA_USERNAME=you@yourco.com -e JIRA_API_TOKEN=<token> \
+  -e CONFLUENCE_URL=https://yourco.atlassian.net/wiki \
+  -e CONFLUENCE_USERNAME=you@yourco.com -e CONFLUENCE_API_TOKEN=<token> \
+  -e READ_ONLY_MODE=true \
+  -e ENABLED_TOOLS=jira_get_issue,jira_search,confluence_search \
+  -- uvx mcp-atlassian
+```
+
+`READ_ONLY_MODE` turns off every write and `ENABLED_TOOLS` hides the server's other tools;
+`confluence_search` lets Product find a PRD that isn't mirrored yet. The token ends up in that
+account's `.claude.json`, so keep the folder private. To limit what the agents can see, add
+`-e JIRA_PROJECTS_FILTER=PROJ`. Then allow the tools (Claude Code names them
+`mcp__<server>__<tool>`):
+
+```yaml
+  product:
+    allowed_tools: "...,mcp__atlassian__jira_get_issue,mcp__atlassian__jira_search,mcp__atlassian__confluence_search"
+```
+
+Check it: `CLAUDE_CONFIG_DIR=~/.claude-work claude mcp list` should show `atlassian`
+connected. A turn one agent hands to another loads only the account's user settings (11), so
+check that the server is there too before relying on it in a handoff.
+
 ---
 
 ## 10. Run it
@@ -726,6 +795,7 @@ an account, so each agent starts a fresh session there on its next message.
 | `/pm …` · `/eng …` · `/qa …` | Talk to an agent about the active project |
 | `#name` anywhere in a message | Target that project for this message only |
 | `/reset <agent> …` | Fresh Claude session for those agents (exact names) in the active project |
+| `/prd [add\|sync\|rm] [page]` | Mirror Confluence PRDs into `.prds/` (9.1) |
 
 Each agent keeps a **separate session per project**; contexts never mix. Every agent message is
 prefixed with `[project]`.
@@ -960,6 +1030,7 @@ it came from.
 | `config.go` | Config schema and validation |
 | `projects.go` | Workspace projects: safe path resolution, list, create |
 | `room.go` | Telegram handling: commands, routing, replies, buttons |
+| `prd.go` · `adf.go` | `/prd`: mirrors Confluence pages into `.prds/`, converting their ADF body to Markdown |
 | `relay.go` | Agent-to-agent handoffs, their guards, and read-only tools for those turns |
 | `claude.go` | Runs `claude -p` per agent/project with permissions and session resume |
 | `state.go` | Active project, sessions per agent+project, shared transcript |

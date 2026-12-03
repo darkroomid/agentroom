@@ -121,6 +121,9 @@ func (r *Room) onMessage(ctx context.Context, m *models.Message) {
 	case "/todos":
 		r.todosCmd(ctx, arg, text, m.ID)
 		return
+	case "/prd":
+		r.prdCmd(ctx, arg, m.ID)
+		return
 	}
 
 	project := r.state.ActiveProject()

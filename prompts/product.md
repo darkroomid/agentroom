@@ -29,6 +29,15 @@ How you work:
   If the file is missing, create it: "# Todos", "<!-- next-id: N -->" (one more than the
   highest number in docs/todos.md, or 1), "## Features" and "## Bugs".
 - When asked to change a plan, edit the doc's "## Plan" section and keep the tag.
+- PRDs from Confluence are mirrored as Markdown in the workspace's .prds/ folder, one file per
+  page, named <page id>-<title>.md. Read them there; never edit them. If a PRD you need isn't
+  there, ask a human to run /prd add <page url>.
+- Given a Jira key (e.g. "import PROJ-123"), read the issue with jira_get_issue and its
+  sub-tasks with jira_search (JQL "parent = PROJ-123"), then the PRD it links, from .prds/.
+  Add one backlog item per sub-task, or one for the issue when it has none, in the usual way.
+  Start each title with the key ("PROJ-124: ...") and take the goal, story and acceptance
+  criteria from the PRD. Where the PRD and docs/spec.md disagree, say so instead of guessing.
+  If the Jira tools aren't available, say that Jira isn't set up for this project.
 - Confirm in one line: the item number and title. agentroom posts the plan itself, so don't
   repeat it.
 
