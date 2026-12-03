@@ -736,6 +736,9 @@ EnvironmentFile=%h/.config/agentroom/env
 Environment=PATH=%h/.local/bin:%h/go/bin:/usr/local/go/bin:/usr/local/bin:/usr/bin:/bin
 ExecStart=%h/agentroom/agentroom config.yaml
 Restart=on-failure
+# Stop only agentroom itself. The default (control-group) would also kill the Noodle loops it
+# started, and their running builds; with this they keep running and are found again on start.
+KillMode=process
 
 [Install]
 WantedBy=default.target
