@@ -109,36 +109,7 @@ func (r *Room) onMessage(ctx context.Context, m *models.Message) {
 		r.learnTopic(m)
 	}
 	text := strings.TrimSpace(m.Text)
-	cmd, arg := splitCommand(text)
-
-	// Workspace commands, answered by the listener bot directly (no Claude call).
-	switch cmd {
-	case "/projects":
-		r.listProjects(ctx, m.ID)
-		return
-	case "/use":
-		r.useProject(ctx, arg, m.ID)
-		return
-	case "/where":
-		r.where(ctx, m.ID)
-		return
-	case "/new":
-		r.newProject(ctx, arg, m.ID)
-		return
-	case "/noodle":
-		r.noodleCmd(ctx, arg, m.ID)
-		return
-	case "/todos":
-		r.todosCmd(ctx, arg, text, m.ID)
-		return
-	case "/plans":
-		r.plansCmd(ctx, arg, m.ID)
-		return
-	case "/prd":
-		r.prdCmd(ctx, arg, m.ID)
-		return
-	case "/spec":
-		r.specCmd(ctx, arg, m.ID)
+	if r.command(ctx, text, m.ID) {
 		return
 	}
 
@@ -166,30 +137,6 @@ func (r *Room) onMessage(ctx context.Context, m *models.Message) {
 		r.state.Append(project, r.sender(m.From), entry)
 	}
 
-	if cmd == "/reset" {
-		if project == "" {
-			r.say(ctx, "No active project. Use /use <name> first.", m.ID)
-			return
-		}
-		reset := false
-		for _, name := range strings.Fields(arg) {
-			if _, ok := r.cfg.Agents[name]; ok {
-				r.state.SetSession(name, project, "")
-				r.Send(ctx, name, "Fresh session for "+project+".", nil, m.ID)
-				reset = true
-			}
-		}
-		if !reset {
-			names := make([]string, 0, len(r.cfg.Agents))
-			for name := range r.cfg.Agents {
-				names = append(names, name)
-			}
-			sort.Strings(names)
-			r.say(ctx, "Usage: /reset <agent> … (agents: "+strings.Join(names, ", ")+")", m.ID)
-		}
-		return
-	}
-
 	agent := r.route(text, reply)
 	if agent == "" {
 		return // just context for later; nobody was addressed
@@ -203,6 +150,74 @@ func (r *Room) onMessage(ctx context.Context, m *models.Message) {
 		defer r.runs.Done()
 		r.runAgent(ctx, agent, project, m.ID, caller{chain: m.ID})
 	}()
+}
+
+// command runs text if it's a workspace command, answered by the listener bot directly (no
+// Claude call), replying to replyTo: a message typed, or the message whose button was tapped.
+// It reports whether text was one.
+func (r *Room) command(ctx context.Context, text string, replyTo int) bool {
+	cmd, arg := splitCommand(text)
+	switch cmd {
+	case "/projects":
+		r.listProjects(ctx, replyTo)
+	case "/use":
+		r.useProject(ctx, arg, replyTo)
+	case "/where":
+		r.where(ctx, replyTo)
+	case "/new":
+		r.newProject(ctx, arg, replyTo)
+	case "/noodle":
+		r.noodleCmd(ctx, arg, replyTo)
+	case "/todos":
+		r.todosCmd(ctx, arg, text, replyTo)
+	case "/plans":
+		r.plansCmd(ctx, arg, replyTo)
+	case "/prd":
+		r.prdCmd(ctx, arg, replyTo)
+	case "/spec":
+		r.specCmd(ctx, arg, replyTo)
+	case "/reset":
+		r.resetCmd(ctx, arg, text, replyTo)
+	default:
+		return false
+	}
+	return true
+}
+
+// resetCmd answers /reset <agent> …: those agents start a fresh session for the project here,
+// or the one a #project tag names.
+func (r *Room) resetCmd(ctx context.Context, arg, text string, replyTo int) {
+	project := r.projectHere(replyTo)
+	if mt := projectTag.FindStringSubmatch(text); mt != nil {
+		if _, err := r.cfg.ProjectDir(mt[1]); err == nil {
+			project = mt[1]
+		}
+	}
+	if project == "" {
+		r.say(ctx, "No active project. Use /use <name> first.", replyTo)
+		return
+	}
+	reset := false
+	for _, name := range strings.Fields(arg) {
+		if _, ok := r.cfg.Agents[name]; ok {
+			r.state.SetSession(name, project, "")
+			r.Send(ctx, name, "Fresh session for "+project+".", nil, replyTo)
+			reset = true
+		}
+	}
+	if !reset {
+		r.say(ctx, "Usage: /reset <agent> … (agents: "+strings.Join(r.agentNames(), ", ")+")", replyTo)
+	}
+}
+
+// agentNames are the configured agents, sorted.
+func (r *Room) agentNames() []string {
+	names := make([]string, 0, len(r.cfg.Agents))
+	for name := range r.cfg.Agents {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
 }
 
 func splitCommand(text string) (cmd, arg string) {
