@@ -23,9 +23,11 @@ var (
 	tagWord  = regexp.MustCompile(`(^|\s)[#~][A-Za-z0-9_-]+`)
 )
 
-type pendingPlan struct {
+// itemPlan is a backlog item with the plan from its feature doc.
+type itemPlan struct {
 	ID, Title, Doc string   // Doc is project-relative, e.g. .agentroom/backlog/features/12-presign-put.md
 	Steps          []string // the "## Plan" section of Doc, one entry per line
+	Stage          backlogStage
 }
 
 func announcedPath(dir string) string { return filepath.Join(dir, ".agentroom", "plans-announced") }
@@ -46,22 +48,48 @@ func itemTitle(text string) string {
 }
 
 // pendingPlans lists pending items tagged #awaiting-approval, with each one's plan steps.
-func pendingPlans(dir string) []pendingPlan {
+func pendingPlans(dir string) []itemPlan {
 	lines, _ := readTodos(pendingTodosPath(dir))
-	var out []pendingPlan
+	var out []itemPlan
 	for _, l := range lines {
-		if l.Done || !hasAwaitingTag(l.Text) {
-			continue
+		if !l.Done && hasAwaitingTag(l.Text) {
+			out = append(out, planOf(dir, filepath.Join(".agentroom", "backlog"), l, stageAwaiting))
 		}
-		p := pendingPlan{ID: l.ID, Title: itemTitle(l.Text)}
-		if m := mdLink.FindStringSubmatch(l.Text); m != nil && strings.HasSuffix(m[2], ".md") {
-			// A link is relative to its todos file.
-			p.Doc = filepath.ToSlash(filepath.Join(".agentroom", "backlog", m[2]))
-			p.Steps = planSection(filepath.Join(dir, p.Doc))
-		}
-		out = append(out, p)
 	}
 	return out
+}
+
+// findPlan finds item id at any stage. As in /todos, an item ticked in docs/todos.md is done
+// even while the pending file still lists it.
+func findPlan(dir, id string) (itemPlan, bool) {
+	built, _ := readTodos(builtTodosPath(dir))
+	for _, l := range built {
+		if l.ID == id && l.Done {
+			return planOf(dir, "docs", l, stageDone), true
+		}
+	}
+	pending, _ := readTodos(pendingTodosPath(dir))
+	for _, l := range pending {
+		if l.ID == id && !l.Done {
+			stage := stageQueued
+			if hasAwaitingTag(l.Text) {
+				stage = stageAwaiting
+			}
+			return planOf(dir, filepath.Join(".agentroom", "backlog"), l, stage), true
+		}
+	}
+	return itemPlan{}, false
+}
+
+// planOf reads l's feature doc. base is the project-relative folder of l's todos file, which
+// the line's link is relative to.
+func planOf(dir, base string, l todoLine, stage backlogStage) itemPlan {
+	p := itemPlan{ID: l.ID, Title: itemTitle(l.Text), Stage: stage}
+	if m := mdLink.FindStringSubmatch(l.Text); m != nil && strings.HasSuffix(m[2], ".md") {
+		p.Doc = filepath.ToSlash(filepath.Join(base, m[2]))
+		p.Steps = planSection(filepath.Join(dir, p.Doc))
+	}
+	return p
 }
 
 // planSection returns the non-empty lines under "## Plan" in a feature doc.
@@ -100,8 +128,16 @@ func (r *Room) announcePlans(ctx context.Context, project string) {
 	}
 }
 
-// postPlan posts p with Approve / Change buttons and records it as announced.
-func (r *Room) postPlan(ctx context.Context, project, dir string, p pendingPlan, replyTo int) {
+// planFooters ends a plan card by stage. Only a plan awaiting approval gets buttons.
+var planFooters = map[backlogStage]string{
+	stageAwaiting: "Approve to let Noodle build it.",
+	stageQueued:   "✅ Approved: Noodle builds it on its next cycle.",
+	stageDone:     "✔️ Done: built and committed.",
+}
+
+// postPlan posts p. A plan awaiting approval gets Approve / Change buttons and is recorded as
+// announced; any other plan is shown as it stands, without buttons.
+func (r *Room) postPlan(ctx context.Context, project, dir string, p itemPlan, replyTo int) {
 	var b strings.Builder
 	fmt.Fprintf(&b, "📋 Plan for #%s %s", p.ID, p.Title)
 	if p.Doc != "" {
@@ -113,10 +149,10 @@ func (r *Room) postPlan(ctx context.Context, project, dir string, p pendingPlan,
 	for _, s := range p.Steps {
 		b.WriteString("\n" + s)
 	}
-	b.WriteString("\n\nApprove to let Noodle build it.")
+	b.WriteString("\n\n" + planFooters[p.Stage])
 	var kb [][]models.InlineKeyboardButton
 	ok, no := "plan-ok:"+project+":"+p.ID, "plan-no:"+project+":"+p.ID
-	if len(ok) <= 64 && len(no) <= 64 { // Telegram's callback data limit
+	if p.Stage == stageAwaiting && len(ok) <= 64 && len(no) <= 64 { // Telegram's callback data limit
 		kb = [][]models.InlineKeyboardButton{{
 			{Text: "✅ Approve plan", CallbackData: ok},
 			{Text: "✏️ Change", CallbackData: no},
@@ -125,7 +161,7 @@ func (r *Room) postPlan(ctx context.Context, project, dir string, p pendingPlan,
 	if _, err := r.Post(ctx, "product", project, b.String(), kb, replyTo); err != nil {
 		return // not announced; try again after the next run
 	}
-	if readLines(announcedPath(dir))[p.ID] {
+	if p.Stage != stageAwaiting || readLines(announcedPath(dir))[p.ID] {
 		return
 	}
 	if err := appendLine(announcedPath(dir), p.ID); err != nil {
@@ -135,9 +171,10 @@ func (r *Room) postPlan(ctx context.Context, project, dir string, p pendingPlan,
 
 var itemNumber = regexp.MustCompile(`^#?([0-9]+)$`)
 
-// plansCmd answers /plans <id> [project]: that plan, posted again with its buttons if it's still
-// waiting for approval, so a card that scrolled away (or was never seen) can still be approved.
-// The project comes from the words after the id, so "#3" is the item, not a project tag.
+// plansCmd answers /plans <id> [project]: that item's plan at any stage. One still waiting for
+// approval comes with its buttons, so a card that scrolled away can still be approved; an
+// approved or done one is shown without them. The project comes from the words after the id,
+// so "#3" is the item, not a project tag.
 func (r *Room) plansCmd(ctx context.Context, arg string, replyTo int) {
 	first, rest, _ := strings.Cut(arg, " ")
 	m := itemNumber.FindStringSubmatch(first)
@@ -150,14 +187,12 @@ func (r *Room) plansCmd(ctx context.Context, arg string, replyTo int) {
 	if !ok {
 		return
 	}
-	for _, p := range pendingPlans(dir) {
-		if p.ID == m[1] {
-			r.postPlan(ctx, name, dir, p, replyTo)
-			return
-		}
+	p, found := findPlan(dir, m[1])
+	if !found {
+		r.say(ctx, "📋 No item #"+m[1]+" in "+name+"'s backlog. /todos lists it.", replyTo)
+		return
 	}
-	r.say(ctx, "📋 Plan #"+m[1]+" in "+name+" isn't waiting for approval (approved, done, or not in "+
-		".agentroom/backlog/todos.md). /todos shows the backlog.", replyTo)
+	r.postPlan(ctx, name, dir, p, replyTo)
 }
 
 // onPlanButton applies a plan decision. Approve removes #awaiting-approval from the item's

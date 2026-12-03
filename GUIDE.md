@@ -799,7 +799,7 @@ an account, so each agent starts a fresh session there on its next message.
 | `/new <name>` | Create folder + `git init` + `docs/features/`, switch to it |
 | `/noodle start` · `/noodle stop [name]` | Run/stop the Noodle loop for a project |
 | `/todos [name]` | Show the backlog grouped as awaiting approval, queued and done |
-| `/plans <id> [name]` | Post plan `<id>` again with Approve/Change buttons, if it is waiting for approval |
+| `/plans <id> [name]` | Show plan `<id>` at any stage; Approve/Change buttons only while it waits for approval |
 | `/pm …` · `/eng …` · `/qa …` | Talk to an agent about the active project (each agent's `command:` in `config.yaml`) |
 | `#name` anywhere in a message | Target that project for this message only |
 | `/reset <agent> …` | Fresh Claude session for those agents (exact names) in the active project |
@@ -894,7 +894,8 @@ keeps it held; tell Product what to change (`/pm change plan 12: …`) and the r
 posted again. Both buttons run inside agentroom and cost no tokens.
 
 Lost a card, or asked Product to "show plan 12"? `/plans 12` (or `/plans 12 #project`) posts
-that plan again with its buttons, as long as it is still waiting for approval. A plan only gets a card when its line
+that plan again: with its buttons while it waits for approval, and marked approved or done,
+without buttons, after that. A plan only gets a card when its line
 is in `.agentroom/backlog/todos.md`; one written into `docs/todos.md` by an old Product prompt is
 invisible to agentroom, and `scripts/setup-project.sh <project>` moves it over.
 

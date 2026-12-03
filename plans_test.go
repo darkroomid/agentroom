@@ -10,7 +10,7 @@ import (
 	"github.com/go-telegram/bot/models"
 )
 
-func TestPlansCommandRepostsOnePlanByID(t *testing.T) {
+func TestPlansCommandShowsOnePlanByID(t *testing.T) {
 	h := newHarness(t)
 	h.room.cfg.AllowedUsers = []int64{7}
 	h.room.state.SetActive(h.project)
@@ -24,14 +24,20 @@ func TestPlansCommandRepostsOnePlanByID(t *testing.T) {
 		msgs := h.tg.messages()
 		return msgs[len(msgs)-1], h.tg.markups[len(h.tg.markups)-1]
 	}
+	buttons := func(markup, id string) bool {
+		return strings.Contains(markup, `"callback_data":"plan-ok:proj:`+id+`"`) &&
+			strings.Contains(markup, `"callback_data":"plan-no:proj:`+id+`"`)
+	}
 
-	// Plan 3 was announced long ago; /plans 3 posts it again anyway. Plan 4 also waits, plan 2
-	// is approved already.
+	// 1 is built (its doc moved to docs/), 2 is approved, 3 and 4 wait. 3 was announced long ago.
 	writeFiles(t, dir, map[string]string{
+		"docs/todos.md":            "# Todos\n\n## Features\n1. [x] [Built one](features/1-built.md) #feature ~small\n",
+		"docs/features/1-built.md": "# Built one\n\n## Plan\n1. Build it.\n",
 		".agentroom/backlog/todos.md": "# Todos\n\n<!-- next-id: 5 -->\n\n## Features\n" +
 			"2. [ ] [Approved one](features/2-a.md) #feature ~small\n" +
 			"3. [ ] [Return IDs](features/3-ids.md) #feature ~small #awaiting-approval\n" +
 			"4. [ ] [Other plan](features/4-other.md) #feature ~small #awaiting-approval\n",
+		".agentroom/backlog/features/2-a.md":   "# Approved one\n\n## Plan\n1. Do a.\n",
 		".agentroom/backlog/features/3-ids.md": "# Return IDs\n\n## Plan\n1. Add id to both responses.\n",
 		".agentroom/plans-announced":           "3\n4\n",
 	})
@@ -42,37 +48,54 @@ func TestPlansCommandRepostsOnePlanByID(t *testing.T) {
 		}
 	}
 
-	want := "[proj] 📋 Plan for #3 Return IDs (.agentroom/backlog/features/3-ids.md)\n1. Add id to both responses.\n\nApprove to let Noodle build it."
+	// A plan waiting for approval comes with its buttons, and only that one card is posted.
+	waiting := "[proj] 📋 Plan for #3 Return IDs (.agentroom/backlog/features/3-ids.md)\n1. Add id to both responses.\n\nApprove to let Noodle build it."
 	for _, text := range []string{"/plans 3", "/plans #3", "/plans 3 proj", "/plans 3 #proj", "/plans@pm_bot 3"} {
 		before := sent()
-		text, markup := say(text)
-		if text != want {
-			t.Errorf("card:\n%s\nwant\n%s", text, want)
+		got, markup := say(text)
+		if got != waiting {
+			t.Errorf("%s:\n%s\nwant\n%s", text, got, waiting)
 		}
 		if n := sent() - before; n != 1 {
-			t.Errorf("posted %d messages, want only plan 3's card", n)
+			t.Errorf("%s posted %d messages, want only plan 3's card", text, n)
 		}
-		if !strings.Contains(markup, `"callback_data":"plan-ok:proj:3"`) || !strings.Contains(markup, `"callback_data":"plan-no:proj:3"`) {
-			t.Errorf("card has no Approve/Change buttons: %s", markup)
+		if !buttons(markup, "3") {
+			t.Errorf("%s: card has no Approve/Change buttons: %s", text, markup)
 		}
 	}
 
-	notWaiting := func(id, project string) string {
-		return "📋 Plan #" + id + " in " + project + " isn't waiting for approval (approved, done, or not in .agentroom/backlog/todos.md). /todos shows the backlog."
+	// Approved and built plans are shown as they stand, without buttons.
+	for id, want := range map[string]string{
+		"2": "[proj] 📋 Plan for #2 Approved one (.agentroom/backlog/features/2-a.md)\n1. Do a.\n\n✅ Approved: Noodle builds it on its next cycle.",
+		"1": "[proj] 📋 Plan for #1 Built one (docs/features/1-built.md)\n1. Build it.\n\n✔️ Done: built and committed.",
+	} {
+		got, markup := say("/plans " + id)
+		if got != want {
+			t.Errorf("plan %s:\n%s\nwant\n%s", id, got, want)
+		}
+		if markup != "" {
+			t.Errorf("plan %s has buttons: %s", id, markup)
+		}
 	}
-	if got, _ := say("/plans 2"); got != notWaiting("2", "proj") {
-		t.Errorf("approved plan: %q", got)
+	if raw, _ := os.ReadFile(filepath.Join(dir, ".agentroom", "plans-announced")); string(raw) != "3\n4\n" {
+		t.Errorf("showing approved or done plans changed plans-announced: %q", raw)
 	}
-	if got, _ := say("/plans 3 #other"); got != notWaiting("3", "other") {
+
+	if got, _ := say("/plans 9"); got != "📋 No item #9 in proj's backlog. /todos lists it." {
+		t.Errorf("missing item: %q", got)
+	}
+	if got, _ := say("/plans 3 #other"); got != "📋 No item #3 in other's backlog. /todos lists it." {
 		t.Errorf("other project: %q", got)
 	}
 	if got, _ := say("/plans 3 nope"); !strings.Contains(got, `project "nope" not found`) {
 		t.Errorf("unknown project: %q", got)
 	}
 
+	// Once approved, plan 3 is still shown, now without buttons.
 	h.room.onButton(ctx, h.room.bots["product"], &models.CallbackQuery{ID: "cb", From: models.User{ID: 7, Username: "me"}, Data: "plan-ok:proj:3"})
-	if got, _ := say("/plans 3"); got != notWaiting("3", "proj") {
-		t.Errorf("after approving: %q", got)
+	got, markup := say("/plans 3")
+	if !strings.HasSuffix(got, "\n\n✅ Approved: Noodle builds it on its next cycle.") || markup != "" {
+		t.Errorf("after approving:\n%s\nmarkup %q", got, markup)
 	}
 	if h.prompts() != "" {
 		t.Errorf("/plans called Claude:\n%s", h.prompts())
