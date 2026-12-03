@@ -57,7 +57,7 @@ sync() {
 	fi
 }
 
-for s in telegram-post schedule execute qa; do
+for s in telegram-post schedule execute qa tech-spec; do
 	sync "$repo/skills/$s/SKILL.md" "$ws/.shared-skills/$s/SKILL.md"
 done
 for p in "$repo"/prompts/*.md; do

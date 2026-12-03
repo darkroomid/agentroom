@@ -1222,7 +1222,7 @@ func TestSetupWorkspaceIsRepeatable(t *testing.T) {
 	if out, err := e.run("setup-workspace.sh", e.ws); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	for _, s := range []string{"telegram-post", "schedule", "execute", "qa"} {
+	for _, s := range []string{"telegram-post", "schedule", "execute", "qa", "tech-spec"} {
 		want, _ := os.ReadFile(filepath.Join("skills", s, "SKILL.md"))
 		got, _ := os.ReadFile(filepath.Join(e.ws, ".shared-skills", s, "SKILL.md"))
 		if string(got) != string(want) {
@@ -1777,6 +1777,7 @@ func TestStartupRegistersTheCommandMenu(t *testing.T) {
 		{Command: "noodle", Description: "Noodle status, or start/stop it: /noodle start|stop [project]"},
 		{Command: "todos", Description: "Show the backlog: /todos [project]"},
 		{Command: "plans", Description: "Show a plan, with Approve if it waits: /plans [detail] <id> [project]"},
+		{Command: "spec", Description: "Engineer writes an item's TRD and TSD: /spec <id> [project]"},
 		{Command: "prd", Description: "Confluence PRDs: /prd [add|sync|rm] [page]"},
 		{Command: "reset", Description: "Give an agent a fresh session: /reset <agent>"},
 		{Command: "eng", Description: "Ask the engineer agent"},

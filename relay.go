@@ -15,6 +15,7 @@ type caller struct {
 	agent string
 	hops  int
 	chain int
+	task  string // a job agentroom gives the agent itself, such as writing a tech spec
 }
 
 const (

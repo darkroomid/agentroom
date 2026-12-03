@@ -113,16 +113,23 @@ func planSection(path string) []string {
 }
 
 // announcePlans posts every pending plan not announced yet, with Approve / Change buttons.
-// It reads files only, so it costs no tokens; announced IDs are recorded so each plan is
-// posted once (until someone taps Change).
+// Announced IDs are recorded so each plan is posted once (until someone taps Change). A plan
+// whose tech spec the engineer hasn't been asked for waits: the engineer writes it first, and
+// the card goes up when it's done.
 func (r *Room) announcePlans(ctx context.Context, project string) {
 	dir, err := r.cfg.ProjectDir(project)
 	if err != nil {
 		return
 	}
+	r.plansMu.Lock() // runs ending together must not post one plan twice
+	defer r.plansMu.Unlock()
 	announced := readLines(announcedPath(dir))
 	for _, p := range pendingPlans(dir) {
-		if !announced[p.ID] {
+		switch {
+		case announced[p.ID]:
+		case r.wantsSpec(dir, p):
+			r.requestSpec(ctx, project, dir, p, func() { r.announcePlans(ctx, project) })
+		default:
 			r.postPlan(ctx, project, dir, p, 0)
 		}
 	}
@@ -148,6 +155,9 @@ func (r *Room) postPlan(ctx context.Context, project, dir string, p itemPlan, re
 	}
 	for _, s := range p.Steps {
 		b.WriteString("\n" + s)
+	}
+	if line := r.specLine(dir, p); line != "" {
+		b.WriteString("\n\n" + line)
 	}
 	b.WriteString("\n\n" + planFooters[p.Stage])
 	if _, err := r.Post(ctx, "product", project, b.String(), planButtons(project, p), replyTo); err != nil {
@@ -264,6 +274,7 @@ func (r *Room) onPlanButton(ctx context.Context, action, project, id, who string
 	}
 	if action == "plan-no" {
 		removeLine(announcedPath(dir), id)
+		removeLine(specRequestedPath(dir), id) // the changed plan gets its spec redone
 		r.Post(ctx, "product", project, fmt.Sprintf("✏️ %s wants changes to plan #%s. Say what to change: /pm #%s change plan %s: …", who, id, project, id), nil, 0)
 		return true
 	}

@@ -42,7 +42,8 @@ agents:
     username: team_eng_bot
     command: eng
     prompt_file: prompts/engineer.md
-    allowed_tools: "Read,Grep,Glob,Skill,Bash(git log:*),Bash(git diff:*),Bash(git show:*),Bash(noodle status:*),Bash(noodle worktree list:*)"
+    # Edit/Write on the pending backlog's feature docs: the engineer writes each plan's TRD and TSD there.
+    allowed_tools: "Read,Grep,Glob,Skill,Bash(git log:*),Bash(git diff:*),Bash(git show:*),Bash(noodle status:*),Bash(noodle worktree list:*),Edit(.agentroom/backlog/features/**),Write(.agentroom/backlog/features/**)"
   qa:
     # Allow the test commands of every stack in your workspace, e.g. Bash(cargo test:*),Bash(npm test:*)
     token_env: TG_QA_TOKEN

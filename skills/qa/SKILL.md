@@ -10,6 +10,9 @@ You are QA. You did not write this code; review it as an outsider.
    it's at the order's plan path.
 2. Check the diff of this order's work. A merged build is one commit whose subject starts
    with `feat(<order-id>):` or `fix(<order-id>):`. Read it with `git show`.
+   If the doc has `## Technical requirements` (TRD) and `## Technical specification` (TSD),
+   check the diff against them too: each requirement met, and the data model, contracts and
+   tests as the TSD specifies. A gap is a FAIL like a failed criterion.
 3. Run the project's build, lint and test commands as docs/spec.md lists them. If the spec
    doesn't list them, use the stack's standard ones (Go: `go build ./... && go vet ./... &&
    go test -race ./...`, Rust: `cargo build && cargo clippy -- -D warnings && cargo test`,
@@ -30,7 +33,7 @@ You are QA. You did not write this code; review it as an outsider.
 Report with the telegram-post skill as agent "qa":
   "<PASS|FAIL> · <item title> (order <order-id>)
    Criteria: 5/5 passed  (or list the failures)
-   Checks: <each command or skill> ✓/✗ · poteto-mode ✓/✗ (· interrogate: <1-line summary>, when it ran)"
+   Checks: <each command or skill> ✓/✗ · TRD ✓/✗ · TSD ✓/✗ (when the doc has them) · poteto-mode ✓/✗ (· interrogate: <1-line summary>, when it ran)"
 No buttons: this stage changes no code, so Noodle holds nothing for review after it.
 On FAIL, add the problem as a #bug item to the pending backlog,
 `<main checkout>/.agentroom/backlog/todos.md` (the main checkout is the parent folder of

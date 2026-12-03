@@ -809,6 +809,7 @@ an account, so each agent starts a fresh session there on its next message.
 | `/todos [name]` | Show the backlog grouped as awaiting approval, queued and done |
 | `/plans <id> [name]` | Show plan `<id>` at any stage; Approve/Change buttons only while it waits for approval |
 | `/plans detail <id> [name]` | Item `<id>`'s whole feature doc (goal, criteria, plan, spec changes), same buttons; long docs stop after 3 messages |
+| `/spec <id> [name]` | The engineer writes, or redoes, item `<id>`'s TRD and TSD; a card already posted is posted again with them |
 | `/pm …` · `/eng …` · `/qa …` | Talk to an agent about the active project (each agent's `command:` in `config.yaml`) |
 | `#name` anywhere in a message | Target that project for this message only |
 | `/reset <agent> …` | Fresh Claude session for those agents (exact names) in the active project |
@@ -886,9 +887,12 @@ You:      /pm users need presigned PUT links too, max 10 minutes for the invoice
 Product:  [s3gate] Two questions: allow overwriting an existing key? Content-Type fixed at signing?
 You:      no overwrite, content-type fixed
 Product:  [s3gate] Added #12 Presigned PUT with TTL policy.
+Engineer: [s3gate] Spec written: PUT presigned via the existing signer, TTL capped at 600 s.
+          Open question: log the object key? It can hold customer names.
 Product:  [s3gate] 📋 Plan for #12 Presigned PUT with TTL policy (.agentroom/backlog/features/12-presign-put.md)
           1. Presign endpoint for PUT with TTL policy, with tests
           2. Reject overwrites and enforce Content-Type at upload
+          📐 TRD ✓ · TSD ✓ · /plans detail 12 shows them
           Approve to let Noodle build it.
           [✅ Approve plan] [✏️ Change]
 You:      tap ✅ Approve plan
@@ -911,7 +915,18 @@ Every feature Product writes gets a `## Plan` in its doc: 1 step for a small ite
 for a large one, each a slice you can test, with no separate steps for tests, types or docs.
 Its backlog line carries `#awaiting-approval`, which keeps Noodle off it.
 
-After the agent run that wrote it, agentroom posts the plan with **✅ Approve plan** and
+Before the plan goes up, the engineer writes its technical half into the same doc, with the
+tech-spec skill (`skills/tech-spec/SKILL.md`, built into agentroom):
+`## Technical requirements` (TRD: performance, security and data, compatibility, dependencies,
+observability) and `## Technical specification` (TSD: current state cited by file, design, data
+model, API contracts, alternatives, risks and rollout, a test per criterion, open questions).
+You approve plan and design together, the build follows both, and QA checks the diff against
+them. The card says `📐 TRD ✓ · TSD ✓`, or which is missing if the engineer couldn't write it;
+`/spec <id>` asks again. Without an `engineer` agent in config.yaml, plans go up without one.
+The engineer is asked once per plan (`.agentroom/specs-requested`); Change asks again, since a
+revised plan needs its spec redone.
+
+Then agentroom posts the plan with **✅ Approve plan** and
 **✏️ Change**. Approve removes the tag and Noodle schedules the item on its next cycle. Change
 keeps it held; tell Product what to change (`/pm change plan 12: …`) and the revised plan is
 posted again. Both buttons run inside agentroom and cost no tokens.
@@ -1073,6 +1088,7 @@ it came from.
 | `reviews.go` | Announces Noodle stages waiting for review |
 | `prd.go` · `adf.go` | `/prd`: mirrors Confluence pages into `.prds/`, converting their ADF body to Markdown |
 | `telegram_html.go` | Renders agents' Markdown as the HTML Telegram formats |
+| `techspec.go` · `skills/tech-spec/` | The engineer writes each plan's TRD and TSD before its card goes up; `/spec` |
 | `topics.go` | One forum topic per project, and which project a topic is |
 | `relay.go` | Agent-to-agent handoffs, their guards, and read-only tools for those turns |
 | `claude.go` | Runs `claude -p` per agent/project with permissions and session resume |

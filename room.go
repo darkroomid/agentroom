@@ -30,6 +30,7 @@ type Room struct {
 
 	forum            atomic.Bool // the group has Topics on: each project posts in its own topic
 	topicMu          sync.Mutex  // one topic creation at a time, so a project never gets two
+	plansMu          sync.Mutex  // one announcePlans at a time
 	topicFailedUntil time.Time   // creating a topic failed; don't retry before this
 	topicWarned      bool        // the group was told once why topics can't be created
 }
@@ -135,6 +136,9 @@ func (r *Room) onMessage(ctx context.Context, m *models.Message) {
 		return
 	case "/prd":
 		r.prdCmd(ctx, arg, m.ID)
+		return
+	case "/spec":
+		r.specCmd(ctx, arg, m.ID)
 		return
 	}
 
@@ -371,7 +375,7 @@ func (r *Room) sender(u *models.User) string {
 func (r *Room) runAgent(ctx context.Context, agent, project string, replyTo int, by caller) {
 	lock := r.lock(agent, project)
 	if !lock.TryLock() {
-		if by.agent == "" { // only a person waits on this; a handoff just queues
+		if by.agent == "" && by.task == "" { // only a person waits on this; handoffs and tasks just queue
 			r.Send(ctx, agent, "Still working on the previous "+project+" request, I'll pick this up next.", nil, replyTo)
 		}
 		lock.Lock()
@@ -404,6 +408,9 @@ func (r *Room) runAgent(ctx context.Context, agent, project string, replyTo int,
 	pending, upto := r.state.Pending(agent, project)
 	prompt := "Project: " + project + "\nNew messages in the team's Telegram group about this project since your last turn:\n\n" +
 		pending + "\n" + instruction
+	if by.task != "" {
+		prompt += "\n\nagentroom (the team's bot, not an agent) gives you this job now, on the team's behalf:\n" + by.task
+	}
 
 	res, err := AskClaude(ctx, r.cfg, a, project, r.state.Session(agent, project), prompt)
 	if errors.Is(err, errSessionGone) {
