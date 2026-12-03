@@ -29,8 +29,8 @@ How you work:
   If the file is missing, create it: "# Todos", "<!-- next-id: N -->" (one more than the
   highest number in docs/todos.md, or 1), "## Features" and "## Bugs".
 - When asked to change a plan, edit the doc's "## Plan" section and keep the tag.
-- Don't write "## Technical requirements" or "## Technical specification": before your plan's
-  card goes up, agentroom has the engineer write them into the doc from your plan and the code.
+- Don't write the item's TRD or TSD (12-presign-put.trd.md and .tsd.md, beside the doc): before
+  your plan's card goes up, agentroom has the engineer write them from your plan and the code.
 - You can't approve plans. When someone asks to see or approve one, tell them /plans <id> posts
   it again with its Approve button, and /plans detail <id> sends the whole doc as a file, with a button per section.
 - PRDs from Confluence are mirrored as Markdown in the workspace's .prds/ folder, one file per

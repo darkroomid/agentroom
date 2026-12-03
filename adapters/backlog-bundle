@@ -3,8 +3,9 @@
 # worktree after its last verified commit ("$AGENTROOM_BACKLOG_BUNDLE" <id>).
 #
 # It squashes the branch's commits since the source branch (the branch checked out in the main
-# checkout) into one commit that also adds the item's feature doc to docs/features/ and its
-# line, ticked, to docs/todos.md. Both come from the main checkout's pending backlog,
+# checkout) into one commit that also adds the item's feature doc, with its TRD and TSD when
+# the engineer wrote them, to docs/features/ and its
+# line, ticked, to docs/todos.md. All come from the main checkout's pending backlog,
 # .agentroom/backlog/, which git ignores. So Noodle merges the item as one commit, and the main
 # checkout's tracked files never change.
 #
@@ -74,12 +75,16 @@ trap 'rm -f "$msg"' EXIT
 
 head=$(git rev-parse HEAD)
 git reset -q --soft "$base"
-if [ -n "$doc" ] && [ -f "$pending_doc" ]; then
-	mkdir -p "$(dirname "docs/$doc")"
-	cp "$pending_doc" "docs/$doc"
-fi
+added=
+for f in ${doc:+$(backlog_doc_files "$doc")}; do
+	[ -f "$main/.agentroom/backlog/$f" ] || continue
+	mkdir -p "$(dirname "docs/$f")"
+	cp "$main/.agentroom/backlog/$f" "docs/$f"
+	added="$added docs/$f"
+done
 backlog_put "$BACKLOG_BUILT" "$section" "$(backlog_ticked "$line")"
-git add -- "$BACKLOG_BUILT" ${doc:+"docs/$doc"}
+# $added is unquoted on purpose: paths without spaces (backlog_doc allows none).
+git add -- "$BACKLOG_BUILT" $added
 if ! git commit -q -F "$msg"; then
 	git reset -q --hard "$head" # only this run's changes: the worktree was clean
 	die "git commit failed; the branch is back as it was"

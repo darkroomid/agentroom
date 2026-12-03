@@ -808,7 +808,7 @@ an account, so each agent starts a fresh session there on its next message.
 | `/noodle start` · `/noodle stop [name]` | Run/stop the Noodle loop for a project |
 | `/todos [name]` | Show the backlog grouped as awaiting approval, queued and done |
 | `/plans <id> [name]` | Show plan `<id>` at any stage; Approve/Change buttons only while it waits for approval |
-| `/plans detail <id> [name]` | Item `<id>`'s feature doc as one message: the whole doc as an HTML file, the Confluence PRDs it cites, a button per section (TRD, TSD, Plan, …) that posts just that section, and Approve/Change while it waits |
+| `/plans detail <id> [name]` | Item `<id>`'s plan, TRD and TSD, each as an HTML file with a button per section that posts just that section; the Confluence PRDs they cite; Approve/Change while it waits |
 | `/spec <id> [name]` | The engineer writes, or redoes, item `<id>`'s TRD and TSD; a card already posted is posted again with them |
 | `/pm …` · `/eng …` · `/qa …` | Talk to an agent about the active project (each agent's `command:` in `config.yaml`) |
 | `#name` anywhere in a message | Target that project for this message only |
@@ -820,12 +820,13 @@ prefixed with `[project]`.
 
 ### Long docs
 
-A feature doc with its TRD and TSD runs to pages, so `/plans detail <id>` doesn't paste it into
-the chat. It sends one message: the doc as an `.html` file (tables, code and headings as a web
-page, light or dark to match your phone; open it in Telegram or a browser), a caption with the
-item's stage and links to the Confluence PRDs the doc cites, and a button per `##` section.
-Tap TSD, say, and just that section is posted below, formatted; a very long one stops after 3
-messages and points at the file. The file stays in your group; nothing is published elsewhere.
+An item's plan, TRD and TSD run to pages, so `/plans detail <id>` doesn't paste them into the
+chat. It sends each as an `.html` file (tables, code and headings as a web page, light or dark
+to match your phone; open it in Telegram or a browser), with a button per `##` section. The
+plan's caption has the item's stage and links to the Confluence PRDs the three cite; the last
+file carries Approve and Change while the plan waits. Tap the TSD's Design, say, and just that
+section is posted below, formatted; a very long one stops after 3 messages and points at the
+file. The file stays in your group; nothing is published elsewhere.
 PRDs themselves aren't sent: their caption link opens the page in Confluence, titled from the
 `.prds/` mirror. `AGENTROOM_WORKSPACE=<workspace> go test -run RealDocs -v ./...` renders every
 feature doc in a workspace this way and lists its sections and PRDs.
@@ -927,11 +928,13 @@ Every feature Product writes gets a `## Plan` in its doc: 1 step for a small ite
 for a large one, each a slice you can test, with no separate steps for tests, types or docs.
 Its backlog line carries `#awaiting-approval`, which keeps Noodle off it.
 
-Before the plan goes up, the engineer writes its technical half into the same doc, with the
-tech-spec skill (`skills/tech-spec/SKILL.md`, built into agentroom):
-`## Technical requirements` (TRD: performance, security and data, compatibility, dependencies,
-observability) and `## Technical specification` (TSD: current state cited by file, design, data
-model, API contracts, alternatives, risks and rollout, a test per criterion, open questions).
+Before the plan goes up, the engineer writes its technical half with the tech-spec skill
+(`skills/tech-spec/SKILL.md`, built into agentroom), as two files beside the feature doc and
+named after it: `12-presign-put.trd.md`, the TRD (performance, security and data,
+compatibility, dependencies, observability), and `12-presign-put.tsd.md`, the TSD (current
+state cited by file, design, data model, API contracts, alternatives, risks and rollout, a test
+per criterion, open questions). The engineer never edits the plan, and Product never edits
+these. `backlog-bundle` commits all three to `docs/features/` with the build.
 You approve plan and design together, the build follows both, and QA checks the diff against
 them. The card says `📐 TRD ✓ · TSD ✓`, or which is missing if the engineer couldn't write it;
 `/spec <id>` asks again. Without an `engineer` agent in config.yaml, plans go up without one.
@@ -1101,7 +1104,7 @@ it came from.
 | `prd.go` · `adf.go` | `/prd`: mirrors Confluence pages into `.prds/`, converting their ADF body to Markdown |
 | `telegram_html.go` | Renders agents' Markdown as the HTML Telegram formats |
 | `techspec.go` · `skills/tech-spec/` | The engineer writes each plan's TRD and TSD before its card goes up; `/spec` |
-| `docview.go` | `/plans detail`: the doc as an HTML file, section buttons, cited PRD links |
+| `docview.go` | `/plans detail`: plan, TRD and TSD as HTML files, section buttons, cited PRD links |
 | `topics.go` | One forum topic per project, and which project a topic is |
 | `relay.go` | Agent-to-agent handoffs, their guards, and read-only tools for those turns |
 | `claude.go` | Runs `claude -p` per agent/project with permissions and session resume |

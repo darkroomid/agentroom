@@ -878,8 +878,10 @@ func TestBacklogDoneRemovesThePendingCopy(t *testing.T) {
 				t.Errorf("done %q: want a note on stderr", id)
 			}
 		}
-		if exists(filepath.Join(repo, ".agentroom", "backlog", "features", "12-presign-put.md")) {
-			t.Error("the pending doc is still there")
+		for _, f := range []string{"12-presign-put.md", "12-presign-put.trd.md", "12-presign-put.tsd.md"} {
+			if exists(filepath.Join(repo, ".agentroom", "backlog", "features", f)) {
+				t.Errorf("the pending %s is still there", f)
+			}
 		}
 		if gitIn(t, repo, "rev-parse", "HEAD") != head {
 			t.Error("done committed although the build was bundled")
@@ -913,7 +915,7 @@ func TestBacklogDoneCommitsAnItemTheBuildDidNotBundle(t *testing.T) {
 	if got := gitIn(t, repo, "rev-list", "--count", head+"..HEAD"); got != "1" {
 		t.Fatalf("%s new commits; want one", got)
 	}
-	if files := gitIn(t, repo, "show", "--name-only", "--format=", "HEAD"); files != "docs/features/14-crash.md\ndocs/todos.md" {
+	if files := gitIn(t, repo, "show", "--name-only", "--format=", "HEAD"); files != "docs/features/14-crash.md\ndocs/features/14-crash.tsd.md\ndocs/todos.md" {
 		t.Errorf("the commit holds:\n%s", files)
 	}
 	want := builtTodos + "14. [x] [Crash on empty key](features/14-crash.md) #bug ~small"
@@ -1034,10 +1036,13 @@ func newBacklogRepo(t *testing.T) string {
 	gitIn(t, dir, "add", ".")
 	gitIn(t, dir, "commit", "-q", "-m", "init")
 	writeFiles(t, dir, map[string]string{
-		".agentroom/backlog/todos.md":                   pendingTodos,
-		".agentroom/backlog/features/12-presign-put.md": "# 12. Presigned PUT\n\n## Plan\n1. Endpoint\n",
-		".agentroom/backlog/features/13-export.md":      "# 13. Export CSV\n",
-		".agentroom/backlog/features/14-crash.md":       "# 14. Crash on empty key\n",
+		".agentroom/backlog/todos.md":                       pendingTodos,
+		".agentroom/backlog/features/12-presign-put.md":     "# 12. Presigned PUT\n\n## Plan\n1. Endpoint\n",
+		".agentroom/backlog/features/12-presign-put.trd.md": "# TRD: 12. Presigned PUT\n",
+		".agentroom/backlog/features/12-presign-put.tsd.md": "# TSD: 12. Presigned PUT\n",
+		".agentroom/backlog/features/14-crash.tsd.md":       "# TSD: 14. Crash\n",
+		".agentroom/backlog/features/13-export.md":          "# 13. Export CSV\n",
+		".agentroom/backlog/features/14-crash.md":           "# 14. Crash on empty key\n",
 	})
 	return dir
 }
@@ -1088,10 +1093,12 @@ func TestBacklogBundleMakesOneCommitPerItem(t *testing.T) {
 			t.Errorf("commit message:\n%s\nwant\n%s", msg, wantMsg)
 		}
 		for path, want := range map[string]string{
-			"app.txt":                         "v1",
-			"app_test.txt":                    "ttl",
-			"docs/spec.md":                    "# spec\nPresign: PUT only.",
-			"docs/features/12-presign-put.md": "# 12. Presigned PUT\n\n## Plan\n1. Endpoint",
+			"app.txt":                             "v1",
+			"app_test.txt":                        "ttl",
+			"docs/spec.md":                        "# spec\nPresign: PUT only.",
+			"docs/features/12-presign-put.md":     "# 12. Presigned PUT\n\n## Plan\n1. Endpoint",
+			"docs/features/12-presign-put.trd.md": "# TRD: 12. Presigned PUT",
+			"docs/features/12-presign-put.tsd.md": "# TSD: 12. Presigned PUT",
 			"docs/todos.md": "# Todos\n\n## Features\n1. [x] [Old thing](features/1-old.md) #feature ~small\n" +
 				"12. [x] [Presigned PUT](features/12-presign-put.md) #feature ~medium\n\n## Bugs\n2. [x] Old bug #bug",
 		} {

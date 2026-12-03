@@ -11,8 +11,8 @@ import (
 )
 
 // Before a plan goes up for approval, the engineer writes its technical requirements (TRD) and
-// technical specification (TSD) into the item's feature doc, so the human approves the design
-// along with the plan and the build follows it. The method is the tech-spec skill, built into
+// technical specification (TSD), each its own file beside the item's feature doc, so the human
+// approves the design along with the plan and the build follows it. The method is the tech-spec skill, built into
 // agentroom and sent with the task: the chat agents don't load the workspace's shared skills.
 
 //go:embed skills/tech-spec/SKILL.md
@@ -25,21 +25,22 @@ func specRequestedPath(dir string) string {
 	return filepath.Join(dir, ".agentroom", "specs-requested")
 }
 
-// specSections reports whether p's feature doc has its TRD and TSD.
-func specSections(dir string, p itemPlan) (trd, tsd bool) {
-	raw, err := os.ReadFile(filepath.Join(dir, p.Doc))
-	if p.Doc == "" || err != nil {
+// An item's TRD and TSD are named after its feature doc, in the same folder:
+// features/12-presign-put.md has features/12-presign-put.trd.md and 12-presign-put.tsd.md.
+// backlog-bundle carries all three to docs/features/ (backlog_doc_files in adapters/backlog-lib).
+func trdPath(doc string) string { return strings.TrimSuffix(doc, ".md") + ".trd.md" }
+func tsdPath(doc string) string { return strings.TrimSuffix(doc, ".md") + ".tsd.md" }
+
+// specWritten reports whether p's TRD and TSD exist, with something in them.
+func specWritten(dir string, p itemPlan) (trd, tsd bool) {
+	if p.Doc == "" {
 		return false, false
 	}
-	for _, line := range strings.Split(string(raw), "\n") {
-		switch strings.ToLower(strings.TrimSpace(line)) {
-		case "## technical requirements":
-			trd = true
-		case "## technical specification":
-			tsd = true
-		}
+	has := func(path string) bool {
+		raw, err := os.ReadFile(filepath.Join(dir, path))
+		return err == nil && strings.TrimSpace(string(raw)) != ""
 	}
-	return trd, tsd
+	return has(trdPath(p.Doc)), has(tsdPath(p.Doc))
 }
 
 // wantsSpec: p has a doc, there is an engineer, and it hasn't been asked for p's spec yet
@@ -58,8 +59,8 @@ func (r *Room) requestSpec(ctx context.Context, project, dir string, p itemPlan,
 		}
 	}
 	task := fmt.Sprintf("Write the technical requirements (TRD) and technical specification (TSD) for item #%s %q, "+
-		"in its feature doc %s, following the tech-spec skill below. A human approves the plan with them, "+
-		"and the build follows them.\n\n%s", p.ID, p.Title, p.Doc, techSpecSkill)
+		"from its feature doc %s, into %s and %s, following the tech-spec skill below. A human approves the plan "+
+		"with them, and the build follows them.\n\n%s", p.ID, p.Title, p.Doc, trdPath(p.Doc), tsdPath(p.Doc), techSpecSkill)
 	r.runs.Add(1)
 	go func() {
 		defer r.runs.Done()
@@ -74,9 +75,9 @@ func (r *Room) specLine(dir string, p itemPlan) string {
 		return ""
 	}
 	mark := map[bool]string{true: "✓", false: "✗"}
-	trd, tsd := specSections(dir, p)
+	trd, tsd := specWritten(dir, p)
 	if trd && tsd {
-		return "📐 TRD ✓ · TSD ✓ · /plans detail " + p.ID + " shows them"
+		return "📐 TRD ✓ · TSD ✓ · /plans detail " + p.ID + " sends them"
 	}
 	return "⚠️ TRD " + mark[trd] + " · TSD " + mark[tsd] + " · /spec " + p.ID + " asks the engineer to write them"
 }
@@ -105,7 +106,7 @@ func (r *Room) specCmd(ctx context.Context, arg string, replyTo int) {
 		r.say(ctx, "📋 No item #"+m[1]+" in "+name+"'s backlog. /todos lists it.", replyTo)
 		return
 	case p.Stage == stageDone:
-		r.say(ctx, "Item #"+p.ID+" is already built. Its doc, spec included, is "+p.Doc+".", replyTo)
+		r.say(ctx, "Item #"+p.ID+" is already built. Its plan is "+p.Doc+", with its TRD and TSD beside it.", replyTo)
 		return
 	case p.Doc == "":
 		r.say(ctx, "Item #"+p.ID+" has no feature doc (its line has no link to a .md file).", replyTo)

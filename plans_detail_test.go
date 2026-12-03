@@ -10,7 +10,7 @@ import (
 	"github.com/go-telegram/bot/models"
 )
 
-func TestPlansDetailSendsTheDocAsAFileWithSectionButtons(t *testing.T) {
+func TestPlansDetailSendsPlanTRDAndTSDAsFilesWithSectionButtons(t *testing.T) {
 	h := newHarness(t)
 	h.room.cfg.AllowedUsers = []int64{7}
 	h.room.state.SetActive(h.project)
@@ -28,10 +28,10 @@ func TestPlansDetailSendsTheDocAsAFileWithSectionButtons(t *testing.T) {
 	}
 	lastDoc := func() fakeDoc { return h.tg.docs[len(h.tg.docs)-1] }
 
-	doc := "# Return IDs\n\nFrom the PRD: https://co.atlassian.net/wiki/spaces/LP/pages/269320321\n\n" +
-		"## Goal\nCallers get our row IDs.\n\n## Plan\n1. Add id to both responses.\n\n" +
-		"## Technical requirements\n- **Compatibility:** additive field.\n\n" +
-		"## Technical specification\n| Field | Type |\n|---|---|\n| id | uuid |\n\n```go\n## not a heading\n```\n\n<script>alert(1)</script>\n"
+	doc := "# Return IDs\n\n## Goal\nCallers get our row IDs.\n\n## Plan\n1. Add id to both responses.\n"
+	trd := "# TRD: #3 Return IDs\n\nFrom the PRD: https://co.atlassian.net/wiki/spaces/LP/pages/269320321\n\n## Compatibility\nAdditive field.\n"
+	tsd := "# TSD: #3 Return IDs\n\n## Current state\nhandler.go:12\n\n## Design\n| Field | Type |\n|---|---|\n| id | uuid |\n\n" +
+		"```go\n## not a heading\n```\n\n<script>alert(1)</script>\n"
 	writeFiles(t, filepath.Dir(dir), map[string]string{
 		".prds/269320321-borrower-onboarding.md": "---\nconfluence_id: 269320321\ntitle: \"Borrower onboarding\"\n" +
 			"url: https://co.atlassian.net/wiki/spaces/LP/pages/269320321/Borrower+onboarding\nversion: 3\nsynced: x\n---\n\n# Borrower onboarding\n",
@@ -45,79 +45,97 @@ func TestPlansDetailSendsTheDocAsAFileWithSectionButtons(t *testing.T) {
 			"4. [ ] [Huge](features/4-huge.md) #feature #awaiting-approval\n" +
 			"5. [ ] No doc linked #feature\n" +
 			"6. [ ] [Lost doc](features/6-lost.md) #feature\n",
-		".agentroom/backlog/features/2-a.md":    "# Approved one\n\n## Goal\nQueued.\n",
-		".agentroom/backlog/features/3-ids.md":  doc,
-		".agentroom/backlog/features/4-huge.md": "# Huge\n\n## Technical specification\n" + strings.Repeat("A line of a very long tech spec.\n", 600),
-		".agentroom/plans-announced":            "3\n4\n",
+		".agentroom/backlog/features/2-a.md":       "# Approved one\n\n## Goal\nQueued.\n",
+		".agentroom/backlog/features/3-ids.md":     doc,
+		".agentroom/backlog/features/3-ids.trd.md": trd,
+		".agentroom/backlog/features/3-ids.tsd.md": tsd,
+		".agentroom/backlog/features/4-huge.md":    "# Huge\n\n## Plan\n" + strings.Repeat("A line of a very long plan.\n", 600),
+		".agentroom/plans-announced":               "3\n4\n",
 	})
 
-	// Waiting: one file, no chat text; the caption names the PRD; sections and Approve as buttons.
+	// Waiting: three files and no chat text. The plan's caption names the PRD the TRD cites; each
+	// file has its sections as buttons; Approve and Change are on the last.
 	for _, text := range []string{"/plans detail 3", "/plans detail #3", "/plans detail 3 #proj", "/plans  detail  3  proj"} {
 		before := len(h.tg.docs)
-		if got := say(text); len(got) != 0 || len(h.tg.docs) != before+1 {
-			t.Fatalf("%s: sent %q and %d files, want one file", text, got, len(h.tg.docs)-before)
+		if got := say(text); len(got) != 0 || len(h.tg.docs) != before+3 {
+			t.Fatalf("%s: sent %q and %d files, want three files", text, got, len(h.tg.docs)-before)
 		}
-		d := lastDoc()
-		if d.name != "3-ids.html" || d.replyTo != 1 {
-			t.Errorf("%s: file %q replying to %d", text, d.name, d.replyTo)
+		plan, trdMsg, tsdMsg := h.tg.docs[before], h.tg.docs[before+1], h.tg.docs[before+2]
+		if plan.name != "3-ids.html" || trdMsg.name != "3-ids.trd.html" || tsdMsg.name != "3-ids.tsd.html" || plan.replyTo != 1 {
+			t.Errorf("%s: files %q %q %q, the plan replying to %d", text, plan.name, trdMsg.name, tsdMsg.name, plan.replyTo)
 		}
 		wantCaption := "[proj] 📄 <b>#3 Return IDs</b> · waiting for approval\n.agentroom/backlog/features/3-ids.md\n" +
 			`PRD: <a href="https://co.atlassian.net/wiki/spaces/LP/pages/269320321/Borrower+onboarding">Borrower onboarding</a>` +
-			"\n\nOpen the file for the whole doc, or tap a section to read it here."
-		if d.caption != wantCaption {
-			t.Errorf("%s: caption\n%q\nwant\n%q", text, d.caption, wantCaption)
+			"\n\nOpen a file for the whole doc, or tap a section to read it here."
+		if plan.caption != wantCaption {
+			t.Errorf("%s: plan caption\n%q\nwant\n%q", text, plan.caption, wantCaption)
 		}
-		for _, want := range []string{`"text":"Goal","callback_data":"doc:proj:3.0"`, `"text":"Plan","callback_data":"doc:proj:3.1"`,
-			`"text":"TRD","callback_data":"doc:proj:3.2"`, `"text":"TSD","callback_data":"doc:proj:3.3"`, `"callback_data":"plan-ok:proj:3"`} {
-			if !strings.Contains(d.markup, want) {
-				t.Errorf("%s: buttons lack %s: %s", text, want, d.markup)
+		if want := "[proj] 📐 <b>#3 TSD</b> · Return IDs\n.agentroom/backlog/features/3-ids.tsd.md"; tsdMsg.caption != want {
+			t.Errorf("%s: TSD caption %q, want %q", text, tsdMsg.caption, want)
+		}
+		for msg, wants := range map[*fakeDoc][]string{
+			&plan:   {`"text":"Goal","callback_data":"doc:proj:3.plan.0"`, `"text":"Plan","callback_data":"doc:proj:3.plan.1"`},
+			&trdMsg: {`"text":"Compatibility","callback_data":"doc:proj:3.trd.0"`},
+			&tsdMsg: {`"text":"Current state","callback_data":"doc:proj:3.tsd.0"`, `"text":"Design","callback_data":"doc:proj:3.tsd.1"`, `"callback_data":"plan-ok:proj:3"`},
+		} {
+			for _, want := range wants {
+				if !strings.Contains(msg.markup, want) {
+					t.Errorf("%s: %s's buttons lack %s: %s", text, msg.name, want, msg.markup)
+				}
 			}
+		}
+		if strings.Contains(plan.markup+trdMsg.markup, "plan-ok") {
+			t.Errorf("%s: Approve on a file before the last", text)
 		}
 	}
 
-	// The file is the whole doc as a readable page: real tables, code kept, raw HTML left out.
+	// Each file is its doc as a readable page: real tables, code kept, raw HTML left out.
 	page := lastDoc().content
-	for _, want := range []string{"<!DOCTYPE html>", "<title>#3 Return IDs</title>", "<h2>Technical specification</h2>",
-		"<table>", "<td>uuid</td>", "## not a heading", "proj · #3 Return IDs · waiting for approval"} {
+	for _, want := range []string{"<!DOCTYPE html>", "<title>#3 TSD · Return IDs</title>", "<h2>Design</h2>",
+		"<table>", "<td>uuid</td>", "## not a heading", "proj · #3 Return IDs · TSD · waiting for approval"} {
 		if !strings.Contains(page, want) {
-			t.Errorf("the HTML file lacks %q", want)
+			t.Errorf("the TSD's HTML file lacks %q", want)
 		}
 	}
 	if strings.Contains(page, "<script>") {
 		t.Error("the HTML file carries the doc's raw <script>")
 	}
 
-	// Approved and done: the file and section buttons, no Approve. A done item's doc is read from docs/.
+	// Approved and done: no spec yet, so just the plan, without Approve. A done item's doc is read from docs/.
 	for id, wantName := range map[string]string{"2": "2-a.html", "1": "1-built.html"} {
+		before := len(h.tg.docs)
 		say("/plans detail " + id)
 		d := lastDoc()
-		if d.name != wantName || strings.Contains(d.markup, "plan-ok") || !strings.Contains(d.markup, `"doc:proj:`+id+`.0"`) {
-			t.Errorf("plan %s: file %q, buttons %s", id, d.name, d.markup)
+		if len(h.tg.docs) != before+1 || d.name != wantName || strings.Contains(d.markup, "plan-ok") || !strings.Contains(d.markup, `"doc:proj:`+id+`.plan.0"`) {
+			t.Errorf("plan %s: %d files, the last %q, buttons %s", id, len(h.tg.docs)-before, d.name, d.markup)
 		}
 	}
 
-	// Tapping a section posts just it, formatted, as a reply to the file.
+	// Tapping a section posts just it, formatted, as a reply to its file.
 	before := len(h.tg.messages())
-	tap("doc:proj:3.3", 5001)
+	tap("doc:proj:3.tsd.1", 5003)
 	got := h.tg.messages()[before:]
-	if len(got) != 1 || !strings.HasPrefix(got[0], "[proj] 📄 #3 · <b>Technical specification</b>\n\n<pre>Field │ Type") ||
-		h.tg.replyTo[len(h.tg.replyTo)-1] != 5001 {
+	if len(got) != 1 || !strings.HasPrefix(got[0], "[proj] 📐 #3 TSD · <b>Design</b>\n\n<pre>Field │ Type") ||
+		h.tg.replyTo[len(h.tg.replyTo)-1] != 5003 {
 		t.Errorf("TSD tap sent %q", got)
 	}
 
 	// A long section stops after 3 messages and points at the file.
 	before = len(h.tg.messages())
-	tap("doc:proj:4.0", 5002)
+	tap("doc:proj:4.plan.0", 5002)
 	got = h.tg.messages()[before:]
 	if len(got) != 3 || !strings.HasSuffix(got[2], "… the rest is in the doc's file above.") {
 		t.Errorf("long section sent %d messages, ending %q", len(got), got[len(got)-1][max(0, len(got[len(got)-1])-60):])
 	}
 
-	// A section that's gone tells only the tapper.
-	before = len(h.tg.messages())
-	tap("doc:proj:3.9", 5001)
-	if n := len(h.tg.messages()); n != before || h.tg.answers[len(h.tg.answers)-1] != "That section is gone. /plans detail 3 shows the doc as it is now." {
-		t.Errorf("a stale tap posted %d messages, answered %q", n-before, h.tg.answers[len(h.tg.answers)-1])
+	// A section that's gone, a doc that isn't there, or a button from before docs were split
+	// tells only the tapper.
+	for _, data := range []string{"doc:proj:3.tsd.9", "doc:proj:2.trd.0", "doc:proj:3.3", "doc:proj:3.prd.0"} {
+		before = len(h.tg.messages())
+		tap(data, 5001)
+		if n := len(h.tg.messages()); n != before || !strings.HasPrefix(h.tg.answers[len(h.tg.answers)-1], "That section is gone. /plans detail ") {
+			t.Errorf("%s posted %d messages, answered %q", data, n-before, h.tg.answers[len(h.tg.answers)-1])
+		}
 	}
 
 	for text, want := range map[string]string{
@@ -140,11 +158,11 @@ func TestPlansDetailSendsTheDocAsAFileWithSectionButtons(t *testing.T) {
 }
 
 func TestDocSectionsSplitAtHeadingsOutsideCode(t *testing.T) {
-	got := docSections("# T\nintro\n## A\none\n```\n## inside code\n```\n## Technical requirements\ntwo\n")
-	if len(got) != 2 || got[0].Title != "A" || !strings.Contains(got[0].Body, "## inside code") || got[1].Title != "Technical requirements" {
+	got := docSections("# T\nintro\n## A\none\n```\n## inside code\n```\n## Open questions\ntwo\n")
+	if len(got) != 2 || got[0].Title != "A" || !strings.Contains(got[0].Body, "## inside code") || got[1].Title != "Open questions" {
 		t.Errorf("sections %+v", got)
 	}
-	if sectionLabel(got[1].Title) != "TRD" || sectionLabel("Acceptance criteria for the whole thing") != "Acceptance criteria f…" {
-		t.Errorf("labels %q %q", sectionLabel(got[1].Title), sectionLabel("Acceptance criteria for the whole thing"))
+	if sectionLabel("Acceptance criteria for the whole thing") != "Acceptance criteria f…" {
+		t.Errorf("label %q", sectionLabel("Acceptance criteria for the whole thing"))
 	}
 }

@@ -19,9 +19,9 @@ import (
 	"github.com/yuin/goldmark/extension"
 )
 
-// A feature doc with its TRD and TSD runs to pages, too long for chat messages. /plans detail
-// sends it as one message: the whole doc as an HTML file to open, a caption with its header and
-// the Confluence PRDs it cites, and a button per section that posts just that section here.
+// An item's plan, TRD and TSD run to pages, too long for chat messages. /plans detail sends
+// each as an HTML file to open, with a button per section that posts just that section here,
+// and the plan's caption links the Confluence PRDs they cite.
 
 // docSection is a doc's "## " section: its heading and the Markdown under it.
 type docSection struct{ Title, Body string }
@@ -50,15 +50,8 @@ func docSections(md string) []docSection {
 	return out
 }
 
-// sectionLabel is a section's button text: TRD and TSD for the engineer's sections, else the
-// heading, cut to fit a button.
+// sectionLabel is a section's button text: its heading, cut to fit a button.
 func sectionLabel(title string) string {
-	switch strings.ToLower(title) {
-	case "technical requirements":
-		return "TRD"
-	case "technical specification":
-		return "TSD"
-	}
 	if utf8.RuneCountInString(title) > 22 {
 		return string([]rune(title)[:21]) + "…"
 	}
@@ -137,38 +130,96 @@ func docFile(title, meta, md string) ([]byte, error) {
 	return page.Bytes(), err
 }
 
-// docButton is the callback data of a section button: "doc:<project>:<id>.<section>". The
-// dot keeps the last part a plain ID, as onButton requires.
-func docButton(project, id string, section int) string {
-	return "doc:" + project + ":" + id + "." + strconv.Itoa(section)
+// itemDoc is one of an item's documents: its plan (the feature doc), its TRD or its TSD.
+type itemDoc struct {
+	key, label, icon string
+	path             func(doc string) string // from the feature doc's path
 }
 
-// postPlanDetail sends p's feature doc as a file, with its sections as buttons and, while p
-// awaits approval, Approve / Change.
+var itemDocs = []itemDoc{
+	{"plan", "Plan", "📄", func(doc string) string { return doc }},
+	{"trd", "TRD", "📐", trdPath},
+	{"tsd", "TSD", "📐", tsdPath},
+}
+
+// docButton is the callback data of a section button: "doc:<project>:<id>.<doc>.<section>",
+// e.g. doc:s3gate:12.tsd.3. The dots keep the last part a plain ID, as onButton requires.
+func docButton(project, id string, d itemDoc, section int) string {
+	return "doc:" + project + ":" + id + "." + d.key + "." + strconv.Itoa(section)
+}
+
+// postPlanDetail sends p's plan, TRD and TSD, each as an HTML file with its sections as
+// buttons. The plan's caption links the PRDs they cite; the last file carries Approve / Change
+// while p awaits approval.
 func (r *Room) postPlanDetail(ctx context.Context, project, dir string, p itemPlan, replyTo int) {
 	if p.Doc == "" {
 		r.say(ctx, "Item #"+p.ID+" has no feature doc (its line has no link to a .md file).", replyTo)
 		return
 	}
-	raw, err := os.ReadFile(filepath.Join(dir, p.Doc))
-	if err != nil {
-		r.say(ctx, "Item #"+p.ID+"'s feature doc "+p.Doc+" is missing.", replyTo)
-		return
+	type file struct {
+		d        itemDoc
+		path, md string
 	}
-	md := string(raw)
-	meta := fmt.Sprintf("#%s %s · %s · %s", p.ID, p.Title, stageNames[p.Stage], p.Doc)
-	file, err := docFile("#"+p.ID+" "+p.Title, project+" · "+meta, md)
-	if err != nil {
-		r.say(ctx, "❌ Couldn't render #"+p.ID+"'s doc: "+err.Error(), replyTo)
-		return
+	var files []file
+	var all strings.Builder
+	for _, d := range itemDocs {
+		raw, err := os.ReadFile(filepath.Join(dir, d.path(p.Doc)))
+		if err != nil && d.key == "plan" {
+			r.say(ctx, "Item #"+p.ID+"'s feature doc "+p.Doc+" is missing.", replyTo)
+			return
+		}
+		if err == nil && strings.TrimSpace(string(raw)) != "" {
+			files = append(files, file{d, d.path(p.Doc), string(raw)})
+			all.Write(raw)
+		}
 	}
 
+	thread := r.threadOf(replyTo)
+	if replyTo == 0 {
+		thread = r.projectTopic(ctx, project)
+	}
+	tag := "[" + project + "] "
+	if thread != 0 && thread == r.state.Topic(project) {
+		tag = ""
+	}
+	for i, f := range files {
+		var caption strings.Builder
+		if f.d.key == "plan" {
+			fmt.Fprintf(&caption, "%s📄 <b>#%s %s</b> · %s\n%s", esc(tag), esc(p.ID), esc(p.Title), stageNames[p.Stage], esc(f.path))
+			for i, l := range r.prdLinks(all.String()) {
+				if i == 3 {
+					break
+				}
+				fmt.Fprintf(&caption, "\nPRD: <a href=\"%s\">%s</a>", esc(l.URL), esc(l.Title))
+			}
+			if trd, tsd := specWritten(dir, p); !trd || !tsd {
+				if line := r.specLine(dir, p); line != "" {
+					caption.WriteString("\n" + esc(line))
+				}
+			}
+			caption.WriteString("\n\nOpen a file for the whole doc, or tap a section to read it here.")
+		} else {
+			fmt.Fprintf(&caption, "%s%s <b>#%s %s</b> · %s\n%s", esc(tag), f.d.icon, esc(p.ID), f.d.label, esc(p.Title), esc(f.path))
+		}
+		kb := sectionButtons(project, p.ID, f.d, f.md)
+		if i == len(files)-1 {
+			kb = append(kb, planButtons(project, p)...)
+		}
+		meta := fmt.Sprintf("%s · #%s %s · %s · %s · %s", project, p.ID, p.Title, f.d.label, stageNames[p.Stage], f.path)
+		if !r.sendDocFile(ctx, project, p, f.path, f.d.label, meta, f.md, caption.String(), kb, thread, replyTo) {
+			return
+		}
+	}
+}
+
+// sectionButtons are a doc's "## " sections as buttons, three to a row, at most 18 (and none
+// whose data would pass Telegram's 64-byte limit).
+func sectionButtons(project, id string, d itemDoc, md string) [][]models.InlineKeyboardButton {
 	var kb [][]models.InlineKeyboardButton
 	var row []models.InlineKeyboardButton
-	sections := docSections(md)
-	for i, s := range sections {
-		data := docButton(project, p.ID, i)
-		if len(data) > 64 || i >= 18 { // Telegram's callback data limit; six rows of three stay readable
+	for i, s := range docSections(md) {
+		data := docButton(project, id, d, i)
+		if len(data) > 64 || i >= 18 {
 			break
 		}
 		row = append(row, models.InlineKeyboardButton{Text: sectionLabel(s.Title), CallbackData: data})
@@ -179,35 +230,25 @@ func (r *Room) postPlanDetail(ctx context.Context, project, dir string, p itemPl
 	if len(row) > 0 {
 		kb = append(kb, row)
 	}
-	kb = append(kb, planButtons(project, p)...)
+	return kb
+}
 
-	thread := r.threadOf(replyTo)
-	if replyTo == 0 {
-		thread = r.projectTopic(ctx, project)
+// sendDocFile sends md, rendered as a standalone HTML page, as a file message. It reports
+// whether Telegram took it, having told the group when it didn't.
+func (r *Room) sendDocFile(ctx context.Context, project string, p itemPlan, path, label, meta, md, caption string,
+	kb [][]models.InlineKeyboardButton, thread, replyTo int) bool {
+	page, err := docFile("#"+p.ID+" "+label+" · "+p.Title, meta, md)
+	if err != nil {
+		r.say(ctx, "❌ Couldn't render #"+p.ID+"'s "+label+": "+err.Error(), replyTo)
+		return false
 	}
-	tag := "[" + project + "] "
-	if thread != 0 && thread == r.state.Topic(project) {
-		tag = ""
-	}
-	var caption strings.Builder
-	fmt.Fprintf(&caption, "%s📄 <b>#%s %s</b> · %s\n%s", esc(tag), esc(p.ID), esc(p.Title), stageNames[p.Stage], esc(p.Doc))
-	for i, l := range r.prdLinks(md) {
-		if i == 3 {
-			break
-		}
-		fmt.Fprintf(&caption, "\nPRD: <a href=\"%s\">%s</a>", esc(l.URL), esc(l.Title))
-	}
-	if len(sections) > 0 {
-		caption.WriteString("\n\nOpen the file for the whole doc, or tap a section to read it here.")
-	}
-
 	b := r.bots["product"]
 	if b == nil {
 		b = r.bots[r.cfg.Listener]
 	}
 	params := &bot.SendDocumentParams{ChatID: r.cfg.ChatID, MessageThreadID: thread,
-		Document: &models.InputFileUpload{Filename: strings.TrimSuffix(filepath.Base(p.Doc), ".md") + ".html", Data: bytes.NewReader(file)},
-		Caption:  caption.String(), ParseMode: models.ParseModeHTML}
+		Document: &models.InputFileUpload{Filename: strings.TrimSuffix(filepath.Base(path), ".md") + ".html", Data: bytes.NewReader(page)},
+		Caption:  caption, ParseMode: models.ParseModeHTML}
 	if len(kb) > 0 {
 		params.ReplyMarkup = &models.InlineKeyboardMarkup{InlineKeyboard: kb}
 	}
@@ -216,31 +257,40 @@ func (r *Room) postPlanDetail(ctx context.Context, project, dir string, p itemPl
 	}
 	msg, err := b.SendDocument(ctx, params)
 	if err != nil {
-		log.Printf("%s: send #%s's doc: %v", project, p.ID, err)
-		r.say(ctx, "❌ Couldn't send #"+p.ID+"'s doc: "+tail(err.Error(), 200), replyTo)
-		return
+		log.Printf("%s: send #%s's %s: %v", project, p.ID, label, err)
+		r.say(ctx, "❌ Couldn't send #"+p.ID+"'s "+label+": "+tail(err.Error(), 200), replyTo)
+		return false
 	}
 	if thread != 0 {
 		r.noteTopic(msg.ID, thread)
 	}
+	return true
 }
 
-// onDocButton posts the tapped section of an item's doc, as a reply to the doc. It reads the
-// doc as it is now; a section that's gone says so to the tapper only.
+// onDocButton posts the tapped section of one of an item's docs, as a reply to its file. It
+// reads the doc as it is now; a section that's gone says so to the tapper only.
 func (r *Room) onDocButton(ctx context.Context, receiver *bot.Bot, q *models.CallbackQuery, project, dir, ref string) {
 	answer := func(text string) {
 		_, _ = receiver.AnswerCallbackQuery(ctx, &bot.AnswerCallbackQueryParams{CallbackQueryID: q.ID, Text: text})
 	}
-	id, n, _ := strings.Cut(ref, ".")
-	i, err := strconv.Atoi(n)
-	p, found := findPlan(dir, id)
-	var raw []byte
-	if found && p.Doc != "" {
-		raw, _ = os.ReadFile(filepath.Join(dir, p.Doc))
+	parts := strings.Split(ref, ".")
+	id := parts[0]
+	var d itemDoc
+	for _, k := range itemDocs {
+		if len(parts) == 3 && k.key == parts[1] {
+			d = k
+		}
 	}
-	sections := docSections(string(raw))
-	if err != nil || raw == nil || i < 0 || i >= len(sections) {
-		answer("That section is gone. /plans detail " + id + " shows the doc as it is now.")
+	p, found := findPlan(dir, id)
+	var sections []docSection
+	i := -1
+	if found && p.Doc != "" && d.key != "" {
+		raw, _ := os.ReadFile(filepath.Join(dir, d.path(p.Doc)))
+		sections = docSections(string(raw))
+		i, _ = strconv.Atoi(parts[2])
+	}
+	if i < 0 || i >= len(sections) {
+		answer("That section is gone. /plans detail " + id + " shows the docs as they are now.")
 		return
 	}
 	answer("")
@@ -249,7 +299,7 @@ func (r *Room) onDocButton(ctx context.Context, receiver *bot.Bot, q *models.Cal
 	if q.Message.Message != nil {
 		replyTo = q.Message.Message.ID
 	}
-	pieces := splitMarkdown("📄 #"+p.ID+" · **"+s.Title+"**\n\n"+s.Body, detailPiece)
+	pieces := splitMarkdown(d.icon+" #"+p.ID+" "+d.label+" · **"+s.Title+"**\n\n"+s.Body, detailPiece)
 	if len(pieces) > detailMessages {
 		pieces = pieces[:detailMessages]
 		pieces[detailMessages-1] += "\n\n… the rest is in the doc's file above."

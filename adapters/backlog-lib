@@ -78,6 +78,13 @@ backlog_doc() {
 	}'
 }
 
+# backlog_doc_files DOC prints the item's documents, space-separated: its feature doc DOC and
+# the TRD and TSD the engineer writes beside it ("features/12-presign-put.trd.md", ".tsd.md").
+# backlog_doc allows no spaces in DOC, so the list splits safely unquoted.
+backlog_doc_files() {
+	echo "$1 ${1%.md}.trd.md ${1%.md}.tsd.md"
+}
+
 # backlog_ticked LINE prints LINE checked, without #awaiting-approval.
 backlog_ticked() {
 	printf '%s\n' "$1" | "${AWK:-awk}" '{

@@ -1,8 +1,8 @@
 #!/bin/sh
 # Noodle backlog adapter: done <id>. Noodle runs it from the main checkout when order <id> has
 # finished, after its build was merged. It removes item <id> from the pending backlog,
-# .agentroom/backlog/todos.md, and deletes its pending feature doc: the item's own commit,
-# made by backlog-bundle, already put both in docs/.
+# .agentroom/backlog/todos.md, and deletes its pending feature doc, TRD and TSD: the item's own commit,
+# made by backlog-bundle, already put them in docs/.
 #
 # If the merged build never ran backlog-bundle (HEAD's docs/todos.md lacks "<id>. [x]"), it
 # commits the ticked line and the doc itself, touching only those two paths, and tells the
@@ -38,16 +38,17 @@ doc=$(backlog_doc "$line")
 
 if ! git show "HEAD:$BACKLOG_BUILT" 2>/dev/null | grep -q "^$id\. \[[xX]\] "; then
 	paths=$BACKLOG_BUILT
-	if [ -n "$doc" ] && [ -f ".agentroom/backlog/$doc" ]; then
-		mkdir -p "$(dirname "docs/$doc")"
-		cp ".agentroom/backlog/$doc" "docs/$doc"
-		paths="docs/$doc $paths"
-	fi
+	for f in ${doc:+$(backlog_doc_files "$doc")}; do
+		[ -f ".agentroom/backlog/$f" ] || continue
+		mkdir -p "$(dirname "docs/$f")"
+		cp ".agentroom/backlog/$f" "docs/$f"
+		paths="docs/$f $paths"
+	done
 	backlog_put "$BACKLOG_BUILT" "$section" "$(backlog_ticked "$line")"
 	lock=$(git rev-parse --git-path index.lock 2>/dev/null || echo .git/index.lock)
 	tries=1
-	# $paths is unquoted on purpose: two paths without spaces (backlog_doc allows none). The doc
-	# is new to git, and commit --only takes only paths git knows, hence the add.
+	# $paths is unquoted on purpose: paths without spaces (backlog_doc allows none). The docs
+	# are new to git, and commit --only takes only paths git knows, hence the add.
 	until git add -- $paths && git commit -q --only -m "chore(todos): tick item $id" -- $paths >&2; do
 		if [ ! -e "$lock" ] || [ "$tries" -ge 5 ]; then
 			git reset -q -- $paths 2>/dev/null || true # Noodle refuses to merge with anything staged
@@ -63,5 +64,5 @@ if ! git show "HEAD:$BACKLOG_BUILT" 2>/dev/null | grep -q "^$id\. \[[xX]\] "; th
 fi
 
 backlog_remove "$BACKLOG_PENDING" "$id"
-[ -z "$doc" ] || rm -f ".agentroom/backlog/$doc"
+for f in ${doc:+$(backlog_doc_files "$doc")}; do rm -f ".agentroom/backlog/$f"; done
 note "item $id is done; removed it from $BACKLOG_PENDING"

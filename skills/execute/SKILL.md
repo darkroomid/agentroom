@@ -24,8 +24,9 @@ work is committed and verified, or you're blocked.
    breakdown: build every step, in order, in this one session, one commit per step. Don't
    split steps further or add steps; if the plan turns out wrong, stop and post what's wrong
    instead of quietly changing it. Without a plan, the order's prompt is the scope.
-   If the doc has `## Technical requirements` (TRD) and `## Technical specification` (TSD),
-   they're the design the human approved with the plan: meet every requirement, and build what
+   If the item has a TRD and a TSD, beside the doc and named after it (`12-presign-put.trd.md`
+   and `12-presign-put.tsd.md`; read them there too, and `backlog-bundle` adds them with the
+   doc), they're the design the human approved with the plan: meet every requirement, and build what
    the TSD specifies (its data model, contracts and test plan). If the code proves the TSD
    wrong, stop and post what's wrong instead of building something else.
    If the doc has a `## Spec changes` section, make exactly those edits to `docs/spec.md` in

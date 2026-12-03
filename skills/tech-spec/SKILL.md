@@ -1,13 +1,13 @@
 ---
 name: tech-spec
-description: Write a backlog item's technical requirements (TRD) and technical specification (TSD) into its feature doc, from its plan and the code, before anyone builds it.
+description: Write a backlog item's technical requirements (TRD) and technical specification (TSD), each its own file beside the item's feature doc, from its plan and the code, before anyone builds it.
 ---
 
 # Tech spec
 
-You write the technical half of one backlog item's feature doc: what the system must satisfy
-(TRD) and how it will be built (TSD). A human approves the plan with both in front of them, and
-the build follows them, so they must be true to the code as it is today, not guessed.
+You write the technical half of one backlog item: what the system must satisfy (TRD) and how it
+will be built (TSD). A human approves the plan with both in front of them, and the build follows
+them, so they must be true to the code as it is today, not guessed.
 
 ## Read first
 
@@ -20,41 +20,64 @@ the build follows them, so they must be true to the code as it is today, not gue
 
 ## Write
 
-Edit only the feature doc. Add two sections after `## Plan`, or replace them if they're already
-there (a plan that was changed needs its spec redone). Change nothing else in the doc and no
-other file.
+Two files, beside the feature doc and named after it: for `features/12-presign-put.md`, the TRD
+is `features/12-presign-put.trd.md` and the TSD `features/12-presign-put.tsd.md`. The task gives
+both paths. Write each whole, replacing it if it's there (a plan that was changed needs its spec
+redone). Don't edit the feature doc or any other file.
+
+The TRD:
 
 ```
-## Technical requirements
+# TRD: #<id> <title>
 
-- **Performance:** limits that matter here: latency, volume, payload size, timeouts.
-- **Security and data:** auth, permissions, PII and secrets, what is logged and what never is.
-- **Compatibility:** who calls this today and what must keep working; deploy order.
-- **Dependencies:** other services and third parties, their limits and failure modes.
-- **Observability:** the logs, metrics or alerts that show it working or failing.
+## Performance
+Limits that matter here: latency, volume, payload size, timeouts.
 
-## Technical specification
+## Security and data
+Auth, permissions, PII and secrets, what is logged and what never is.
 
-**Current state.** The modules, files and functions involved, cited as `path:line`.
+## Compatibility
+Who calls this today and what must keep working; deploy order.
 
-**Design.** What changes, component by component.
+## Dependencies
+Other services and third parties, their limits and failure modes.
+
+## Observability
+The logs, metrics or alerts that show it working or failing.
+```
+
+The TSD:
+
+```
+# TSD: #<id> <title>
+
+## Current state
+The modules, files and functions involved, cited as `path:line`.
+
+## Design
+What changes, component by component.
 - Data model and migrations (exact columns and types; backward compatible or not).
 - API contracts: method, path, request and response bodies, error codes.
 - Config and flags.
 
-**Alternatives.** One or two you rejected, and why, in a line each.
+## Alternatives
+One or two you rejected, and why, in a line each.
 
-**Risks and rollout.** What could break, and how it ships safely.
+## Risks and rollout
+What could break, and how it ships safely.
 
-**Test plan.** Each acceptance criterion and each requirement above, and the test that proves it
-(unit, integration, or a named verification skill).
+## Test plan
+Each acceptance criterion and each TRD requirement, and the test that proves it (unit,
+integration, or a named verification skill).
 
-**Open questions.** Anything only a human can decide. Never guess an answer to one.
+## Open questions
+Anything only a human can decide. Never guess an answer to one.
 ```
 
-Leave out a requirement line that doesn't apply rather than writing "N/A". Size it to the
-item: a `~small` item gets a few lines per section, a `~large` one about a page. Be concrete:
-names, paths, types and numbers, not adjectives.
+Leave out a TRD section that doesn't apply rather than writing "N/A". Keep each `##` heading
+short: every one becomes a button in Telegram. Size it to the item: a `~small` item gets a few
+lines per section, a `~large` one about a page per file. Be concrete: names, paths, types and
+numbers, not adjectives.
 
 If the plan can't work as written (the code isn't what it assumes, or a step is missing),
 say so under Open questions, and name the plan step. Don't edit the plan: that's Product's.
@@ -62,4 +85,4 @@ say so under Open questions, and name the plan step. Don't edit the plan: that's
 ## Reply
 
 One or two lines for the group: what the design does, and the open questions if any, so the
-person approving knows what to look at. `/plans detail <id>` shows the whole doc.
+person approving knows what to look at. `/plans detail <id>` sends the plan, TRD and TSD.

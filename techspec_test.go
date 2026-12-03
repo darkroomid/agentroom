@@ -29,8 +29,17 @@ func specHarness(t *testing.T) (*harness, string) {
 	return h, dir
 }
 
-const withSpec = "# Return IDs\n\n## Plan\n1. Add id to both responses.\n\n" +
-	"## Technical requirements\n\n- **Compatibility:** additive field.\n\n## Technical specification\n\n**Design.** Add `id`.\n"
+// writeSpec writes item 3's TRD and TSD beside its feature doc, as the engineer would; "" leaves one out.
+func writeSpec(t *testing.T, dir, trd, tsd string) {
+	t.Helper()
+	for path, body := range map[string]string{"3-ids.trd.md": trd, "3-ids.tsd.md": tsd} {
+		path = filepath.Join(dir, ".agentroom/backlog/features", path)
+		os.Remove(path)
+		if body != "" {
+			os.WriteFile(path, []byte(body), 0o644)
+		}
+	}
+}
 
 func cardFor(msgs []string, id string) string {
 	for i := len(msgs) - 1; i >= 0; i-- {
@@ -63,9 +72,10 @@ func TestANewPlanGetsItsTechSpecBeforeItsCard(t *testing.T) {
 		t.Fatalf("%d Claude turns, want the engineer's one", len(turns))
 	}
 	for _, want := range []string{
-		`for item #3 "Return IDs", in its feature doc .agentroom/backlog/features/3-ids.md`,
+		`for item #3 "Return IDs", from its feature doc .agentroom/backlog/features/3-ids.md, ` +
+			"into .agentroom/backlog/features/3-ids.trd.md and .agentroom/backlog/features/3-ids.tsd.md",
 		"agentroom (the team's bot, not an agent) gives you this job now",
-		"## Technical requirements", "## Technical specification", "**Open questions.**", // the skill itself
+		"# TRD: #<id> <title>", "# TSD: #<id> <title>", "## Open questions", // the skill itself
 		"settings: unset", // a normal turn: it may write the doc, unlike a handoff
 	} {
 		if !strings.Contains(turns[0], want) {
@@ -89,13 +99,21 @@ func TestANewPlanGetsItsTechSpecBeforeItsCard(t *testing.T) {
 	if readLines(specRequestedPath(dir))["3"] {
 		t.Error("Change left plan 3's spec marked as requested")
 	}
-	os.WriteFile(filepath.Join(dir, ".agentroom/backlog/features/3-ids.md"), []byte(withSpec), 0o644) // as if written
+	writeSpec(t, dir, "# TRD: #3 Return IDs\n\n## Compatibility\nAdditive field.\n", "  \n") // a blank TSD isn't one
 	h.room.announcePlans(ctx, h.project)
 	h.room.runs.Wait()
-	if len(h.turns()) != 2 {
-		t.Errorf("%d turns after Change, want the engineer asked again", len(h.turns()))
+	if card := cardFor(h.tg.messages(), "3"); !strings.Contains(card, "⚠️ TRD ✓ · TSD ✗ · /spec 3") {
+		t.Errorf("card with only a TRD:\n%s", card)
 	}
-	if card := cardFor(h.tg.messages(), "3"); !strings.Contains(card, "📐 TRD ✓ · TSD ✓ · /plans detail 3 shows them") {
+	h.room.onButton(ctx, h.room.bots["product"], &models.CallbackQuery{ID: "c2",
+		From: models.User{ID: 7, Username: "me"}, Data: "plan-no:proj:3"})
+	writeSpec(t, dir, "# TRD: #3 Return IDs\n\n## Compatibility\nAdditive field.\n", "# TSD: #3 Return IDs\n\n## Design\nAdd `id`.\n")
+	h.room.announcePlans(ctx, h.project)
+	h.room.runs.Wait()
+	if len(h.turns()) != 3 {
+		t.Errorf("%d turns after two Changes, want the engineer asked each time", len(h.turns()))
+	}
+	if card := cardFor(h.tg.messages(), "3"); !strings.Contains(card, "📐 TRD ✓ · TSD ✓ · /plans detail 3 sends them") {
 		t.Errorf("card with a spec:\n%s", card)
 	}
 }
@@ -126,7 +144,7 @@ func TestSpecCommandAsksTheEngineerAndRepostsTheCard(t *testing.T) {
 		"/spec":   "Usage: /spec <id> [#project], e.g. /spec 3",
 		"/spec x": "Usage: /spec <id> [#project], e.g. /spec 3",
 		"/spec 9": "📋 No item #9 in proj's backlog. /todos lists it.",
-		"/spec 1": "Item #1 is already built. Its doc, spec included, is docs/features/1-built.md.",
+		"/spec 1": "Item #1 is already built. Its plan is docs/features/1-built.md, with its TRD and TSD beside it.",
 	} {
 		if got := say(text); len(got) != 1 || got[0] != want {
 			t.Errorf("%s: %q, want %q", text, got, want)
@@ -136,7 +154,7 @@ func TestSpecCommandAsksTheEngineerAndRepostsTheCard(t *testing.T) {
 		t.Fatalf("a refused /spec ran Claude:\n%s", h.prompts())
 	}
 
-	os.WriteFile(filepath.Join(dir, ".agentroom/backlog/features/3-ids.md"), []byte(withSpec), 0o644)
+	writeSpec(t, dir, "# TRD\n", "# TSD\n")
 	got := say("/spec 3")
 	if len(got) != 3 || got[0] != "🛠 Asked the engineer for #3's TRD and TSD." || got[1] != "[proj] Spec written: one new column." {
 		t.Fatalf("/spec 3 sent %q", got)
