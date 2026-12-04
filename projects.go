@@ -70,7 +70,7 @@ func (c *Config) CreateProject(name string) (string, error) {
 	if _, err := os.Stat(dir); err == nil {
 		return "", fmt.Errorf("project %q already exists", name)
 	}
-	if err := os.MkdirAll(filepath.Join(dir, "docs", "features"), 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
 	if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte(".agentroom/\n"), 0o644); err != nil {

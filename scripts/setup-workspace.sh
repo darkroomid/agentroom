@@ -66,6 +66,36 @@ done
 for a in "$repo"/adapters/backlog-*; do
 	sync "$a" "$ws/.shared-adapters/$(basename "$a")"
 done
+rm -f "$ws/.shared-adapters/backlog-lib" # the old shell adapters' library
+
+# The adapters run agentroom backlog …: link the agentroom built in this repo (go build -o
+# agentroom .) beside them, so Noodle's loops find it without it being on PATH.
+if [ -x "$repo/agentroom" ]; then
+	if [ "$(readlink "$ws/.shared-adapters/agentroom" 2>/dev/null)" = "$repo/agentroom" ]; then
+		echo "  = $ws/.shared-adapters/agentroom -> $repo/agentroom"
+	else
+		ln -sfn "$repo/agentroom" "$ws/.shared-adapters/agentroom"
+		echo "  + $ws/.shared-adapters/agentroom -> $repo/agentroom"
+	fi
+elif ! command -v agentroom >/dev/null 2>&1; then
+	echo "  ! no agentroom binary: build it (go build -o agentroom .) and rerun, or put agentroom on PATH" >&2
+fi
+
+# The workspace backlog: every project's items, plans, TRDs and TSDs (agentroom backlog).
+mkdir -p "$ws/.backlog/items" "$ws/.backlog/specs"
+if [ -e "$ws/.git" ]; then
+	echo "  = $ws is a git repo (the backlog's history)"
+else
+	git -C "$ws" init -q && echo "  + git init $ws (the backlog's history)"
+fi
+# Only the backlog is the workspace repo's: projects are repos of their own.
+if [ ! -e "$ws/.gitignore" ]; then
+	printf '%s\n' '# The workspace repo holds the backlog only; projects are repos of their own.' '/*' '!/.backlog/' '!/.gitignore' \
+		'/.backlog/.lock' '/.backlog/announced' '/.backlog/specs-requested' >"$ws/.gitignore"
+	echo "  + $ws/.gitignore"
+else
+	echo "  = $ws/.gitignore (kept as is)"
+fi
 
 # pstack skills live under a versioned folder (…/pstack/0.15.43/skills) that moves on every
 # plugin update, so projects point at a stable link instead. Newest installed version wins.

@@ -7,8 +7,34 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
+
+var built struct {
+	once     sync.Once
+	bin, err string
+}
+
+// agentroomBinary builds this agentroom once per test run, for the adapters to call.
+func agentroomBinary(t *testing.T) string {
+	t.Helper()
+	built.once.Do(func() {
+		dir, err := os.MkdirTemp("", "agentroom-bin")
+		if err != nil {
+			built.err = err.Error()
+			return
+		}
+		built.bin = filepath.Join(dir, "agentroom")
+		if out, err := exec.Command("go", "build", "-o", built.bin, ".").CombinedOutput(); err != nil {
+			built.err = err.Error() + "\n" + string(out)
+		}
+	})
+	if built.err != "" {
+		t.Fatalf("build agentroom: %s", built.err)
+	}
+	return built.bin
+}
 
 // cliWorkspace is a workspace with project proj (a git repo on main), an optional workspace
 // repo, and items: #1 approved in proj, #2 awaiting approval, #3 approved in proj and other.
@@ -165,7 +191,7 @@ func TestNewFilesAnItemForProduct(t *testing.T) {
 		t.Errorf("item 4: %+v", it)
 	}
 	if subject := gitIn(t, ws, "log", "-1", "--format=%s"); subject != "backlog: add #4 Crash on start" {
-		t.Errorf("workspace commit %q", subject)
+		t.Errorf("workspace commit %q (stderr %q)", subject, stderr)
 	}
 	if _, _, code := runCLI(t, repo, "new", "--kind", "epic", "X"); code == 0 {
 		t.Error("new accepted kind epic")
@@ -175,10 +201,7 @@ func TestNewFilesAnItemForProduct(t *testing.T) {
 // The adapters Noodle runs are wrappers: run them as Noodle does, against a built agentroom.
 func TestTheNoodleAdaptersRunAgentroom(t *testing.T) {
 	ws, repo, b := cliWorkspace(t, false)
-	bin := filepath.Join(t.TempDir(), "agentroom")
-	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
-		t.Fatalf("build: %v\n%s", err, out)
-	}
+	bin := agentroomBinary(t)
 	adapters := filepath.Join(ws, ".shared-adapters")
 	os.Mkdir(adapters, 0o755)
 	for _, a := range []string{"backlog-sync", "backlog-done", "backlog-bundle"} {

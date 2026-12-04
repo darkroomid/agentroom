@@ -64,7 +64,7 @@ func backlogCLI(args []string, stdout, stderr io.Writer) int {
 			note("%v", err)
 			return 1
 		}
-		if err := b.Commit(fmt.Sprintf("backlog: add #%d %s", it.ID, it.Title), it.Dir); err != nil {
+		if err := b.Commit(fmt.Sprintf("backlog: add #%d %s", it.ID, it.Title), it.Dir, filepath.Join(b.Root, "next-id")); err != nil {
 			note("%v", err)
 		}
 		fmt.Fprintf(stdout, "#%d %s\nplan: %s\n", it.ID, it.Title, it.Doc(planDoc))

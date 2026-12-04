@@ -2,5 +2,8 @@
 # Noodle backlog adapter: sync. Noodle runs it from the project root. It prints this project's
 # items of the workspace backlog (<workspace>/.backlog/), one JSON line each; items whose plan
 # isn't approved are left out. agentroom does the work: agentroom backlog sync.
-ws=$(cd "$(dirname "$0")/.." && pwd -P)
-exec "${AGENTROOM_BIN:-agentroom}" backlog sync --workspace "$ws"
+here=$(cd "$(dirname "$0")" && pwd -P)
+ws=$(dirname "$here")
+bin=${AGENTROOM_BIN:-$here/agentroom}
+[ -x "$bin" ] || bin=agentroom
+exec "$bin" backlog sync --workspace "$ws"

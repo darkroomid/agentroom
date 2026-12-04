@@ -320,7 +320,7 @@ func (r *Room) newProject(ctx context.Context, name string, replyTo int) {
 		return
 	}
 	r.state.SetActive(name)
-	r.say(ctx, "🆕 Created "+name+" (git init, docs/features/) and switched to it.", replyTo)
+	r.say(ctx, "🆕 Created "+name+" (git init) and switched to it. Its backlog is the workspace's.", replyTo)
 }
 
 func (r *Room) noodleCmd(ctx context.Context, arg string, replyTo int) {

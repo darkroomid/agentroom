@@ -226,11 +226,13 @@ func (b Backlog) create(it *Item, plan string) error {
 	if err := saveItem(*it); err != nil {
 		return err
 	}
-	next, err := b.nextID()
-	if err != nil || next > it.ID {
-		return err
+	path := filepath.Join(b.Root, "next-id")
+	if raw, err := os.ReadFile(path); err == nil {
+		if n, err := strconv.Atoi(strings.TrimSpace(string(raw))); err == nil && n > it.ID {
+			return nil // already past it (a migration numbers items ahead)
+		}
 	}
-	return writeFileAtomic(filepath.Join(b.Root, "next-id"), []byte(strconv.Itoa(it.ID+1)+"\n"))
+	return writeFileAtomic(path, []byte(strconv.Itoa(it.ID+1)+"\n"))
 }
 
 // nextID is the number the next item gets: next-id, or one past the highest item.

@@ -3,5 +3,8 @@
 # finished, after its build was merged. It marks item <id> built in this project, in the
 # workspace backlog, and commits that in the workspace's git repo. It always exits 0: a failing
 # done command makes Noodle's order completion fail. agentroom backlog done does the work.
-ws=$(cd "$(dirname "$0")/.." && pwd -P)
-exec "${AGENTROOM_BIN:-agentroom}" backlog done --workspace "$ws" "${1:-}"
+here=$(cd "$(dirname "$0")" && pwd -P)
+ws=$(dirname "$here")
+bin=${AGENTROOM_BIN:-$here/agentroom}
+[ -x "$bin" ] || bin=agentroom
+exec "$bin" backlog done --workspace "$ws" "${1:-}"

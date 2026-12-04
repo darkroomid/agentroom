@@ -4,5 +4,8 @@
 # branch into one commit, "feat(<id>): <title>", with an "Agentroom-Item: <id>" trailer, so
 # Noodle merges the item as one commit. Run again, it leaves a bundled item alone; it refuses
 # uncommitted changes or a branch with no commits. agentroom backlog bundle does the work.
-ws=$(cd "$(dirname "$0")/.." && pwd -P)
-exec "${AGENTROOM_BIN:-agentroom}" backlog bundle --workspace "$ws" "${1:-}"
+here=$(cd "$(dirname "$0")" && pwd -P)
+ws=$(dirname "$here")
+bin=${AGENTROOM_BIN:-$here/agentroom}
+[ -x "$bin" ] || bin=agentroom
+exec "$bin" backlog bundle --workspace "$ws" "${1:-}"
