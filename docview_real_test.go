@@ -7,16 +7,16 @@ import (
 	"testing"
 )
 
-// AGENTROOM_WORKSPACE=~/development go test -run RealDocs -v renders every feature doc in the
+// AGENTROOM_WORKSPACE=~/development go test -run RealDocs -v renders every backlog doc in the
 // workspace the way /plans detail sends it, and reports its sections and cited PRDs.
 func TestRealDocsRenderForPlansDetail(t *testing.T) {
 	root := os.Getenv("AGENTROOM_WORKSPACE")
 	if root == "" {
-		t.Skip("set AGENTROOM_WORKSPACE to a workspace to check its feature docs")
+		t.Skip("set AGENTROOM_WORKSPACE to a workspace to check its backlog docs")
 	}
 	r := &Room{cfg: &Config{WorkspaceRoot: root}}
 	var docs []string
-	for _, p := range []string{"/*/docs/features/*.md", "/*/.agentroom/backlog/features/*.md"} {
+	for _, p := range []string{"/.backlog/items/*/*.md", "/.backlog/specs/*.md"} {
 		m, _ := filepath.Glob(root + p)
 		docs = append(docs, m...)
 	}

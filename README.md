@@ -2,7 +2,7 @@
 
 Telegram group ⇄ Claude Code (pstack) ⇄ Noodle, across every repo in one workspace folder.
 
-- `product` bot: turns requests into feature docs + Noodle backlog items.
+- `product` bot: turns requests into plans in the workspace backlog, which Noodle builds.
 - `engineer` bot: Noodle's voice; posts progress and answers technical questions.
 - `qa` bot: posts QA verdicts and the Approve/Reject card for each stage Noodle holds for review; answers re-check requests.
 - With Topics on in the group, each project gets its own topic, created on its first post.
@@ -17,13 +17,14 @@ to, an item's docs, Start/Stop, Write spec, Reset). Only `/new` and `/prd add` s
     /projects              list folders in workspace_root (▶ = active, noodle status)
     /use <name>            switch the active project; inside a topic, link that topic to <name>
     /where                 show the active project
-    /new <name>            create a folder (git init, docs/features/) and switch to it
+    /new <name>            create a folder (git init) and switch to it
     /noodle start|stop [name]   run or stop the Noodle loop for a project
-    /todos [name]          show the backlog: awaiting approval, queued, done
+    /todos [name]          the workspace backlog (or one project's): awaiting approval, queued, done
     /plans [name]          the plans waiting for approval, each with Plan, Docs and Write spec buttons
-    /plans <id> [name]     show plan <id>; with Approve/Change buttons only while it waits for approval
-    /plans detail <id> [name]   item <id>'s plan, TRD and TSD as HTML files, a button per section, the PRDs they cite
-    /spec <id> [name]      the engineer writes (or redoes) item <id>'s TRD and TSD
+    /plans <id>            show plan <id>; with Approve/Change buttons only while it waits for approval
+    /plans detail <id>     item <id>'s plan, TRD and TSD as HTML files, a button per section, the PRDs they cite
+    /spec <id>             the engineer writes (or redoes) item <id>'s TRD and TSD
+                           (item numbers are the workspace's; an old one like s3gate#12 works too)
     /prd [add|sync|rm] [page]   mirror Confluence PRDs as Markdown in workspace_root/.prds/
     /pm /eng /qa <text>    talk to an agent about the active project (names set by `command:` in config.yaml)
     #name                  anywhere in a message: target that project for this message only

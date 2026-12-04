@@ -202,6 +202,7 @@ var (
 	backlogLine = regexp.MustCompile(`^([0-9]+)\. \[([ xX])\] (.*)$`)
 	mdLink      = regexp.MustCompile(`\[([^\]]*)\]\(([^)]*)\)`)
 	tagWord     = regexp.MustCompile(`(^|\s)[#~][A-Za-z0-9_-]+`)
+	oldTag      = regexp.MustCompile(`^#[A-Za-z][A-Za-z0-9_-]*$`)
 )
 
 type todoLine struct {
@@ -270,12 +271,13 @@ func (o oldItem) item(project string, ids map[string]int) Item {
 	title = strings.ReplaceAll(itemTitle(title), "@@", "#")
 	it := Item{Title: title, Approved: o.done || !hasAwaitingTag(o.text),
 		Projects: []ItemProject{{Name: project, Done: o.done}}, Legacy: []string{project + "#" + o.id}}
-	for _, f := range strings.Fields(o.text) {
+	// Tags are #words outside the link; "#7" is a reference to item 7, not a tag.
+	for _, f := range strings.Fields(mdLink.ReplaceAllString(o.text, " ")) {
 		switch {
 		case f == "#feature" || f == "#bug" || f == "#chore":
 			it.Kind = f[1:]
 		case f == awaitingTag:
-		case strings.HasPrefix(f, "#") && len(f) > 1:
+		case oldTag.MatchString(f):
 			it.Tags = append(it.Tags, f[1:])
 		case f == "~small" || f == "~medium" || f == "~large":
 			it.Size = f[1:]
