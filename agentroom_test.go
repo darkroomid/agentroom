@@ -840,7 +840,7 @@ func (e *setupEnv) run(script string, args ...string) (string, error) {
 	path, _ := filepath.Abs(filepath.Join("scripts", script))
 	cmd := exec.Command(path, args...)
 	cmd.Env = append(os.Environ(), "HOME="+e.home, "CLAUDE_CONFIG_DIR="+filepath.Join(e.home, ".claude"), "PSTACK_SKILLS=",
-		"AGENTROOM_CONFIG="+e.cfg, // never the repo's real config.yaml
+		"AGENTROOM_CONFIG="+e.cfg,             // never the repo's real config.yaml
 		"AGENTROOM_BIN="+agentroomBinary(e.t)) // the adapters run this agentroom
 	out, err := cmd.CombinedOutput()
 	return string(out), err
