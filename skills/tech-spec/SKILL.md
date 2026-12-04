@@ -20,6 +20,23 @@ them, so they must be true to the code as it is today, not guessed.
 4. The code the plan touches. Find it with Grep and Glob, read it, and read its tests. Use
    `git log` on those files to see why they are the way they are.
 
+## Check its size first
+
+The build runs as one session, and every call re-reads the session so far, so an oversized
+item costs several times what two smaller ones do. Once you've read the plan and the code it
+touches, the item is too big if any of these holds:
+
+- more than 6 acceptance criteria, or more than 6 decisions or build rules;
+- `plan.md` over about 6,000 characters;
+- the build would change more than about 10 files, or two areas of the code that could ship
+  apart (a new table and model, then the endpoint that uses it, then a job).
+
+Too big, and no human in the group has said to spec it whole anyway: don't write the TRD or
+TSD. Reply instead (below) with why it's too big, in a line, and a proposed split: 2 to 4
+items in build order, each a line with its title and the criteria it takes, every later one
+`after:` the one before. End with what to do: ask Product to split it as proposed, or say to
+spec it whole and send `/spec <id>` again. Product files the split items; you don't.
+
 ## Write
 
 Two files beside the plan, in the item's folder: `trd.md` and `tsd.md`. The task gives both
@@ -87,3 +104,6 @@ say so under Open questions, and name the plan step. Don't edit the plan: that's
 
 One or two lines for the group: what the design does, and the open questions if any, so the
 person approving knows what to look at. `/plans detail <id>` sends the plan, TRD and TSD.
+
+For an item too big to spec: "✂️ #<id> is too big for one build: <why>." then the proposed
+split and what to do, as above. Its plan card still goes up, without a TRD and TSD.
