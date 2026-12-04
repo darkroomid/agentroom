@@ -195,3 +195,19 @@ func TestAStaleOrForeignTapDoesNothing(t *testing.T) {
 		t.Errorf("someone not allowed tapped and got %q", msgs)
 	}
 }
+
+func TestChangeTellsYouHowToAddressProductAsConfigured(t *testing.T) {
+	h, _ := tapHarness(t)
+	product := h.room.cfg.Agents["product"]
+	for _, c := range []struct{ command, username, want string }{
+		{"plan", "pm_bot", "Say what to change: /plan #proj change plan 3: …"},
+		{"", "pm_bot", "Say what to change: @pm_bot #proj change plan 3: …"},
+		{"", "", "Say what to change: reply to this message with #proj change plan 3: …"},
+	} {
+		product.Command, product.Username = c.command, c.username
+		msgs, _ := h.sentBy(func() { h.tapOn("plan-no:proj:3", 500) })
+		if len(msgs) != 1 || !strings.HasSuffix(msgs[0], c.want) {
+			t.Errorf("command %q, username %q: Change said %q, want it to end %q", c.command, c.username, msgs, c.want)
+		}
+	}
+}

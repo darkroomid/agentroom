@@ -172,6 +172,19 @@ func (r *Room) postPlan(ctx context.Context, project, dir string, p itemPlan, re
 	}
 }
 
+// addressProduct is how to send the product agent text: its command, as config.yaml sets it,
+// else an @mention, else a reply, the ways route recognises.
+func (r *Room) addressProduct(text string) string {
+	a := r.cfg.Agents["product"]
+	switch {
+	case a != nil && a.Command != "":
+		return "/" + a.Command + " " + text
+	case a != nil && a.Username != "":
+		return "@" + a.Username + " " + text
+	}
+	return "reply to this message with " + text
+}
+
 // planButtons are Approve / Change for a plan awaiting approval, and none for any other.
 func planButtons(project string, p itemPlan) [][]models.InlineKeyboardButton {
 	ok, no := "plan-ok:"+project+":"+p.ID, "plan-no:"+project+":"+p.ID
@@ -257,7 +270,8 @@ func (r *Room) onPlanButton(ctx context.Context, action, project, id, who string
 	if action == "plan-no" {
 		removeLine(announcedPath(dir), id)
 		removeLine(specRequestedPath(dir), id) // the changed plan gets its spec redone
-		r.Post(ctx, "product", project, fmt.Sprintf("✏️ %s wants changes to plan #%s. Say what to change: /pm #%s change plan %s: …", who, id, project, id), nil, 0)
+		r.Post(ctx, "product", project, fmt.Sprintf("✏️ %s wants changes to plan #%s. Say what to change: %s", who, id,
+			r.addressProduct("#"+project+" change plan "+id+": …")), nil, 0)
 		return true
 	}
 	changed, err := approvePlan(dir, id)
