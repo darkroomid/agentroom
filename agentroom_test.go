@@ -133,7 +133,7 @@ func (f *fakeTelegram) messages() []string {
 }
 
 // fakeClaude stands in for the claude binary. It reads its behaviour from a "mode" file:
-// "fail" exits with an error; "slow" leaves a "started" file and answers a second later;
+// "fail" exits with an error; "result" fails as Claude Code does, printing "failure.json"; "slow" leaves a "started" file and answers a second later;
 // otherwise a --resume of session "dead" fails the way
 // Claude Code does, and anything else logs the prompt, the --setting-sources value ("unset"
 // without the flag) and the tool flags, and answers with the agent's "reply.<agent>" file,
@@ -149,6 +149,7 @@ while [ $# -gt 0 ]; do
   shift
 done
 if [ "$(cat "$dir/mode")" = fail ]; then echo "boom" >&2; exit 1; fi
+if [ "$(cat "$dir/mode")" = result ]; then echo "[claude-code:api_error] {}" >&2; cat "$dir/failure.json"; exit 1; fi
 if [ "$(cat "$dir/mode")" = hang ]; then sleep 300 & echo $! > "$dir/child.pid"; wait; fi
 if [ "$(cat "$dir/mode")" = slow ]; then touch "$dir/started"; sleep 1; fi
 if [ "$resume" = dead ]; then echo "No conversation found with session ID: dead" >&2; exit 1; fi
@@ -2082,7 +2083,7 @@ func TestShutdownWaitsForAHandoffTheOutboxStarted(t *testing.T) {
 
 	select {
 	case got := <-returned:
-		if !strings.Contains(got, "engineer@proj: claude:") {
+		if !strings.Contains(got, "engineer@proj: the turn was stopped") {
 			t.Errorf("Listen returned before the engineer's turn ended; the log then was:\n%s", got)
 		}
 	case <-time.After(15 * time.Second):

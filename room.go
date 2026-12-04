@@ -467,7 +467,7 @@ func (r *Room) runAgent(ctx context.Context, agent, project string, replyTo int,
 	}
 	if err != nil {
 		log.Printf("%s@%s: %v", agent, project, err)
-		r.Send(ctx, agent, "⚠️ ["+project+"] I hit an error: "+tail(err.Error(), 300), nil, replyTo)
+		r.Send(ctx, agent, "⚠️ ["+project+"] I couldn't answer. "+tail(err.Error(), 1000), nil, replyTo)
 		return
 	}
 	r.state.MarkSeen(agent, project, upto)

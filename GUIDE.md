@@ -1165,11 +1165,18 @@ Recommendation: stay on `process` until your VM is the bottleneck.
 - A reply to a person's message reaches no agent, even with `default_agent` set.
 - Try `/projects` first (it doesn't call Claude).
 
-### Bot replies "⚠️ I hit an error: claude: …"
+### Bot replies "⚠️ I couldn't answer. …"
 
-- `executable file not found` → set `claude_bin` or fix the service `PATH`.
-- Auth error → the account in agentroom's `CLAUDE_CONFIG_DIR` isn't signed in (unset means
-  `~/.claude`). Check with `claude auth status`; see 10.3.
+The message says what Claude Code reported. The messages the turn was answering stay
+pending, so the agent's next turn sees them.
+
+- `usage limit is reached. It resets …` → the account's 5-hour or weekly limit; mention the
+  agent again after the reset, or give the project another account (10.3).
+- `Claude Code couldn't start` → set `claude_bin` or fix the service `PATH`.
+- `Claude can't log in` → the account the project runs on isn't signed in. The message names
+  its folder; run `CLAUDE_CONFIG_DIR=<folder> claude` and `/login`; see 10.3.
+- `rate-limiting` or `having trouble` → Anthropic's API; it passes, try again later.
+- `didn't finish within N minutes` → raise `timeout_minutes`, or ask for a smaller step.
 - "permission denied" on a tool → add the rule to that agent's `allowed_tools`. A turn that
   another agent started drops write rules from `allowed_tools` (see 11).
 

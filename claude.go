@@ -102,13 +102,13 @@ func AskClaude(ctx context.Context, cfg *Config, a *AgentConfig, project, sessio
 		if sessionID != "" && strings.Contains(stderr.String(), "No conversation found") {
 			return out, errSessionGone
 		}
-		return out, fmt.Errorf("claude: %v: %s", err, tail(stderr.String(), 500))
+		return out, claudeFailure(ctx.Err(), cfg.TimeoutMin, accountDir(cfg, project), err, stdout.Bytes(), stderr.Bytes())
 	}
 	if err := json.Unmarshal(stdout.Bytes(), &out); err != nil {
-		return out, fmt.Errorf("parse claude output: %v", err)
+		return out, fmt.Errorf("Claude's answer couldn't be read (%v): %s", err, tail(stdout.String(), 300))
 	}
 	if out.IsError {
-		return out, fmt.Errorf("claude returned an error: %s", tail(out.Result, 500))
+		return out, claudeFailure(nil, cfg.TimeoutMin, accountDir(cfg, project), nil, stdout.Bytes(), stderr.Bytes())
 	}
 	return out, nil
 }
