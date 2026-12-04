@@ -90,6 +90,10 @@ func tapCommand(project, token string) string {
 		return fmt.Sprintf(plain[verb], project)
 	case (verb == "todos" || verb == "plans") && arg == "" && project == "-":
 		return "/" + verb
+	case verb == "pull" && arg == "":
+		return "/backlog pull"
+	case verb == "source" && (arg == "on" || arg == "off"):
+		return "/backlog " + arg
 	case verb == "prdsync" && arg == "":
 		return "/prd sync"
 	case verb == "prdrm" && arg != "":

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // agentroom backlog <command>: the workspace backlog from the shell. Noodle's backlog adapters
@@ -19,7 +21,7 @@ import (
 // holding the current git repo's main checkout; the project is that checkout's folder name.
 func backlogCLI(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "usage: agentroom backlog new|sync|done|bundle|migrate …")
+		fmt.Fprintln(stderr, "usage: agentroom backlog new|sync|done|bundle|pull|migrate …")
 		return 2
 	}
 	cmd, args := args[0], args[1:]
@@ -31,7 +33,7 @@ func backlogCLI(args []string, stdout, stderr io.Writer) int {
 	size := fs.String("size", "", "new: small, medium or large")
 	prd := fs.String("prd", "", "new: the Confluence page ID of its PRD")
 	jira := fs.String("jira", "", "new: its Jira issue key")
-	dryRun := fs.Bool("dry-run", false, "migrate: write into --out, not the workspace")
+	dryRun := fs.Bool("dry-run", false, "pull: only say what it would change; migrate: write into --out, not the workspace")
 	out := fs.String("out", "", "migrate --dry-run: the folder to write into")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -91,6 +93,21 @@ func backlogCLI(args []string, stdout, stderr io.Writer) int {
 		if err := markDone(b, id, *project, main); err != nil {
 			note("%v", err)
 		}
+	case "pull":
+		src, err := b.jira()
+		if err == nil && src == nil {
+			err = errors.New("no source is on in " + b.sourcesPath())
+		}
+		if err != nil {
+			note("%v", err)
+			return 1
+		}
+		rep, err := b.pull(context.Background(), src, isWorkspaceProject(*workspace), *dryRun)
+		fmt.Fprint(stdout, formatPull(rep, *dryRun))
+		if err != nil {
+			note("%v", err)
+			return 1
+		}
 	case "bundle":
 		id, err := strconv.Atoi(fs.Arg(0))
 		if err != nil {
@@ -119,7 +136,7 @@ func backlogCLI(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 	default:
-		fmt.Fprintln(stderr, "usage: agentroom backlog new|sync|done|bundle|migrate …")
+		fmt.Fprintln(stderr, "usage: agentroom backlog new|sync|done|bundle|pull|migrate …")
 		return 2
 	}
 	return 0
@@ -185,7 +202,7 @@ func writeSync(b Backlog, project string, w io.Writer) error {
 // in the workspace repo. Run again, it changes nothing.
 func markDone(b Backlog, id int, project, checkout string) error {
 	head := ""
-	if out, err := exec.Command("git", "-C", checkout, "rev-parse", "--short", "HEAD").Output(); err == nil {
+	if out, err := exec.Command("git", "-C", checkout, "rev-parse", "--short", "HEAD").Output(); checkout != "" && err == nil {
 		head = strings.TrimSpace(string(out))
 	}
 	changed := false
@@ -207,7 +224,60 @@ func markDone(b Backlog, id int, project, checkout string) error {
 	if _, err := os.Stat(b.SpecPath(project)); err == nil {
 		paths = append(paths, b.SpecPath(project)) // the build's "## Spec changes" (skills/execute)
 	}
-	return b.Commit(fmt.Sprintf("backlog: #%d %s built in %s", id, it.Title, project), paths...)
+	if err := b.Commit(fmt.Sprintf("backlog: #%d %s built in %s", id, it.Title, project), paths...); err != nil {
+		return err
+	}
+	if err := b.reportDone(context.Background(), it, project, head); err != nil {
+		postOutbox("engineer", fmt.Sprintf("⚠️ #%d %s is built in %s, but telling Jira failed: %v", id, it.Title, project, err))
+		return err
+	}
+	return nil
+}
+
+// postOutbox posts text to the group as agent, through the outbox of the Noodle loop this runs
+// under (AGENTROOM_OUTBOX); outside one there is nobody to tell, and stderr has it.
+func postOutbox(agent, text string) {
+	dir := os.Getenv("AGENTROOM_OUTBOX")
+	if dir == "" {
+		return
+	}
+	raw, _ := json.Marshal(OutboxMessage{Agent: agent, Text: text})
+	f := filepath.Join(dir, fmt.Sprintf("%d-done.json", time.Now().UnixMilli()))
+	_ = writeFileAtomic(f, raw)
+}
+
+// isWorkspaceProject reports whether name is a project folder of the workspace.
+func isWorkspaceProject(workspace string) func(string) bool {
+	return func(name string) bool {
+		if !projectName.MatchString(name) {
+			return false
+		}
+		st, err := os.Stat(filepath.Join(workspace, name))
+		return err == nil && st.IsDir()
+	}
+}
+
+// formatPull says what a pull did, or would do.
+func formatPull(rep PullReport, dryRun bool) string {
+	var b strings.Builder
+	verb := map[bool][2]string{false: {"Filed", "Updated"}, true: {"Would file", "Would update"}}[dryRun]
+	for _, it := range rep.Added {
+		id := "#" + strconv.Itoa(it.ID)
+		if it.ID == 0 {
+			id = "a new item"
+		}
+		fmt.Fprintf(&b, "%s %s: %s · %s%s\n", verb[0], id, it.Title, it.ProjectNames(), map[bool]string{true: " (approved in Jira)"}[it.Approved])
+	}
+	for _, it := range rep.Updated {
+		fmt.Fprintf(&b, "%s #%d: %s · %s\n", verb[1], it.ID, it.Title, it.ProjectNames())
+	}
+	for _, s := range rep.Skipped {
+		fmt.Fprintf(&b, "Left out %s\n", s)
+	}
+	if b.Len() == 0 {
+		return "Nothing new from Jira.\n"
+	}
+	return b.String()
 }
 
 var commitTypes = map[string]string{"bug": "fix", "chore": "chore"}

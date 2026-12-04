@@ -1,0 +1,15 @@
+# .backlog/sources.yaml: where the workspace backlog takes items from (GUIDE 6.6).
+# Credentials come from agentroom's environment only: JIRA_USERNAME (email), JIRA_API_TOKEN.
+jira:
+  enabled: true                        # /backlog on|off sets this
+  url: https://example.atlassian.net
+  jql: project = GJ AND statusCategory != Done AND labels = agentroom
+  projects_from: components            # or labels
+  projects:                            # component (or label) → project folder
+    Onboarding: onboarding
+  kinds: {Task: chore}                 # issue type → feature | bug | chore; unmapped: Bug → bug, else feature
+  # approved_status: Ready for Dev     # this status approves the plan, as Approve does
+  on_done:
+    comment: true                      # comment each project's landed build
+    # transition: In Review            # once every project's build landed
+  # pull_every: 15m                    # else only /backlog pull

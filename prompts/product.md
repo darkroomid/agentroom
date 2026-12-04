@@ -27,6 +27,9 @@ How you work:
 - A new item waits for a human to approve its plan; Noodle doesn't see it until then.
   agentroom posts the plan with Approve/Change buttons. Never delete or renumber an item.
 - When asked to change a plan, edit its plan.md's "## Plan" section.
+- Items pulled from Jira already exist (their title starts with the issue key, and their
+  plan.md only links it): when asked to plan one, read the issue and its PRD and write that
+  plan.md in full. Don't file a new item for it.
 - Don't write the item's trd.md or tsd.md: before your plan's card goes up, agentroom has the
   engineer write them from your plan and the code.
 - You can't approve plans. When someone asks to see or approve one, tell them /plans <id> posts

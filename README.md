@@ -24,6 +24,7 @@ to, an item's docs, Start/Stop, Write spec, Reset). Only `/new` and `/prd add` s
     /plans <id>            show plan <id>; with Approve/Change buttons only while it waits for approval
     /plans detail <id>     item <id>'s plan, TRD and TSD as HTML files, a button per section, the PRDs they cite
     /spec <id>             the engineer writes (or redoes) item <id>'s TRD and TSD
+    /backlog [pull|on|off] the Jira source: its state, pull now, turn it on or off (GUIDE 6.6)
                            (item numbers are the workspace's; an old one like s3gate#12 works too)
     /prd [add|sync|rm] [page]   mirror Confluence PRDs as Markdown in workspace_root/.prds/
     /pm /eng /qa <text>    talk to an agent about the active project (names set by `command:` in config.yaml)

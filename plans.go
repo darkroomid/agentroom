@@ -93,6 +93,7 @@ func (r *Room) announcePlans(ctx context.Context) {
 	for _, p := range r.pendingPlans("") {
 		switch {
 		case announced[p.ID]:
+		case len(p.Steps) == 0: // no plan yet (an item pulled from Jira): Product writes it first
 		case r.wantsSpec(p):
 			r.requestSpec(ctx, p.postProject(), p, func() { r.announcePlans(ctx) })
 		default:

@@ -414,6 +414,49 @@ Before the workspace backlog, each project kept `docs/todos.md` (built), `.agent
 
 Nothing in the projects is touched: their `docs/` stays as history, to delete when you like.
 
+### 6.6 Taking items from Jira
+
+The backlog is always its own item folders. A Jira source files issues there and hears when
+they're built; turn it off and the items stay, as ordinary items. Set it up in
+`.backlog/sources.yaml` (an example is `sources.example.yaml` in agentroom), and give agentroom
+the account in its environment, never in a file the repo holds: `JIRA_USERNAME` (the email)
+and `JIRA_API_TOKEN`, e.g. in the systemd unit's `EnvironmentFile`. Noodle's loops inherit
+them, so a build's `backlog done` can report to Jira.
+
+```yaml
+jira:
+  url: https://example.atlassian.net
+  jql: project = GJ AND statusCategory != Done AND labels = agentroom
+  projects_from: components            # or labels: the field that names the projects
+  projects: {Onboarding: onboarding, "Doc Generator": Document-Generator-Service}
+  kinds: {Task: chore}                 # unmapped: Bug is a bug, the rest features
+  approved_status: Ready for Dev       # optional: this status approves the plan, as Approve does
+  on_done: {transition: In Review, comment: true}
+  pull_every: 15m                      # optional: else only /backlog pull
+```
+
+A pull (`/backlog pull`, the ⬇️ button, `pull_every`, or `agentroom backlog pull [--dry-run]`):
+
+- files each issue the JQL finds as an item (`GJ-7: <summary>`, `jira: GJ-7`), awaiting
+  approval unless its status is `approved_status`, with a `plan.md` that only links the issue.
+  No plan card goes up until Product writes the plan; the pull's message says how to ask;
+- updates the item already holding an issue's key: its title, kind and projects follow Jira,
+  and Jira's status can approve it. It never touches a plan, TRD or TSD, never removes a
+  project, and never takes an approval back;
+- leaves out, and lists, issues none of whose components (or labels) is mapped, or mapped to a
+  folder that isn't a project;
+- commits what it changed, once. Pulling again changes nothing.
+
+When a build lands (`backlog done`), agentroom comments it on the issue (`comment: true`), and
+once every project's build has landed moves the issue through `transition` (a transition's
+name or its target status). A Jira failure never fails Noodle's order: it's posted in the group
+and the build stays done.
+
+`/backlog` shows the source, its JQL and mapping and the last pull, with **⬇️ Pull now** and
+**⏸ Turn off** / **▶️ Turn on**. On and off is `enabled:` in `sources.yaml`, committed, so the
+history shows every switch. Off, nothing reads or writes Jira; on again, issues match their
+items by key, so nothing is filed twice.
+
 Optional project-specific verification skill (example for a Go S3 service) —
 `.agents/skills/s3-compat/SKILL.md` (no `schedule:` = agents call it when needed):
 
@@ -844,6 +887,7 @@ an account, so each agent starts a fresh session there on its next message.
 | `/plans <id>` | Show plan `<id>` at any stage; Approve/Change buttons only while it waits for approval. `<id>` is the workspace number, or an old one like `s3gate#12` |
 | `/plans detail <id>` | Item `<id>`'s plan, TRD and TSD, each as an HTML file with a button per section that posts just that section; the Confluence PRDs they cite; Approve/Change while it waits |
 | `/spec <id>` | The engineer writes, or redoes, item `<id>`'s TRD and TSD; a card already posted is posted again with them |
+| `/backlog [pull\|on\|off]` | The Jira source (6.6): its state with Pull now and Turn on/off buttons, or that action |
 | `/pm …` · `/eng …` · `/qa …` | Talk to an agent about the active project (each agent's `command:` in `config.yaml`) |
 | `#name` anywhere in a message | Target that project for this message only |
 | `/reset <agent> …` | Fresh Claude session for those agents (exact names) in the active project |

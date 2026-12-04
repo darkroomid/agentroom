@@ -31,6 +31,8 @@ type Room struct {
 	forum            atomic.Bool // the group has Topics on: each project posts in its own topic
 	topicMu          sync.Mutex  // one topic creation at a time, so a project never gets two
 	plansMu          sync.Mutex  // one announcePlans at a time
+	pullMu           sync.Mutex  // one pull from Jira at a time
+	pulled           lastPull    // the latest pull's outcome, under mu
 	topicFailedUntil time.Time   // creating a topic failed; don't retry before this
 	topicWarned      bool        // the group was told once why topics can't be created
 }
@@ -76,6 +78,11 @@ func (r *Room) Listen(ctx context.Context) {
 	go func() {
 		defer r.runs.Done()
 		r.WatchOutbox(ctx) // messages written by Noodle agents -> Telegram
+	}()
+	r.runs.Add(1)
+	go func() {
+		defer r.runs.Done()
+		r.pullOnSchedule(ctx) // items from Jira, when sources.yaml says how often
 	}()
 	for name, b := range r.bots {
 		if name != r.cfg.Listener {
@@ -179,6 +186,8 @@ func (r *Room) command(ctx context.Context, text string, replyTo int) bool {
 		r.prdCmd(ctx, arg, replyTo)
 	case "/spec":
 		r.specCmd(ctx, arg, replyTo)
+	case "/backlog":
+		r.backlogCmd(ctx, arg, replyTo)
 	case "/reset":
 		r.resetCmd(ctx, arg, text, replyTo)
 	case "/menu", "/start":
