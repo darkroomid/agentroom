@@ -5,7 +5,11 @@
 # Safe to rerun: it only adds what's missing, and warns about anything it won't touch. Run
 # scripts/setup-workspace.sh first.
 #
-#   scripts/setup-project.sh <name|path> [--model <model>]
+#   scripts/setup-project.sh <name|path> [--model <model>] [--backlog markdown|jira]
+#
+# --backlog picks where the project's Noodle loop takes its work: markdown (the default), the
+# workspace backlog's items, or jira, straight from the Jira source in .backlog/sources.yaml
+# (GUIDE 6.7). Given for a set-up project, it switches its .noodle.toml over.
 #
 # <name> is a folder directly under workspace_root of AGENTROOM_CONFIG, else ./config.yaml,
 # else this repo's config.yaml (agentroom itself reads ./config.yaml). A path works too, but its
@@ -20,17 +24,21 @@ fi
 cfg_ws=$(sed -n 's/^workspace_root:[[:space:]]*\([^[:space:]#]*\).*/\1/p' "$cfg" 2>/dev/null || true)
 case "$cfg_ws" in "~/"*) cfg_ws="$HOME/${cfg_ws#~/}" ;; esac
 model=claude-opus-5-5
+backlog=
 target=
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--model)
 		[ $# -ge 2 ] || { echo "--model needs a value, e.g. --model claude-opus-5-5" >&2; exit 2; }
 		model=$2; shift 2 ;;
+	--backlog)
+		case "${2:-}" in markdown | jira) backlog=$2 ;; *) echo "--backlog needs markdown or jira" >&2; exit 2 ;; esac
+		shift 2 ;;
 	-*) echo "unknown option $1" >&2; exit 2 ;;
 	*) target=$1; shift ;;
 	esac
 done
-[ -n "$target" ] || { echo "usage: $0 <name|path> [--model <model>]" >&2; exit 2; }
+[ -n "$target" ] || { echo "usage: $0 <name|path> [--model <model>] [--backlog markdown|jira]" >&2; exit 2; }
 echo "$model" | grep -Eq '^[A-Za-z0-9._:/@-]+$' || { echo "invalid --model '$model'" >&2; exit 2; }
 
 case "$target" in
@@ -86,12 +94,20 @@ for line in .agentroom/ .noodle/ .worktrees; do
 	fi
 done
 
+# The adapter pair: backlog-* reads the workspace backlog, jira-* Jira. A set-up project keeps
+# its pair unless --backlog says otherwise.
+if [ -z "$backlog" ]; then
+	backlog=markdown
+	[ -e .noodle.toml ] && grep -qF "$ws/.shared-adapters/jira-sync" .noodle.toml && backlog=jira
+fi
+pair=backlog
+[ "$backlog" = jira ] && pair=jira
 adapters_block="[adapters.backlog]
 skill = \"backlog\"
 
 [adapters.backlog.scripts]     # Noodle runs these from the project root
-sync = \"$ws/.shared-adapters/backlog-sync\"
-done = \"$ws/.shared-adapters/backlog-done\"
+sync = \"$ws/.shared-adapters/$pair-sync\"
+done = \"$ws/.shared-adapters/$pair-done\"
 add = \"$ws/.shared-adapters/backlog-add\"     # required by Noodle, never called
 edit = \"$ws/.shared-adapters/backlog-edit\"   # required by Noodle, never called"
 
@@ -125,8 +141,17 @@ TOML
 else
 	echo "  = .noodle.toml (kept as is)"
 	if grep -q '^\[adapters\.backlog' .noodle.toml; then
-		grep -qF "$ws/.shared-adapters/backlog-sync" .noodle.toml ||
+		other=jira
+		[ "$pair" = jira ] && other=backlog
+		if grep -qF "$ws/.shared-adapters/$pair-sync" .noodle.toml; then
+			echo "  = .noodle.toml takes its work from $backlog"
+		elif grep -qF "$ws/.shared-adapters/$other-sync" .noodle.toml; then
+			sed "s|$ws/.shared-adapters/$other-sync|$ws/.shared-adapters/$pair-sync|; s|$ws/.shared-adapters/$other-done|$ws/.shared-adapters/$pair-done|" \
+				.noodle.toml >.noodle.toml.tmp-$$ && mv .noodle.toml.tmp-$$ .noodle.toml
+			echo "  + .noodle.toml: work now from $backlog (restart its loop: /noodle stop, /noodle start)"
+		else
 			warn ".noodle.toml has its own [adapters.backlog]; point it at $ws/.shared-adapters to use agentroom's backlog"
+		fi
 	else
 		printf '\n%s\n' "$adapters_block" >>.noodle.toml && echo "  + .noodle.toml: [adapters.backlog] → agentroom's backlog"
 	fi
@@ -144,10 +169,12 @@ done
 	echo "  i .agents/skills/execute overrides the shared execute skill (fine if it's tailored to this project)"
 
 # Check the result with the real tools.
-if out=$("$ws/.shared-adapters/backlog-sync" 2>&1); then
-	echo "  ✓ backlog-sync reads $(printf '%s' "$out" | grep -c . || true) item(s) for $name from $ws/.backlog"
+if out=$("$ws/.shared-adapters/$pair-sync" 2>&1); then
+	from=$ws/.backlog
+	[ "$pair" = jira ] && from=Jira
+	echo "  ✓ $pair-sync reads $(printf '%s' "$out" | grep -c '^{' || true) item(s) for $name from $from"
 else
-	warn "backlog-sync fails: $out"
+	warn "$pair-sync fails: $out"
 fi
 if command -v noodle >/dev/null 2>&1; then
 	if skills=$(noodle skills list 2>&1); then

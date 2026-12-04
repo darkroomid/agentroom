@@ -1,5 +1,7 @@
 # .backlog/sources.yaml: where the workspace backlog takes items from (GUIDE 6.6).
 # Credentials come from agentroom's environment only: JIRA_USERNAME (email), JIRA_API_TOKEN.
+# The same block serves a project whose Noodle loop reads Jira directly (GUIDE 6.7); that
+# needs approved_status.
 jira:
   enabled: true                        # /backlog on|off sets this
   url: https://example.atlassian.net

@@ -71,6 +71,13 @@ func (f *fakeJira) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// set changes the fake's data under its lock: its requests may come from another process.
+func (f *fakeJira) set(change func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	change()
+}
+
 func (f *fakeJira) wrote() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()

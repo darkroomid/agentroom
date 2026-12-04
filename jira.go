@@ -139,22 +139,27 @@ type jiraIssue struct {
 			Name string `json:"name"`
 		} `json:"issuetype"`
 		Status struct {
-			Name string `json:"name"`
+			Name           string `json:"name"`
+			StatusCategory struct {
+				Key string `json:"key"` // new | indeterminate | done
+			} `json:"statusCategory"`
 		} `json:"status"`
 		Components []struct {
 			Name string `json:"name"`
 		} `json:"components"`
-		Labels []string `json:"labels"`
+		Labels      []string        `json:"labels"`
+		Description json.RawMessage `json:"description"` // ADF; asked for only by the Noodle adapter
 	} `json:"fields"`
 }
 
-// Pull runs the JQL, page by page, and maps each issue.
-func (j *jiraSource) Pull(ctx context.Context) ([]Remote, []string, error) {
-	var issues []Remote
-	var skipped []string
+const jiraFields = "summary,issuetype,status,components,labels"
+
+// search runs the JQL, page by page, asking for fields.
+func (j *jiraSource) search(ctx context.Context, fields string) ([]jiraIssue, error) {
+	var all []jiraIssue
 	token := ""
 	for page := 0; page < 50; page++ { // 50 pages of 100: a JQL that big is a mistake
-		q := url.Values{"jql": {j.cfg.JQL}, "fields": {"summary,issuetype,status,components,labels"}, "maxResults": {"100"}}
+		q := url.Values{"jql": {j.cfg.JQL}, "fields": {fields}, "maxResults": {"100"}}
 		if token != "" {
 			q.Set("nextPageToken", token)
 		}
@@ -164,22 +169,34 @@ func (j *jiraSource) Pull(ctx context.Context) ([]Remote, []string, error) {
 			IsLast        bool        `json:"isLast"`
 		}
 		if err := j.call(ctx, http.MethodGet, "/rest/api/3/search/jql?"+q.Encode(), nil, &res); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
-		for _, is := range res.Issues {
-			r, why := j.remote(is)
-			if why != "" {
-				skipped = append(skipped, is.Key+": "+why)
-				continue
-			}
-			issues = append(issues, r)
-		}
+		all = append(all, res.Issues...)
 		if res.IsLast || res.NextPageToken == "" {
-			return issues, skipped, nil
+			return all, nil
 		}
 		token = res.NextPageToken
 	}
-	return nil, nil, errors.New("jira: the jql matches more than 5000 issues; narrow it")
+	return nil, errors.New("jira: the jql matches more than 5000 issues; narrow it")
+}
+
+// Pull runs the JQL and maps each issue.
+func (j *jiraSource) Pull(ctx context.Context) ([]Remote, []string, error) {
+	found, err := j.search(ctx, jiraFields)
+	if err != nil {
+		return nil, nil, err
+	}
+	var issues []Remote
+	var skipped []string
+	for _, is := range found {
+		r, why := j.remote(is)
+		if why != "" {
+			skipped = append(skipped, is.Key+": "+why)
+			continue
+		}
+		issues = append(issues, r)
+	}
+	return issues, skipped, nil
 }
 
 // remote maps an issue, or says why it's left out.

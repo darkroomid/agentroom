@@ -457,6 +457,38 @@ and the build stays done.
 history shows every switch. Off, nothing reads or writes Jira; on again, issues match their
 items by key, so nothing is filed twice.
 
+### 6.7 A project whose Noodle loop works straight from Jira
+
+6.6 keeps Jira feeding the workspace backlog, so plan cards, Approve and the TRD/TSD step still
+apply. A project can instead skip the backlog: its Noodle loop reads Jira itself, through the
+`jira-sync` and `jira-done` adapters.
+
+```sh
+scripts/setup-project.sh onboarding --backlog jira       # switch to Jira
+scripts/setup-project.sh onboarding --backlog markdown   # back to the workspace backlog
+```
+
+Either switches `.noodle.toml`'s `[adapters.backlog]` scripts; restart the loop after
+(`/noodle stop`, `/noodle start`). A rerun without `--backlog` keeps the project's choice.
+
+The adapters use the same `jira:` block of `.backlog/sources.yaml` and the same
+`JIRA_USERNAME` / `JIRA_API_TOKEN`, which Noodle's loop inherits from agentroom.
+
+- **sync** lists the issues the JQL finds that map to this project, as Noodle orders named by
+  their keys (`GJ-7`). An open issue is listed only in `approved_status`: Jira's workflow is the
+  approval here, so `jira-sync` refuses to run without one. Issues whose status category is
+  done are listed as done. Each open order's plan is the issue's description, as Markdown, in
+  `<project>/.agentroom/jira/GJ-7.md`.
+- **done** comments the build on the issue and moves it through `on_done.transition`. A
+  failure is posted in the group, and done still exits 0, so Noodle's order completes.
+- With the source off (`/backlog off`), sync lists nothing and done tells Jira nothing.
+
+What this project gives up: plan cards and Approve in Telegram, the engineer's TRD and TSD,
+and the item history in `.backlog`. Write the acceptance criteria into the issue's description,
+since that is the whole plan Noodle gets.
+
+### 6.8 A project's own verification skill
+
 Optional project-specific verification skill (example for a Go S3 service) —
 `.agents/skills/s3-compat/SKILL.md` (no `schedule:` = agents call it when needed):
 

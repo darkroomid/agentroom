@@ -33,6 +33,7 @@ func backlogCLI(args []string, stdout, stderr io.Writer) int {
 	size := fs.String("size", "", "new: small, medium or large")
 	prd := fs.String("prd", "", "new: the Confluence page ID of its PRD")
 	jira := fs.String("jira", "", "new: its Jira issue key")
+	source := fs.String("source", "", "sync, done: jira to take the project's work straight from Jira (the jira-sync and jira-done adapters)")
 	dryRun := fs.Bool("dry-run", false, "pull: only say what it would change; migrate: write into --out, not the workspace")
 	out := fs.String("out", "", "migrate --dry-run: the folder to write into")
 	if err := fs.Parse(args); err != nil {
@@ -78,6 +79,21 @@ func backlogCLI(args []string, stdout, stderr io.Writer) int {
 			note("which project? pass --project")
 			return 2
 		}
+		if *source == "jira" {
+			src, err := b.jira()
+			if err == nil && src == nil {
+				note("the jira source is off or missing in %s: no work from Jira", b.sourcesPath())
+				return 0
+			}
+			if err == nil {
+				err = syncJira(context.Background(), src, *project, filepath.Join(*workspace, *project, ".agentroom", "jira"), stdout)
+			}
+			if err != nil {
+				note("%v", err)
+				return 1
+			}
+			return 0
+		}
 		if err := writeSync(b, *project, stdout); err != nil {
 			note("%v", err)
 			return 1
@@ -85,6 +101,30 @@ func backlogCLI(args []string, stdout, stderr io.Writer) int {
 	case "done":
 		// Noodle calls it for every finished order, and a failing done command fails the order:
 		// so it always exits 0, with a note for anything that isn't a pending item here.
+		if *source == "jira" {
+			key := fs.Arg(0)
+			src, err := b.jira()
+			switch {
+			case !issueKey.MatchString(key):
+				note("%q is not a Jira issue key; nothing to do", key)
+			case err != nil:
+				note("%v", err)
+			case src == nil:
+				note("the jira source is off or missing: Jira isn't told %s is built", key)
+			default:
+				head := ""
+				if main != "" {
+					if out, err := exec.Command("git", "-C", main, "rev-parse", "--short", "HEAD").Output(); err == nil {
+						head = strings.TrimSpace(string(out))
+					}
+				}
+				if err := jiraDone(context.Background(), src, key, *project, head); err != nil {
+					postOutbox("engineer", fmt.Sprintf("⚠️ %s is built in %s, but telling Jira failed: %v", key, *project, err))
+					note("%v", err)
+				}
+			}
+			return 0
+		}
 		id, err := strconv.Atoi(fs.Arg(0))
 		if err != nil {
 			note("%q is not a backlog item number; nothing to do", fs.Arg(0))

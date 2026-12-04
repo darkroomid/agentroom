@@ -1,0 +1,12 @@
+#!/bin/sh
+# Noodle backlog adapter: sync, from Jira. Noodle runs it from the project root when the
+# project's .noodle.toml takes its work straight from Jira (scripts/setup-project.sh --backlog
+# jira). It prints the project's issues in the jira source's approved_status, and its done
+# ones, one JSON line each; the order ID is the issue key and its plan the issue's description.
+# The source is the jira block of <workspace>/.backlog/sources.yaml; the account comes from
+# JIRA_USERNAME and JIRA_API_TOKEN. agentroom does the work: agentroom backlog sync --source jira.
+here=$(cd "$(dirname "$0")" && pwd -P)
+ws=$(dirname "$here")
+bin=${AGENTROOM_BIN:-$here/agentroom}
+[ -x "$bin" ] || bin=agentroom
+exec "$bin" backlog sync --source jira --workspace "$ws"

@@ -64,7 +64,7 @@ done
 for p in "$repo"/prompts/*.md; do
 	sync "$p" "$ws/.shared-prompts/$(basename "$p")"
 done
-for a in "$repo"/adapters/backlog-*; do
+for a in "$repo"/adapters/backlog-* "$repo"/adapters/jira-*; do
 	sync "$a" "$ws/.shared-adapters/$(basename "$a")"
 done
 rm -f "$ws/.shared-adapters/backlog-lib" # the old shell adapters' library

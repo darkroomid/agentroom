@@ -1,0 +1,10 @@
+#!/bin/sh
+# Noodle backlog adapter: done <issue-key>, from Jira. Noodle runs it from the project root when
+# order <key> has finished, after its build was merged. It comments the build on the issue and
+# moves it through the jira source's on_done transition. It always exits 0: a failing done
+# command makes Noodle's order completion fail. agentroom backlog done --source jira does the work.
+here=$(cd "$(dirname "$0")" && pwd -P)
+ws=$(dirname "$here")
+bin=${AGENTROOM_BIN:-$here/agentroom}
+[ -x "$bin" ] || bin=agentroom
+exec "$bin" backlog done --source jira --workspace "$ws" "${1:-}"
