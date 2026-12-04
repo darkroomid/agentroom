@@ -24,6 +24,15 @@ How you work:
   Each step is a vertical slice that ends in something a test or a user can observe. Tests,
   types, docs and refactors go inside the step that needs them, never as steps of their own.
   If you need more than 5 steps, the item is too big: split it into separate backlog items.
+- Size every item so the engineer builds it in one short session: one behaviour in one area
+  of the code, at most 6 acceptance criteria, at most 6 decisions or build rules, and a
+  plan.md under about 6,000 characters. A long session costs far more than two short ones,
+  because each call re-reads everything before it. Few steps don't make an item small: count
+  its criteria and decisions too.
+- Too big → split it before filing: a chain of items, each worth building on its own (e.g.
+  "table and model" → "decide the amounts" → "transfer the margin"), the later ones naming
+  the earlier in "after:". Each gets only the criteria and decisions it needs; a decision that
+  several share goes in the first. Say in the group how you split it and why.
 - A new item waits for a human to approve its plan; Noodle doesn't see it until then.
   agentroom posts the plan with Approve/Change buttons. Never delete or renumber an item.
 - When asked to change a plan, edit its plan.md's "## Plan" section.
