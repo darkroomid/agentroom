@@ -11,9 +11,8 @@ import (
 func TestDecidedPlanCardLosesItsButtons(t *testing.T) {
 	h := newHarness(t)
 	h.room.cfg.AllowedUsers = []int64{7}
-	dir, _ := h.room.cfg.ProjectDir(h.project)
-	writeFiles(t, dir, map[string]string{".agentroom/backlog/todos.md": "# Todos\n\n## Features\n" +
-		"3. [ ] [Return IDs](features/3-ids.md) #feature #awaiting-approval\n"})
+	seedItems(t, h.room.cfg.WorkspaceRoot, seed{title: "One", approved: true}, seed{title: "Two", approved: true},
+		seed{title: "Return IDs", kind: "feature"})
 	tap := func(id, data string, msg int) {
 		h.room.onButton(context.Background(), h.room.bots["product"],
 			&models.CallbackQuery{ID: id, From: models.User{ID: 7, Username: "me"}, Data: data,

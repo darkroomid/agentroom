@@ -88,6 +88,8 @@ func tapCommand(project, token string) string {
 		return fmt.Sprintf(withArg[verb], arg, project)
 	case plain[verb] != "" && arg == "" && project != "-":
 		return fmt.Sprintf(plain[verb], project)
+	case (verb == "todos" || verb == "plans") && arg == "" && project == "-":
+		return "/" + verb
 	case verb == "prdsync" && arg == "":
 		return "/prd sync"
 	case verb == "prdrm" && arg != "":
@@ -148,12 +150,12 @@ func (r *Room) sayWith(ctx context.Context, text string, buttons [][]models.Inli
 
 // planTaps are a plan's buttons beyond Approve / Change: its docs, and asking the engineer for
 // its spec while it waits and the spec is missing.
-func (r *Room) planTaps(project, dir string, p itemPlan) [][]models.InlineKeyboardButton {
+func (r *Room) planTaps(project string, p itemPlan) [][]models.InlineKeyboardButton {
 	var row []models.InlineKeyboardButton
 	if b, ok := tap("📄 Docs", project, "detail."+p.ID); ok && p.Doc != "" {
 		row = append(row, b)
 	}
-	if trd, tsd := specWritten(dir, p); p.Stage == stageAwaiting && (!trd || !tsd) && p.Doc != "" {
+	if trd, tsd := specWritten(p); p.Stage == stageAwaiting && (!trd || !tsd) && p.Doc != "" {
 		if _, eng := r.cfg.Agents[specAgent]; eng {
 			if b, ok := tap("📐 Write spec", project, "spec."+p.ID); ok {
 				row = append(row, b)
@@ -168,23 +170,30 @@ func (r *Room) planTaps(project, dir string, p itemPlan) [][]models.InlineKeyboa
 
 // waitingPlans answers /plans without an item: the plans waiting for approval, each with its
 // buttons.
-func (r *Room) waitingPlans(ctx context.Context, project, dir string, replyTo int) {
-	plans := pendingPlans(dir)
+func (r *Room) waitingPlans(ctx context.Context, project string, replyTo int) {
+	plans := r.pendingPlans(project)
+	where, scope := project, project
+	if project == "" {
+		where, scope = "the workspace", "-"
+	}
 	if len(plans) == 0 {
-		b, _ := tap("📋 Todos", project, "todos")
-		r.sayWith(ctx, "🗂 No plan in "+project+" waits for approval.", [][]models.InlineKeyboardButton{{b}}, replyTo)
+		b, _ := tap("📋 Todos", scope, "todos")
+		r.sayWith(ctx, "🗂 No plan in "+where+" waits for approval.", [][]models.InlineKeyboardButton{{b}}, replyTo)
 		return
 	}
 	var text strings.Builder
 	var kb [][]models.InlineKeyboardButton
-	text.WriteString("🗂 Waiting for approval in " + project + ":")
+	text.WriteString("🗂 Waiting for approval in " + where + ":")
 	for _, p := range plans {
 		text.WriteString("\n#" + p.ID + " " + p.Title)
+		if project == "" {
+			text.WriteString(" · " + strings.Join(p.Projects, ", "))
+		}
 		var row []models.InlineKeyboardButton
-		if b, ok := tap("📋 #"+p.ID+" Plan", project, "plan."+p.ID); ok {
+		if b, ok := tap("📋 #"+p.ID+" Plan", p.postProject(), "plan."+p.ID); ok {
 			row = append(row, b)
 		}
-		for _, more := range r.planTaps(project, dir, p) {
+		for _, more := range r.planTaps(p.postProject(), p) {
 			row = append(row, more...)
 		}
 		if len(row) > 0 && len(kb) < 10 {

@@ -194,6 +194,58 @@ func relink(path string, linkTo map[string]string) error {
 	return writeFileAtomic(path, []byte(out))
 }
 
+// The old per-project backlog: todos files of numbered checkbox lines, "12. [ ] <Text>",
+// with links, #tags and ~estimates in the text. Only migrateBacklog reads them now.
+const awaitingTag = "#awaiting-approval"
+
+var (
+	backlogLine = regexp.MustCompile(`^([0-9]+)\. \[([ xX])\] (.*)$`)
+	mdLink      = regexp.MustCompile(`\[([^\]]*)\]\(([^)]*)\)`)
+	tagWord     = regexp.MustCompile(`(^|\s)[#~][A-Za-z0-9_-]+`)
+)
+
+type todoLine struct {
+	ID, Text string
+	Done     bool
+}
+
+// readTodos parses a todos file: numbered checkbox lines, skipping anything inside ``` fences.
+func readTodos(path string) ([]todoLine, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var lines []todoLine
+	fence := false
+	for _, line := range strings.Split(string(raw), "\n") {
+		if strings.HasPrefix(strings.TrimLeft(line, " \t"), "```") {
+			fence = !fence
+			continue
+		}
+		m := backlogLine.FindStringSubmatch(strings.TrimRight(line, "\r"))
+		if fence || m == nil {
+			continue
+		}
+		lines = append(lines, todoLine{ID: m[1], Text: m[3], Done: m[2] != " "})
+	}
+	return lines, nil
+}
+
+func hasAwaitingTag(text string) bool {
+	for _, f := range strings.Fields(text) {
+		if f == awaitingTag {
+			return true
+		}
+	}
+	return false
+}
+
+// itemTitle is an item's text with links reduced to their text and #tags and ~estimates removed.
+func itemTitle(text string) string {
+	text = mdLink.ReplaceAllString(text, "$1")
+	return strings.Join(strings.Fields(tagWord.ReplaceAllString(text, " ")), " ")
+}
+
 // oldItem is an item of a project's old todos files.
 type oldItem struct {
 	id, text string

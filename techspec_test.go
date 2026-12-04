@@ -10,7 +10,8 @@ import (
 	"github.com/go-telegram/bot/models"
 )
 
-// specHarness is a harness with an engineer, and project proj's item 3 waiting for approval.
+// specHarness is a harness with an engineer, and item 3 (built in proj) waiting for approval.
+// It returns item 3's folder.
 func specHarness(t *testing.T) (*harness, string) {
 	h := newHarness(t)
 	h.room.cfg.AllowedUsers = []int64{7}
@@ -18,22 +19,19 @@ func specHarness(t *testing.T) (*harness, string) {
 		PromptFile: filepath.Join(h.bin, "role.md")}
 	h.room.bots[specAgent] = h.room.bots["product"]
 	os.WriteFile(filepath.Join(h.bin, "reply."+specAgent), []byte("Spec written: one new column."), 0o644)
-	dir, _ := h.room.cfg.ProjectDir(h.project)
-	writeFiles(t, dir, map[string]string{
-		".agentroom/backlog/todos.md": "# Todos\n\n## Features\n" +
-			"3. [ ] [Return IDs](features/3-ids.md) #feature ~small #awaiting-approval\n",
-		".agentroom/backlog/features/3-ids.md": "# Return IDs\n\n## Plan\n1. Add id to both responses.\n",
-		"docs/todos.md":                        "# Todos\n\n## Features\n1. [x] [Built](features/1-built.md) #feature\n",
-		"docs/features/1-built.md":             "# Built\n",
-	})
-	return h, dir
+	items := seedItems(t, h.room.cfg.WorkspaceRoot,
+		seed{title: "Built", kind: "feature", done: []string{"proj"}},
+		seed{title: "Queued", kind: "feature", approved: true},
+		seed{title: "Return IDs", kind: "feature", plan: "# Return IDs\n\n## Plan\n1. Add id to both responses.\n"},
+	)
+	return h, items[2].Dir
 }
 
-// writeSpec writes item 3's TRD and TSD beside its feature doc, as the engineer would; "" leaves one out.
+// writeSpec writes item 3's TRD and TSD in its folder, as the engineer would; "" leaves one out.
 func writeSpec(t *testing.T, dir, trd, tsd string) {
 	t.Helper()
-	for path, body := range map[string]string{"3-ids.trd.md": trd, "3-ids.tsd.md": tsd} {
-		path = filepath.Join(dir, ".agentroom/backlog/features", path)
+	for path, body := range map[string]string{trdDoc: trd, tsdDoc: tsd} {
+		path = filepath.Join(dir, path)
 		os.Remove(path)
 		if body != "" {
 			os.WriteFile(path, []byte(body), 0o644)
@@ -53,7 +51,7 @@ func cardFor(msgs []string, id string) string {
 func TestANewPlanGetsItsTechSpecBeforeItsCard(t *testing.T) {
 	h, dir := specHarness(t)
 	ctx := context.Background()
-	h.room.announcePlans(ctx, h.project)
+	h.room.announcePlans(ctx)
 	waitFor(t, "plan 3's card", func() bool { return cardFor(h.tg.messages(), "3") != "" })
 	h.room.runs.Wait()
 
@@ -72,8 +70,8 @@ func TestANewPlanGetsItsTechSpecBeforeItsCard(t *testing.T) {
 		t.Fatalf("%d Claude turns, want the engineer's one", len(turns))
 	}
 	for _, want := range []string{
-		`for item #3 "Return IDs", from its feature doc .agentroom/backlog/features/3-ids.md, ` +
-			"into .agentroom/backlog/features/3-ids.trd.md and .agentroom/backlog/features/3-ids.tsd.md",
+		`for item #3 "Return IDs", from its plan ` + filepath.Join(dir, "plan.md") + ", " +
+			"into " + filepath.Join(dir, "trd.md") + " and " + filepath.Join(dir, "tsd.md"),
 		"agentroom (the team's bot, not an agent) gives you this job now",
 		"# TRD: #<id> <title>", "# TSD: #<id> <title>", "## Open questions", // the skill itself
 		"settings: unset", // a normal turn: it may write the doc, unlike a handoff
@@ -82,12 +80,12 @@ func TestANewPlanGetsItsTechSpecBeforeItsCard(t *testing.T) {
 			t.Errorf("the engineer's turn lacks %q:\n%s", want, turns[0])
 		}
 	}
-	if !readLines(specRequestedPath(dir))["3"] || !readLines(announcedPath(dir))["3"] {
+	if !readLines(h.room.specRequestedPath())["3"] || !readLines(h.room.announcedPath())["3"] {
 		t.Errorf("plan 3 not recorded as spec-requested and announced")
 	}
 
 	// Already asked and announced: nothing more.
-	h.room.announcePlans(ctx, h.project)
+	h.room.announcePlans(ctx)
 	h.room.runs.Wait()
 	if len(h.turns()) != 1 || len(h.tg.messages()) != 2 {
 		t.Errorf("a second announce ran the engineer or posted again: %q", h.tg.messages()[2:])
@@ -96,11 +94,11 @@ func TestANewPlanGetsItsTechSpecBeforeItsCard(t *testing.T) {
 	// Change: the revised plan gets its spec redone before its new card.
 	h.room.onButton(ctx, h.room.bots["product"], &models.CallbackQuery{ID: "c1",
 		From: models.User{ID: 7, Username: "me"}, Data: "plan-no:proj:3"})
-	if readLines(specRequestedPath(dir))["3"] {
+	if readLines(h.room.specRequestedPath())["3"] {
 		t.Error("Change left plan 3's spec marked as requested")
 	}
 	writeSpec(t, dir, "# TRD: #3 Return IDs\n\n## Compatibility\nAdditive field.\n", "  \n") // a blank TSD isn't one
-	h.room.announcePlans(ctx, h.project)
+	h.room.announcePlans(ctx)
 	h.room.runs.Wait()
 	if card := cardFor(h.tg.messages(), "3"); !strings.Contains(card, "⚠️ TRD ✓ · TSD ✗ · /spec 3") {
 		t.Errorf("card with only a TRD:\n%s", card)
@@ -108,7 +106,7 @@ func TestANewPlanGetsItsTechSpecBeforeItsCard(t *testing.T) {
 	h.room.onButton(ctx, h.room.bots["product"], &models.CallbackQuery{ID: "c2",
 		From: models.User{ID: 7, Username: "me"}, Data: "plan-no:proj:3"})
 	writeSpec(t, dir, "# TRD: #3 Return IDs\n\n## Compatibility\nAdditive field.\n", "# TSD: #3 Return IDs\n\n## Design\nAdd `id`.\n")
-	h.room.announcePlans(ctx, h.project)
+	h.room.announcePlans(ctx)
 	h.room.runs.Wait()
 	if len(h.turns()) != 3 {
 		t.Errorf("%d turns after two Changes, want the engineer asked each time", len(h.turns()))
@@ -121,7 +119,7 @@ func TestANewPlanGetsItsTechSpecBeforeItsCard(t *testing.T) {
 func TestWithoutAnEngineerAPlanGoesUpAtOnce(t *testing.T) {
 	h, _ := specHarness(t)
 	delete(h.room.cfg.Agents, specAgent)
-	h.room.announcePlans(context.Background(), h.project)
+	h.room.announcePlans(context.Background())
 	msgs := h.tg.messages()
 	if len(msgs) != 1 || strings.Contains(msgs[0], "TRD") || h.prompts() != "" {
 		t.Errorf("sent %q (Claude: %q), want the card at once without a spec line", msgs, h.prompts())
@@ -141,10 +139,10 @@ func TestSpecCommandAsksTheEngineerAndRepostsTheCard(t *testing.T) {
 	}
 
 	for text, want := range map[string]string{
-		"/spec":   "Usage: /spec <id> [#project], e.g. /spec 3",
-		"/spec x": "Usage: /spec <id> [#project], e.g. /spec 3",
-		"/spec 9": "📋 No item #9 in proj's backlog. /todos lists it.",
-		"/spec 1": "Item #1 is already built. Its plan is docs/features/1-built.md, with its TRD and TSD beside it.",
+		"/spec":   "Usage: /spec <id>, e.g. /spec 3",
+		"/spec x": "Usage: /spec <id>, e.g. /spec 3",
+		"/spec 9": "📋 No item 9 in the backlog. /todos lists it.",
+		"/spec 1": "Item #1 is already built. Its plan, TRD and TSD are in .backlog/items/0001-built.",
 	} {
 		if got := say(text); len(got) != 1 || got[0] != want {
 			t.Errorf("%s: %q, want %q", text, got, want)
@@ -177,7 +175,7 @@ func TestSpecCommandAsksTheEngineerAndRepostsTheCard(t *testing.T) {
 func TestAFailedSpecRunStillPostsTheCard(t *testing.T) {
 	h, _ := specHarness(t)
 	h.setMode("fail")
-	h.room.announcePlans(context.Background(), h.project)
+	h.room.announcePlans(context.Background())
 	h.room.runs.Wait()
 	if card := cardFor(h.tg.messages(), "3"); !strings.Contains(card, "⚠️ TRD ✗ · TSD ✗") {
 		t.Errorf("after a failed engineer run, sent %q, want plan 3's card marked without a spec", h.tg.messages())

@@ -21,23 +21,19 @@ var techSpecSkill string
 // specAgent writes tech specs. Without it in config.yaml, plans go up without one.
 const specAgent = "engineer"
 
-func specRequestedPath(dir string) string {
-	return filepath.Join(dir, ".agentroom", "specs-requested")
-}
+func (r *Room) specRequestedPath() string { return filepath.Join(r.backlog().Root, "specs-requested") }
 
-// An item's TRD and TSD are named after its feature doc, in the same folder:
-// features/12-presign-put.md has features/12-presign-put.trd.md and 12-presign-put.tsd.md.
-// backlog-bundle carries all three to docs/features/ (backlog_doc_files in adapters/backlog-lib).
-func trdPath(doc string) string { return strings.TrimSuffix(doc, ".md") + ".trd.md" }
-func tsdPath(doc string) string { return strings.TrimSuffix(doc, ".md") + ".tsd.md" }
+// An item's TRD and TSD sit beside its plan.md, in the item's folder.
+func trdPath(plan string) string { return filepath.Join(filepath.Dir(plan), trdDoc) }
+func tsdPath(plan string) string { return filepath.Join(filepath.Dir(plan), tsdDoc) }
 
 // specWritten reports whether p's TRD and TSD exist, with something in them.
-func specWritten(dir string, p itemPlan) (trd, tsd bool) {
+func specWritten(p itemPlan) (trd, tsd bool) {
 	if p.Doc == "" {
 		return false, false
 	}
 	has := func(path string) bool {
-		raw, err := os.ReadFile(filepath.Join(dir, path))
+		raw, err := os.ReadFile(path)
 		return err == nil && strings.TrimSpace(string(raw)) != ""
 	}
 	return has(trdPath(p.Doc)), has(tsdPath(p.Doc))
@@ -45,21 +41,21 @@ func specWritten(dir string, p itemPlan) (trd, tsd bool) {
 
 // wantsSpec: p has a doc, there is an engineer, and it hasn't been asked for p's spec yet
 // (asking again after Change, since a changed plan needs its spec redone).
-func (r *Room) wantsSpec(dir string, p itemPlan) bool {
+func (r *Room) wantsSpec(p itemPlan) bool {
 	_, ok := r.cfg.Agents[specAgent]
-	return ok && p.Doc != "" && !readLines(specRequestedPath(dir))[p.ID]
+	return ok && p.Doc != "" && !readLines(r.specRequestedPath())[p.ID]
 }
 
 // requestSpec has the engineer write p's TRD and TSD, in the background, then calls then:
 // whether the engineer managed or not, so a plan card never waits forever.
-func (r *Room) requestSpec(ctx context.Context, project, dir string, p itemPlan, then func()) {
-	if !readLines(specRequestedPath(dir))[p.ID] {
-		if err := appendLine(specRequestedPath(dir), p.ID); err != nil {
+func (r *Room) requestSpec(ctx context.Context, project string, p itemPlan, then func()) {
+	if !readLines(r.specRequestedPath())[p.ID] {
+		if err := appendLine(r.specRequestedPath(), p.ID); err != nil {
 			log.Printf("%s: record spec request %s: %v", project, p.ID, err)
 		}
 	}
 	task := fmt.Sprintf("Write the technical requirements (TRD) and technical specification (TSD) for item #%s %q, "+
-		"from its feature doc %s, into %s and %s, following the tech-spec skill below. A human approves the plan "+
+		"from its plan %s, into %s and %s, following the tech-spec skill below. A human approves the plan "+
 		"with them, and the build follows them.\n\n%s", p.ID, p.Title, p.Doc, trdPath(p.Doc), tsdPath(p.Doc), techSpecSkill)
 	r.runs.Add(1)
 	go func() {
@@ -70,12 +66,12 @@ func (r *Room) requestSpec(ctx context.Context, project, dir string, p itemPlan,
 }
 
 // specLine is the plan card's line about p's tech spec, "" when there's no engineer to write one.
-func (r *Room) specLine(dir string, p itemPlan) string {
+func (r *Room) specLine(p itemPlan) string {
 	if _, ok := r.cfg.Agents[specAgent]; !ok || p.Doc == "" || p.Stage == stageDone {
 		return ""
 	}
 	mark := map[bool]string{true: "✓", false: "✗"}
-	trd, tsd := specWritten(dir, p)
+	trd, tsd := specWritten(p)
 	if trd && tsd {
 		return "📐 TRD ✓ · TSD ✓ · /plans detail " + p.ID + " sends them"
 	}
@@ -85,42 +81,34 @@ func (r *Room) specLine(dir string, p itemPlan) string {
 // specCmd answers /spec <id> [project]: the engineer writes, or redoes, that item's TRD and TSD.
 // A plan still waiting for approval is posted again afterwards, with its buttons.
 func (r *Room) specCmd(ctx context.Context, arg string, replyTo int) {
-	first, rest, _ := strings.Cut(arg, " ")
-	m := itemNumber.FindStringSubmatch(first)
-	if m == nil {
-		r.say(ctx, "Usage: /spec <id> [#project], e.g. /spec 3", replyTo)
-		return
-	}
-	rest = strings.TrimSpace(rest)
-	name, dir, ok := r.commandProject(ctx, rest, rest, replyTo)
-	if !ok {
+	first, _, _ := strings.Cut(arg, " ")
+	if !itemRef2.MatchString(first) {
+		r.say(ctx, "Usage: /spec <id>, e.g. /spec 3", replyTo)
 		return
 	}
 	if _, ok := r.cfg.Agents[specAgent]; !ok {
 		r.say(ctx, "/spec needs an "+specAgent+" agent in config.yaml.", replyTo)
 		return
 	}
-	p, found := findPlan(dir, m[1])
+	p, found := r.findPlan(first)
 	switch {
 	case !found:
-		r.say(ctx, "📋 No item #"+m[1]+" in "+name+"'s backlog. /todos lists it.", replyTo)
+		r.say(ctx, "📋 No item "+first+" in the backlog. /todos lists it.", replyTo)
 		return
 	case p.Stage == stageDone:
-		r.say(ctx, "Item #"+p.ID+" is already built. Its plan is "+p.Doc+", with its TRD and TSD beside it.", replyTo)
-		return
-	case p.Doc == "":
-		r.say(ctx, "Item #"+p.ID+" has no feature doc (its line has no link to a .md file).", replyTo)
+		r.say(ctx, "Item #"+p.ID+" is already built. Its plan, TRD and TSD are in "+r.rel(filepath.Dir(p.Doc))+".", replyTo)
 		return
 	}
+	name := p.postProject()
 	r.say(ctx, "🛠 Asked the "+specAgent+" for #"+p.ID+"'s TRD and TSD.", replyTo)
-	wasPosted := readLines(announcedPath(dir))[p.ID]
-	r.requestSpec(ctx, name, dir, p, func() {
+	wasPosted := readLines(r.announcedPath())[p.ID]
+	r.requestSpec(ctx, name, p, func() {
 		if !wasPosted { // not up yet: announcing posts it, once
-			r.announcePlans(ctx, name)
+			r.announcePlans(ctx)
 			return
 		}
-		if p, found := findPlan(dir, p.ID); found && p.Stage == stageAwaiting {
-			r.postPlan(ctx, name, dir, p, 0) // up already, without the spec: post it again with it
+		if p, found := r.findPlan(p.ID); found && p.Stage == stageAwaiting {
+			r.postPlan(ctx, name, p, 0) // up already, without the spec: post it again with it
 		}
 	})
 }

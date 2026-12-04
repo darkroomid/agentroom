@@ -12,25 +12,22 @@ import (
 )
 
 // tapHarness has project proj, with item 3 waiting for approval and item 1 built, a second
-// project other, and a tracked PRD.
+// project other, and a tracked PRD. It returns item 3's folder.
 func tapHarness(t *testing.T) (*harness, string) {
 	h := newHarness(t)
 	h.room.cfg.AllowedUsers = []int64{7}
 	h.room.state.SetActive(h.project)
-	dir, _ := h.room.cfg.ProjectDir(h.project)
 	os.Mkdir(filepath.Join(h.room.cfg.WorkspaceRoot, "other"), 0o755)
-	writeFiles(t, dir, map[string]string{
-		"docs/todos.md":            "# Todos\n\n## Features\n1. [x] [Built one](features/1-built.md) #feature\n",
-		"docs/features/1-built.md": "# Built one\n\n## Plan\n1. Built.\n",
-		".agentroom/backlog/todos.md": "# Todos\n\n## Features\n" +
-			"3. [ ] [Return IDs](features/3-ids.md) #feature #awaiting-approval\n",
-		".agentroom/backlog/features/3-ids.md": "# Return IDs\n\n## Goal\nIDs.\n\n## Plan\n1. Add id.\n",
-		".agentroom/plans-announced":           "3\n",
-	})
+	items := seedItems(t, h.room.cfg.WorkspaceRoot,
+		seed{title: "Built one", kind: "feature", done: []string{"proj"}, plan: "# Built one\n\n## Plan\n1. Built.\n"},
+		seed{title: "Queued one", kind: "feature", approved: true},
+		seed{title: "Return IDs", kind: "feature", plan: "# Return IDs\n\n## Goal\nIDs.\n\n## Plan\n1. Add id.\n"},
+	)
+	os.WriteFile(h.room.announcedPath(), []byte("3\n"), 0o644)
 	writeFiles(t, h.room.cfg.WorkspaceRoot, map[string]string{
 		".prds/111-onboarding.md": "---\nconfluence_id: 111\ntitle: \"Onboarding\"\nurl: https://x/pages/111\nversion: 2\nsynced: 2026-12-01T00:00:00Z\n---\n\n# Onboarding\n",
 	})
-	return h, dir
+	return h, items[2].Dir
 }
 
 func (h *harness) typeText(text string) {
@@ -117,7 +114,7 @@ func TestAnswersCarryTheButtonsForWhatYoudTypeNext(t *testing.T) {
 	h.typeText("/plans 3")
 	has("plan card", lastMarkup(), `"callback_data":"plan-ok:proj:3"`, `"text":"📄 Docs","callback_data":"run:proj:detail.3"`,
 		`"text":"📐 Write spec","callback_data":"run:proj:spec.3"`)
-	writeFiles(t, dir, map[string]string{".agentroom/backlog/features/3-ids.trd.md": "# TRD\n", ".agentroom/backlog/features/3-ids.tsd.md": "# TSD\n"})
+	writeFiles(t, dir, map[string]string{trdDoc: "# TRD\n", tsdDoc: "# TSD\n"})
 	h.typeText("/plans 3")
 	if strings.Contains(lastMarkup(), "spec.3") {
 		t.Errorf("the card offers Write spec with the spec written: %s", lastMarkup())
@@ -184,7 +181,7 @@ func TestTheBottomKeyboard(t *testing.T) {
 
 func TestAStaleOrForeignTapDoesNothing(t *testing.T) {
 	h, _ := tapHarness(t)
-	for _, data := range []string{"run:proj:nonsense", "run:proj:detail", "run:-:todos", "run:proj:prdrm"} {
+	for _, data := range []string{"run:proj:nonsense", "run:proj:detail", "run:-:noodle", "run:proj:prdrm"} {
 		msgs, files := h.sentBy(func() { h.tapOn(data, 500) })
 		if len(msgs)+len(files) != 0 || h.tg.answers[len(h.tg.answers)-1] != "This button doesn't do anything any more." {
 			t.Errorf("%s sent %q %q, answered %q", data, msgs, files, h.tg.answers[len(h.tg.answers)-1])

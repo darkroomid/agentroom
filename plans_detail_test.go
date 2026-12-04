@@ -36,22 +36,15 @@ func TestPlansDetailSendsPlanTRDAndTSDAsFilesWithSectionButtons(t *testing.T) {
 		".prds/269320321-borrower-onboarding.md": "---\nconfluence_id: 269320321\ntitle: \"Borrower onboarding\"\n" +
 			"url: https://co.atlassian.net/wiki/spaces/LP/pages/269320321/Borrower+onboarding\nversion: 3\nsynced: x\n---\n\n# Borrower onboarding\n",
 	})
-	writeFiles(t, dir, map[string]string{
-		"docs/todos.md":            "# Todos\n\n## Features\n1. [x] [Built one](features/1-built.md) #feature\n",
-		"docs/features/1-built.md": "# Built one\n\n## Goal\nShipped.\n",
-		".agentroom/backlog/todos.md": "# Todos\n\n## Features\n" +
-			"2. [ ] [Approved one](features/2-a.md) #feature\n" +
-			"3. [ ] [Return IDs](features/3-ids.md) #feature #awaiting-approval\n" +
-			"4. [ ] [Huge](features/4-huge.md) #feature #awaiting-approval\n" +
-			"5. [ ] No doc linked #feature\n" +
-			"6. [ ] [Lost doc](features/6-lost.md) #feature\n",
-		".agentroom/backlog/features/2-a.md":       "# Approved one\n\n## Goal\nQueued.\n",
-		".agentroom/backlog/features/3-ids.md":     doc,
-		".agentroom/backlog/features/3-ids.trd.md": trd,
-		".agentroom/backlog/features/3-ids.tsd.md": tsd,
-		".agentroom/backlog/features/4-huge.md":    "# Huge\n\n## Plan\n" + strings.Repeat("A line of a very long plan.\n", 600),
-		".agentroom/plans-announced":               "3\n4\n",
-	})
+	items := seedItems(t, filepath.Dir(dir),
+		seed{title: "Built one", kind: "feature", done: []string{"proj"}, plan: "# Built one\n\n## Goal\nShipped.\n"},
+		seed{title: "Approved one", kind: "feature", approved: true, plan: "# Approved one\n\n## Goal\nQueued.\n"},
+		seed{title: "Return IDs", kind: "feature", plan: doc, trd: trd, tsd: tsd},
+		seed{title: "Huge", kind: "feature", plan: "# Huge\n\n## Plan\n" + strings.Repeat("A line of a very long plan.\n", 600)},
+		seed{title: "Lost doc", kind: "feature", approved: true},
+	)
+	os.Remove(items[4].Doc(planDoc))
+	os.WriteFile(h.room.announcedPath(), []byte("3\n4\n"), 0o644)
 
 	// Waiting: three files and no chat text. The plan's caption names the PRD the TRD cites; each
 	// file has its sections as buttons; Approve and Change are on the last.
@@ -61,16 +54,16 @@ func TestPlansDetailSendsPlanTRDAndTSDAsFilesWithSectionButtons(t *testing.T) {
 			t.Fatalf("%s: sent %q and %d files, want three files", text, got, len(h.tg.docs)-before)
 		}
 		plan, trdMsg, tsdMsg := h.tg.docs[before], h.tg.docs[before+1], h.tg.docs[before+2]
-		if plan.name != "3-ids.html" || trdMsg.name != "3-ids.trd.html" || tsdMsg.name != "3-ids.tsd.html" || plan.replyTo != 1 {
+		if plan.name != "0003-return-ids.html" || trdMsg.name != "0003-return-ids.trd.html" || tsdMsg.name != "0003-return-ids.tsd.html" || plan.replyTo != 1 {
 			t.Errorf("%s: files %q %q %q, the plan replying to %d", text, plan.name, trdMsg.name, tsdMsg.name, plan.replyTo)
 		}
-		wantCaption := "[proj] 📄 <b>#3 Return IDs</b> · waiting for approval\n.agentroom/backlog/features/3-ids.md\n" +
+		wantCaption := "[proj] 📄 <b>#3 Return IDs</b> · waiting for approval\n.backlog/items/0003-return-ids/plan.md\n" +
 			`PRD: <a href="https://co.atlassian.net/wiki/spaces/LP/pages/269320321/Borrower+onboarding">Borrower onboarding</a>` +
 			"\n\nOpen a file for the whole doc, or tap a section to read it here."
 		if plan.caption != wantCaption {
 			t.Errorf("%s: plan caption\n%q\nwant\n%q", text, plan.caption, wantCaption)
 		}
-		if want := "[proj] 📐 <b>#3 TSD</b> · Return IDs\n.agentroom/backlog/features/3-ids.tsd.md"; tsdMsg.caption != want {
+		if want := "[proj] 📐 <b>#3 TSD</b> · Return IDs\n.backlog/items/0003-return-ids/tsd.md"; tsdMsg.caption != want {
 			t.Errorf("%s: TSD caption %q, want %q", text, tsdMsg.caption, want)
 		}
 		for msg, wants := range map[*fakeDoc][]string{
@@ -101,8 +94,8 @@ func TestPlansDetailSendsPlanTRDAndTSDAsFilesWithSectionButtons(t *testing.T) {
 		t.Error("the HTML file carries the doc's raw <script>")
 	}
 
-	// Approved and done: no spec yet, so just the plan, without Approve. A done item's doc is read from docs/.
-	for id, wantName := range map[string]string{"2": "2-a.html", "1": "1-built.html"} {
+	// Approved and done: no spec yet, so just the plan, without Approve.
+	for id, wantName := range map[string]string{"2": "0002-approved-one.html", "1": "0001-built-one.html"} {
 		before := len(h.tg.docs)
 		say("/plans detail " + id)
 		d := lastDoc()
@@ -139,17 +132,16 @@ func TestPlansDetailSendsPlanTRDAndTSDAsFilesWithSectionButtons(t *testing.T) {
 	}
 
 	for text, want := range map[string]string{
-		"/plans detail":        "Usage: /plans detail <id> [#project], e.g. /plans detail 3",
-		"/plans detail please": "Usage: /plans detail <id> [#project], e.g. /plans detail 3",
-		"/plans detail 9":      "📋 No item #9 in proj's backlog. /todos lists it.",
-		"/plans detail 5":      "Item #5 has no feature doc (its line has no link to a .md file).",
-		"/plans detail 6":      "Item #6's feature doc .agentroom/backlog/features/6-lost.md is missing.",
+		"/plans detail":        "Usage: /plans detail <id>, e.g. /plans detail 3",
+		"/plans detail please": "Usage: /plans detail <id>, e.g. /plans detail 3",
+		"/plans detail 9":      "📋 No item 9 in the backlog. /todos lists it.",
+		"/plans detail 5":      "Item #5's plan .backlog/items/0005-lost-doc/plan.md is missing.",
 	} {
 		if got := say(text); len(got) != 1 || got[0] != want {
 			t.Errorf("%s: %q, want %q", text, got, want)
 		}
 	}
-	if raw, _ := os.ReadFile(filepath.Join(dir, ".agentroom", "plans-announced")); string(raw) != "3\n4\n" {
+	if raw, _ := os.ReadFile(h.room.announcedPath()); string(raw) != "3\n4\n" {
 		t.Errorf("/plans detail changed plans-announced: %q", raw)
 	}
 	if h.prompts() != "" {

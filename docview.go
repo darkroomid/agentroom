@@ -151,11 +151,7 @@ func docButton(project, id string, d itemDoc, section int) string {
 // postPlanDetail sends p's plan, TRD and TSD, each as an HTML file with its sections as
 // buttons. The plan's caption links the PRDs they cite; the last file carries Approve / Change
 // while p awaits approval.
-func (r *Room) postPlanDetail(ctx context.Context, project, dir string, p itemPlan, replyTo int) {
-	if p.Doc == "" {
-		r.say(ctx, "Item #"+p.ID+" has no feature doc (its line has no link to a .md file).", replyTo)
-		return
-	}
+func (r *Room) postPlanDetail(ctx context.Context, project string, p itemPlan, replyTo int) {
 	type file struct {
 		d        itemDoc
 		path, md string
@@ -163,13 +159,13 @@ func (r *Room) postPlanDetail(ctx context.Context, project, dir string, p itemPl
 	var files []file
 	var all strings.Builder
 	for _, d := range itemDocs {
-		raw, err := os.ReadFile(filepath.Join(dir, d.path(p.Doc)))
+		raw, err := os.ReadFile(d.path(p.Doc))
 		if err != nil && d.key == "plan" {
-			r.say(ctx, "Item #"+p.ID+"'s feature doc "+p.Doc+" is missing.", replyTo)
+			r.say(ctx, "Item #"+p.ID+"'s plan "+r.rel(p.Doc)+" is missing.", replyTo)
 			return
 		}
 		if err == nil && strings.TrimSpace(string(raw)) != "" {
-			files = append(files, file{d, d.path(p.Doc), string(raw)})
+			files = append(files, file{d, r.rel(d.path(p.Doc)), string(raw)})
 			all.Write(raw)
 		}
 	}
@@ -192,8 +188,8 @@ func (r *Room) postPlanDetail(ctx context.Context, project, dir string, p itemPl
 				}
 				fmt.Fprintf(&caption, "\nPRD: <a href=\"%s\">%s</a>", esc(l.URL), esc(l.Title))
 			}
-			if trd, tsd := specWritten(dir, p); !trd || !tsd {
-				if line := r.specLine(dir, p); line != "" {
+			if trd, tsd := specWritten(p); !trd || !tsd {
+				if line := r.specLine(p); line != "" {
 					caption.WriteString("\n" + esc(line))
 				}
 			}
@@ -233,6 +229,15 @@ func sectionButtons(project, id string, d itemDoc, md string) [][]models.InlineK
 	return kb
 }
 
+// docFileName names an item doc's HTML file after its item folder: 0042-return-ids.tsd.html.
+func docFileName(path string) string {
+	name := filepath.Base(filepath.Dir(path))
+	if doc := strings.TrimSuffix(filepath.Base(path), ".md"); doc != "plan" {
+		name += "." + doc
+	}
+	return name + ".html"
+}
+
 // sendDocFile sends md, rendered as a standalone HTML page, as a file message. It reports
 // whether Telegram took it, having told the group when it didn't.
 func (r *Room) sendDocFile(ctx context.Context, project string, p itemPlan, path, label, meta, md, caption string,
@@ -247,7 +252,7 @@ func (r *Room) sendDocFile(ctx context.Context, project string, p itemPlan, path
 		b = r.bots[r.cfg.Listener]
 	}
 	params := &bot.SendDocumentParams{ChatID: r.cfg.ChatID, MessageThreadID: thread,
-		Document: &models.InputFileUpload{Filename: strings.TrimSuffix(filepath.Base(path), ".md") + ".html", Data: bytes.NewReader(page)},
+		Document: &models.InputFileUpload{Filename: docFileName(path), Data: bytes.NewReader(page)},
 		Caption:  caption, ParseMode: models.ParseModeHTML}
 	if len(kb) > 0 {
 		params.ReplyMarkup = &models.InlineKeyboardMarkup{InlineKeyboard: kb}
@@ -269,7 +274,7 @@ func (r *Room) sendDocFile(ctx context.Context, project string, p itemPlan, path
 
 // onDocButton posts the tapped section of one of an item's docs, as a reply to its file. It
 // reads the doc as it is now; a section that's gone says so to the tapper only.
-func (r *Room) onDocButton(ctx context.Context, receiver *bot.Bot, q *models.CallbackQuery, project, dir, ref string) {
+func (r *Room) onDocButton(ctx context.Context, receiver *bot.Bot, q *models.CallbackQuery, project, ref string) {
 	answer := func(text string) {
 		_, _ = receiver.AnswerCallbackQuery(ctx, &bot.AnswerCallbackQueryParams{CallbackQueryID: q.ID, Text: text})
 	}
@@ -281,11 +286,11 @@ func (r *Room) onDocButton(ctx context.Context, receiver *bot.Bot, q *models.Cal
 			d = k
 		}
 	}
-	p, found := findPlan(dir, id)
+	p, found := r.findPlan(id)
 	var sections []docSection
 	i := -1
 	if found && p.Doc != "" && d.key != "" {
-		raw, _ := os.ReadFile(filepath.Join(dir, d.path(p.Doc)))
+		raw, _ := os.ReadFile(d.path(p.Doc))
 		sections = docSections(string(raw))
 		i, _ = strconv.Atoi(parts[2])
 	}

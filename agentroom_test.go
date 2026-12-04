@@ -756,232 +756,11 @@ const (
 		"15. [ ] [Repo-root link](/notes/15.md) #bug\n"
 )
 
-// runAdapter runs one of adapters/* the way Noodle does: sh -c from the project root.
-func runAdapter(t *testing.T, awk, project, name string, args ...string) (stdout, stderr string, err error) {
-	t.Helper()
-	script, _ := filepath.Abs(filepath.Join("adapters", name))
-	cmd := exec.Command("sh", append([]string{"-c", `"$0" "$@"`, script}, args...)...)
-	cmd.Dir = project
-	cmd.Env = append(os.Environ(), "AWK="+awk)
-	var out, errb bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &errb
-	err = cmd.Run()
-	return out.String(), errb.String(), err
-}
-
-func eachAwk(t *testing.T, f func(t *testing.T, awk string)) {
-	for _, awk := range []string{"gawk", "mawk", "awk"} {
-		if _, err := exec.LookPath(awk); err != nil {
-			continue
-		}
-		t.Run(awk, func(t *testing.T) { f(t, awk) })
-	}
-}
-
-// newTodosProject is a project folder holding the given built and pending todos files.
-func newTodosProject(t *testing.T, built, pending string) string {
-	project, _ := filepath.EvalSymlinks(t.TempDir())
-	files := map[string]string{}
-	if built != "" {
-		files["docs/todos.md"] = built
-	}
-	if pending != "" {
-		files[".agentroom/backlog/todos.md"] = pending
-	}
-	writeFiles(t, project, files)
-	return project
-}
-
-func syncItems(t *testing.T, awk, project string) (items []map[string]any, stderr string) {
-	t.Helper()
-	out, stderr, err := runAdapter(t, awk, project, "backlog-sync")
-	if err != nil {
-		t.Fatalf("%v: %s", err, stderr)
-	}
-	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
-		var item map[string]any
-		if err := json.Unmarshal([]byte(line), &item); err != nil {
-			t.Fatalf("not JSON: %q", line)
-		}
-		items = append(items, item)
-	}
-	return items, stderr
-}
-
-func TestBacklogSyncReadsBuiltAndPendingTodos(t *testing.T) {
-	eachAwk(t, func(t *testing.T, awk string) {
-		project := newTodosProject(t, sampleBuilt, samplePending)
-		want := []map[string]any{
-			{"id": "13", "title": "Quote \"this\" and back\\slash tab", "status": "done", "section": "Features",
-				"tags": []any{"bug"}},
-			{"id": "11", "title": "Old fix", "status": "done", "section": "Bugs & fixes",
-				"tags": []any{"bug"}, "plan": "docs/features/11-old.md"},
-			{"id": "12", "title": "Presigned PUT with TTL policy", "status": "open", "section": "Features",
-				"tags": []any{"feature"}, "estimate": "medium", "plan": project + "/.agentroom/backlog/features/12-presign-put.md"},
-			{"id": "14", "title": "Fix docs see /docs/x.md#y", "status": "open", "section": "Bugs & fixes",
-				"tags": []any{}, "estimate": "small"},
-			{"id": "15", "title": "Repo-root link", "status": "open", "section": "Bugs & fixes",
-				"tags": []any{"bug"}, "plan": project + "/notes/15.md"},
-		}
-		got, stderr := syncItems(t, awk, project)
-		if fmt.Sprint(got) != fmt.Sprint(want) {
-			t.Errorf("got\n%v\nwant\n%v", got, want)
-		}
-		if !strings.Contains(stderr, "setup-project.sh") {
-			t.Errorf("an open line in docs/todos.md should point at setup-project.sh, stderr = %q", stderr)
-		}
-	})
-}
-
-func TestBacklogSyncWithoutTodosPrintsNothing(t *testing.T) {
-	out, _, err := runAdapter(t, "awk", t.TempDir(), "backlog-sync")
-	if err != nil || out != "" {
-		t.Fatalf("out=%q err=%v, want empty and success", out, err)
-	}
-}
-
-// pendingWithout is pendingTodos with item id's line removed.
-func pendingWithout(id string) string {
-	var kept []string
-	for _, l := range strings.SplitAfter(pendingTodos, "\n") {
-		if !strings.HasPrefix(l, id+". [") {
-			kept = append(kept, l)
-		}
-	}
-	return strings.Join(kept, "")
-}
-
-func TestBacklogDoneRemovesThePendingCopy(t *testing.T) {
-	eachAwk(t, func(t *testing.T, awk string) {
-		repo := newBacklogRepo(t)
-		wt := newItemWorktree(t, repo, "12-0-execute")
-		commitStep(t, wt, "feat(api): presign endpoint", map[string]string{"app.txt": "v1\n"})
-		if _, stderr, err := runAdapter(t, awk, wt, "backlog-bundle", "12"); err != nil {
-			t.Fatalf("%v: %s", err, stderr)
-		}
-		mergeLikeNoodle(t, repo, wt)
-		head := gitIn(t, repo, "rev-parse", "HEAD")
-		pending := filepath.Join(repo, ".agentroom", "backlog", "todos.md")
-		read := func() string { raw, _ := os.ReadFile(pending); return string(raw) }
-
-		// Noodle calls done for every finished order, and a failing done command fails the
-		// order, so every call succeeds; anything that isn't a pending item gets a note.
-		for _, id := range []string{"12", "12", "99", "schedule", "ord-31", ""} {
-			_, stderr, err := runAdapter(t, awk, repo, "backlog-done", id)
-			if err != nil {
-				t.Fatalf("done %q failed: %v: %s", id, err, stderr)
-			}
-			if read() != pendingWithout("12") {
-				t.Fatalf("after done %q the pending backlog is:\n%s", id, read())
-			}
-			if id != "12" && stderr == "" {
-				t.Errorf("done %q: want a note on stderr", id)
-			}
-		}
-		for _, f := range []string{"12-presign-put.md", "12-presign-put.trd.md", "12-presign-put.tsd.md"} {
-			if exists(filepath.Join(repo, ".agentroom", "backlog", "features", f)) {
-				t.Errorf("the pending %s is still there", f)
-			}
-		}
-		if gitIn(t, repo, "rev-parse", "HEAD") != head {
-			t.Error("done committed although the build was bundled")
-		}
-		if st := gitIn(t, repo, "status", "--porcelain"); st != "" {
-			t.Errorf("main checkout dirty:\n%s", st)
-		}
-		if leftovers, _ := filepath.Glob(pending + ".*"); len(leftovers) > 0 {
-			t.Errorf("temp files left behind: %v", leftovers)
-		}
-	})
-}
-
-func TestBacklogDoneCommitsAnItemTheBuildDidNotBundle(t *testing.T) {
-	repo := newBacklogRepo(t)
-	wt := newItemWorktree(t, repo, "14-0-execute")
-	commitStep(t, wt, "fix(store): reject empty keys", map[string]string{"store.txt": "no empty keys\n"})
-	mergeLikeNoodle(t, repo, wt)
-	outbox := t.TempDir()
-	t.Setenv("AGENTROOM_OUTBOX", outbox)
-	os.WriteFile(filepath.Join(repo, "app.txt"), []byte("my local edit\n"), 0o644)
-	head := gitIn(t, repo, "rev-parse", "HEAD")
-
-	// Another git command holds the index for a moment: done waits for it.
-	lock := filepath.Join(repo, ".git", "index.lock")
-	os.WriteFile(lock, nil, 0o644)
-	time.AfterFunc(300*time.Millisecond, func() { os.Remove(lock) })
-	if _, stderr, err := runAdapter(t, "awk", repo, "backlog-done", "14"); err != nil {
-		t.Fatalf("%v: %s", err, stderr)
-	}
-	if got := gitIn(t, repo, "rev-list", "--count", head+"..HEAD"); got != "1" {
-		t.Fatalf("%s new commits; want one", got)
-	}
-	if files := gitIn(t, repo, "show", "--name-only", "--format=", "HEAD"); files != "docs/features/14-crash.md\ndocs/features/14-crash.tsd.md\ndocs/todos.md" {
-		t.Errorf("the commit holds:\n%s", files)
-	}
-	want := builtTodos + "14. [x] [Crash on empty key](features/14-crash.md) #bug ~small"
-	if got := gitIn(t, repo, "show", "HEAD:docs/todos.md"); got != want {
-		t.Errorf("committed docs/todos.md:\n%s\nwant\n%s", got, want)
-	}
-	if st := gitIn(t, repo, "status", "--porcelain"); st != "M app.txt" {
-		t.Errorf("want only the unrelated edit left uncommitted, got:\n%s", st)
-	}
-	if raw, _ := os.ReadFile(filepath.Join(repo, ".agentroom", "backlog", "todos.md")); string(raw) != pendingWithout("14") {
-		t.Errorf("pending backlog:\n%s", raw)
-	}
-	posted := func() []string { files, _ := filepath.Glob(filepath.Join(outbox, "*.json")); return files }
-	if files := posted(); len(files) != 1 {
-		t.Fatalf("outbox has %v; want one message", files)
-	} else if raw, _ := os.ReadFile(files[0]); !sameJSON(raw,
-		`{"agent":"engineer","text":"Item 14 merged without backlog-bundle; its todo and doc were committed separately."}`) {
-		t.Errorf("message = %s", raw)
-	}
-
-	head = gitIn(t, repo, "rev-parse", "HEAD")
-	if _, stderr, err := runAdapter(t, "awk", repo, "backlog-done", "14"); err != nil {
-		t.Fatalf("second run: %v: %s", err, stderr)
-	}
-	if gitIn(t, repo, "rev-parse", "HEAD") != head || len(posted()) != 1 {
-		t.Error("a second run committed or posted again")
-	}
-}
-
-func TestBacklogDoneLeavesNothingStagedWhenItCannotCommit(t *testing.T) {
-	repo := newBacklogRepo(t)
-	wt := newItemWorktree(t, repo, "14-0-execute")
-	commitStep(t, wt, "fix(store): reject empty keys", map[string]string{"store.txt": "no empty keys\n"})
-	mergeLikeNoodle(t, repo, wt)
-	outbox := t.TempDir()
-	t.Setenv("AGENTROOM_OUTBOX", outbox)
-	writeFiles(t, repo, map[string]string{".git/hooks/pre-commit": "#!/bin/sh\nexit 1\n"})
-	os.Chmod(filepath.Join(repo, ".git", "hooks", "pre-commit"), 0o755)
-	head := gitIn(t, repo, "rev-parse", "HEAD")
-
-	if _, stderr, err := runAdapter(t, "awk", repo, "backlog-done", "14"); err != nil {
-		t.Fatalf("done must exit 0 even when it can't commit: %v: %s", err, stderr)
-	}
-	if gitIn(t, repo, "rev-parse", "HEAD") != head {
-		t.Fatal("committed despite the hook")
-	}
-	if staged := gitIn(t, repo, "diff", "--cached", "--name-only"); staged != "" {
-		t.Errorf("left staged, which Noodle refuses to merge with:\n%s", staged)
-	}
-	if raw, _ := os.ReadFile(filepath.Join(repo, "docs", "todos.md")); !strings.Contains(string(raw), "14. [x] ") {
-		t.Errorf("the ticked line should stay in the working tree for a hand commit:\n%s", raw)
-	}
-	files, _ := filepath.Glob(filepath.Join(outbox, "*.json"))
-	if len(files) != 1 {
-		t.Fatalf("outbox has %v; want one message", files)
-	}
-	if raw, _ := os.ReadFile(files[0]); !strings.Contains(string(raw), "committing its todo and doc failed") {
-		t.Errorf("message = %s", raw)
-	}
-}
-
 func TestBacklogAddAndEditRefuseClearly(t *testing.T) {
 	for _, name := range []string{"backlog-add", "backlog-edit"} {
-		_, stderr, err := runAdapter(t, "awk", t.TempDir(), name, "1")
-		if err == nil || !strings.Contains(stderr, ".agentroom/backlog/todos.md") {
-			t.Errorf("%s: err=%v stderr=%q, want a refusal pointing at .agentroom/backlog/todos.md", name, err, stderr)
+		out, err := exec.Command(filepath.Join("adapters", name), "1").CombinedOutput()
+		if err == nil || !strings.Contains(string(out), "agentroom backlog new") {
+			t.Errorf("%s: err=%v output=%q, want a refusal pointing at agentroom backlog new", name, err, out)
 		}
 	}
 }
@@ -1016,37 +795,6 @@ const (
 		"## Bugs\n14. [ ] [Crash on empty key](features/14-crash.md) #bug ~small\n"
 )
 
-// newBacklogRepo is a project's main checkout on branch main: built items committed in
-// docs/todos.md, pending ones in the ignored .agentroom/backlog, as Product leaves them.
-func newBacklogRepo(t *testing.T) string {
-	t.Helper()
-	dir, _ := filepath.EvalSymlinks(t.TempDir())
-	t.Setenv("GIT_AUTHOR_NAME", "t") // the adapters commit too
-	t.Setenv("GIT_AUTHOR_EMAIL", "t@t")
-	t.Setenv("GIT_COMMITTER_NAME", "t")
-	t.Setenv("GIT_COMMITTER_EMAIL", "t@t")
-	gitIn(t, dir, "init", "-q", "-b", "main")
-	writeFiles(t, dir, map[string]string{
-		".gitignore":             ".agentroom/\n.worktrees/\n",
-		"app.txt":                "v0\n",
-		"docs/spec.md":           "# spec\n",
-		"docs/todos.md":          builtTodos,
-		"docs/features/1-old.md": "# 1. Old thing\n",
-	})
-	gitIn(t, dir, "add", ".")
-	gitIn(t, dir, "commit", "-q", "-m", "init")
-	writeFiles(t, dir, map[string]string{
-		".agentroom/backlog/todos.md":                       pendingTodos,
-		".agentroom/backlog/features/12-presign-put.md":     "# 12. Presigned PUT\n\n## Plan\n1. Endpoint\n",
-		".agentroom/backlog/features/12-presign-put.trd.md": "# TRD: 12. Presigned PUT\n",
-		".agentroom/backlog/features/12-presign-put.tsd.md": "# TSD: 12. Presigned PUT\n",
-		".agentroom/backlog/features/14-crash.tsd.md":       "# TSD: 14. Crash\n",
-		".agentroom/backlog/features/13-export.md":          "# 13. Export CSV\n",
-		".agentroom/backlog/features/14-crash.md":           "# 14. Crash on empty key\n",
-	})
-	return dir
-}
-
 // newItemWorktree is the worktree Noodle gives a build stage, branched from main.
 func newItemWorktree(t *testing.T, repo, name string) string {
 	t.Helper()
@@ -1068,134 +816,6 @@ func mergeLikeNoodle(t *testing.T, repo, wt string) {
 	t.Helper()
 	gitIn(t, wt, "rebase", "-q", "main")
 	gitIn(t, repo, "merge", "-q", gitIn(t, wt, "branch", "--show-current"))
-}
-
-func TestBacklogBundleMakesOneCommitPerItem(t *testing.T) {
-	eachAwk(t, func(t *testing.T, awk string) {
-		repo := newBacklogRepo(t)
-		wt := newItemWorktree(t, repo, "12-0-execute")
-		trailer := "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
-		commitStep(t, wt, "feat(api): presign endpoint", map[string]string{"app.txt": "v1\n"})
-		commitStep(t, wt, "docs(spec): document presign\n\n"+trailer, map[string]string{"docs/spec.md": "# spec\nPresign: PUT only.\n"})
-		commitStep(t, wt, "test(api): cover TTL\n\nRan go test.\n\n"+trailer+"\nCo-authored-by: Someone <s@x>",
-			map[string]string{"app_test.txt": "ttl\n"})
-
-		if _, stderr, err := runAdapter(t, awk, wt, "backlog-bundle", "12"); err != nil {
-			t.Fatalf("%v: %s", err, stderr)
-		}
-		if n := gitIn(t, wt, "rev-list", "--count", "main..HEAD"); n != "1" {
-			t.Fatalf("%s commits on the branch; want one", n)
-		}
-		// Each step keeps its body (the checks it ran), indented under its subject.
-		wantMsg := "feat(12): Presigned PUT\n\n- feat(api): presign endpoint\n- docs(spec): document presign\n" +
-			"- test(api): cover TTL\n  Ran go test.\n\n" + trailer + "\nCo-authored-by: Someone <s@x>"
-		if msg := gitIn(t, wt, "log", "-1", "--format=%B"); msg != wantMsg {
-			t.Errorf("commit message:\n%s\nwant\n%s", msg, wantMsg)
-		}
-		for path, want := range map[string]string{
-			"app.txt":                             "v1",
-			"app_test.txt":                        "ttl",
-			"docs/spec.md":                        "# spec\nPresign: PUT only.",
-			"docs/features/12-presign-put.md":     "# 12. Presigned PUT\n\n## Plan\n1. Endpoint",
-			"docs/features/12-presign-put.trd.md": "# TRD: 12. Presigned PUT",
-			"docs/features/12-presign-put.tsd.md": "# TSD: 12. Presigned PUT",
-			"docs/todos.md": "# Todos\n\n## Features\n1. [x] [Old thing](features/1-old.md) #feature ~small\n" +
-				"12. [x] [Presigned PUT](features/12-presign-put.md) #feature ~medium\n\n## Bugs\n2. [x] Old bug #bug",
-		} {
-			if got := gitIn(t, wt, "show", "HEAD:"+path); got != want {
-				t.Errorf("%s in the commit:\n%s\nwant\n%s", path, got, want)
-			}
-		}
-		if st := gitIn(t, wt, "status", "--porcelain"); st != "" {
-			t.Errorf("worktree left dirty:\n%s", st)
-		}
-		if st := gitIn(t, repo, "status", "--porcelain"); st != "" {
-			t.Errorf("main checkout changed:\n%s", st)
-		}
-		if raw, _ := os.ReadFile(filepath.Join(repo, ".agentroom", "backlog", "todos.md")); string(raw) != pendingTodos {
-			t.Errorf("pending backlog changed:\n%s", raw)
-		}
-
-		// Items built side by side from the same base all land, though each adds a line to
-		// docs/todos.md, two of them in the same section.
-		others := map[string]string{"13": "feat(csv): export", "14": "fix(store): reject empty keys"}
-		wts := []string{wt}
-		for _, id := range []string{"13", "14"} {
-			w := newItemWorktree(t, repo, id+"-0-execute")
-			commitStep(t, w, others[id], map[string]string{id + ".txt": id + "\n"})
-			if _, stderr, err := runAdapter(t, awk, w, "backlog-bundle", id); err != nil {
-				t.Fatalf("%v: %s", err, stderr)
-			}
-			wts = append(wts, w)
-		}
-		for _, w := range wts {
-			mergeLikeNoodle(t, repo, w)
-		}
-		if log := gitIn(t, repo, "log", "--format=%s", "-4"); log != "fix(14): Crash on empty key\nfeat(13): Export CSV\nfeat(12): Presigned PUT\ninit" {
-			t.Errorf("main's history:\n%s", log)
-		}
-		want := "# Todos\n\n## Features\n1. [x] [Old thing](features/1-old.md) #feature ~small\n" +
-			"12. [x] [Presigned PUT](features/12-presign-put.md) #feature ~medium\n" +
-			"13. [x] [Export CSV](features/13-export.md) #feature\n\n" +
-			"## Bugs\n2. [x] Old bug #bug\n14. [x] [Crash on empty key](features/14-crash.md) #bug ~small\n"
-		if raw, _ := os.ReadFile(filepath.Join(repo, "docs", "todos.md")); string(raw) != want {
-			t.Errorf("docs/todos.md after both merges:\n%s\nwant\n%s", raw, want)
-		}
-		if st := gitIn(t, repo, "status", "--porcelain"); st != "" {
-			t.Errorf("main checkout dirty after the merges:\n%s", st)
-		}
-	})
-}
-
-func TestBacklogBundleIsIdempotentAndRefusesUnfinishedWork(t *testing.T) {
-	repo := newBacklogRepo(t)
-	wt := newItemWorktree(t, repo, "12-0-execute")
-	run := func(id string) (string, error) {
-		_, stderr, err := runAdapter(t, "awk", wt, "backlog-bundle", id)
-		return stderr, err
-	}
-
-	if stderr, err := run("12"); err == nil || !strings.Contains(stderr, "no commits") {
-		t.Errorf("a branch with no commits: err=%v stderr=%q, want a refusal", err, stderr)
-	}
-	commitStep(t, wt, "feat(api): presign endpoint", map[string]string{"app.txt": "v1\n"})
-	os.WriteFile(filepath.Join(wt, "app.txt"), []byte("half done\n"), 0o644)
-	if stderr, err := run("12"); err == nil || !strings.Contains(stderr, "uncommitted") {
-		t.Errorf("a dirty worktree: err=%v stderr=%q, want a refusal", err, stderr)
-	}
-	gitIn(t, wt, "checkout", "--", "app.txt")
-	if stderr, err := run("99"); err == nil || !strings.Contains(stderr, ".agentroom/backlog/todos.md") {
-		t.Errorf("an item that isn't pending: err=%v stderr=%q, want a refusal naming the pending file", err, stderr)
-	}
-	if stderr, err := run("infra-x"); err != nil || stderr == "" {
-		t.Errorf("a non-numeric order: err=%v stderr=%q, want a note and success", err, stderr)
-	}
-	if gitIn(t, wt, "rev-list", "--count", "main..HEAD") != "1" || gitIn(t, wt, "log", "-1", "--format=%s") != "feat(api): presign endpoint" {
-		t.Fatal("a refused run changed the branch")
-	}
-
-	if stderr, err := run("12"); err != nil {
-		t.Fatalf("%v: %s", err, stderr)
-	}
-	head := gitIn(t, wt, "rev-parse", "HEAD")
-	if stderr, err := run("12"); err != nil {
-		t.Fatalf("second run: %v: %s", err, stderr)
-	}
-	if gitIn(t, wt, "rev-parse", "HEAD") != head {
-		t.Error("a second run changed the bundled commit")
-	}
-
-	// A step committed after bundling is folded in, and the item's line isn't added twice.
-	commitStep(t, wt, "fix(api): typo", map[string]string{"app.txt": "v2\n"})
-	if stderr, err := run("12"); err != nil {
-		t.Fatalf("rebundle: %v: %s", err, stderr)
-	}
-	if n := gitIn(t, wt, "rev-list", "--count", "main..HEAD"); n != "1" {
-		t.Errorf("%s commits after rebundling; want one", n)
-	}
-	if todos := gitIn(t, wt, "show", "HEAD:docs/todos.md"); strings.Count(todos, "12. [x]") != 1 {
-		t.Errorf("rebundled docs/todos.md:\n%s", todos)
-	}
 }
 
 // setupEnv runs the setup scripts against a sandbox HOME, so they never see the real ~/.claude*.
@@ -1493,35 +1113,27 @@ func TestSetupProjectRejectsNamesAgentroomCantUse(t *testing.T) {
 	}
 }
 
-func TestBacklogSyncHidesPlansAwaitingApproval(t *testing.T) {
-	eachAwk(t, func(t *testing.T, awk string) {
-		project := newTodosProject(t, "5. [x] Done anyway #awaiting-approval\n",
-			"3. [ ] [Export CSV](features/3-export.md) #feature #awaiting-approval\n4. [ ] Approved one #feature\n")
-		out, _, err := runAdapter(t, awk, project, "backlog-sync")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if strings.Contains(out, `"id":"3"`) || !strings.Contains(out, `"id":"4"`) || !strings.Contains(out, `"id":"5"`) {
-			t.Errorf("want 3 hidden, 4 and 5 kept:\n%s", out)
-		}
-	})
-}
-
 func TestPlanApprovalFlow(t *testing.T) {
 	h := newHarness(t)
 	h.room.cfg.AllowedUsers = []int64{7}
 	ctx := context.Background()
+	ws := h.room.cfg.WorkspaceRoot
 	dir, _ := h.room.cfg.ProjectDir(h.project)
 	gitIn(t, dir, "init", "-q")
-	writeFiles(t, dir, map[string]string{".gitignore": ".agentroom/\n", "docs/todos.md": "# Todos\n\n## Features\n1. [x] Old #feature\n"})
+	writeFiles(t, dir, map[string]string{"app.txt": "v0\n"})
 	gitIn(t, dir, "add", ".")
 	gitIn(t, dir, "commit", "-q", "-m", "init")
-	held := "3. [ ] [Export CSV](features/3-export.md) #feature ~medium #awaiting-approval"
-	writeFiles(t, dir, map[string]string{
-		".agentroom/backlog/todos.md": "# Todos\n\n<!-- next-id: 4 -->\n\n## Features\n" + held + "\n",
-		".agentroom/backlog/features/3-export.md": "# Export CSV\n\n## Acceptance criteria\n1. x\n\n" +
-			"## Plan\n1. CSV endpoint with tests\n2. Download button\n\n## Out of scope\n",
-	})
+	gitIdentity(t)
+	gitIn(t, ws, "init", "-q") // the workspace is the planning repo
+	writeFiles(t, ws, map[string]string{".gitignore": "/*/\n!/.backlog/\n"})
+	gitIn(t, ws, "add", ".gitignore")
+	gitIn(t, ws, "commit", "-q", "-m", "init")
+	seedItems(t, ws,
+		seed{title: "Old", kind: "feature", done: []string{"proj"}},
+		seed{title: "Two", kind: "feature", approved: true},
+		seed{title: "Export CSV", kind: "feature", plan: "# Export CSV\n\n## Acceptance criteria\n1. x\n\n" +
+			"## Plan\n1. CSV endpoint with tests\n2. Download button\n\n## Out of scope\n"},
+	)
 	plansPosted := func() []string {
 		var out []string
 		for _, m := range h.tg.messages() {
@@ -1535,13 +1147,14 @@ func TestPlanApprovalFlow(t *testing.T) {
 		h.room.onButton(ctx, h.room.bots["product"], &models.CallbackQuery{ID: "cb", From: models.User{ID: 7, Username: "me"}, Data: data})
 	}
 	syncIDs := func() string {
-		out, _, _ := runAdapter(t, "awk", dir, "backlog-sync")
-		return out
+		var out strings.Builder
+		writeSync(h.room.backlog(), "proj", &out)
+		return out.String()
 	}
 
 	h.room.runAgent(ctx, "product", h.project, 0, caller{}) // Product's run wrote the plan
 	posted := plansPosted()
-	if len(posted) != 1 || !strings.Contains(posted[0], "Export CSV (.agentroom/backlog/features/3-export.md)") ||
+	if len(posted) != 1 || !strings.Contains(posted[0], "Export CSV (.backlog/items/0003-export-csv/plan.md)") ||
 		!strings.Contains(posted[0], "1. CSV endpoint with tests\n2. Download button") {
 		t.Fatalf("plan message = %q", posted)
 	}
@@ -1567,12 +1180,17 @@ func TestPlanApprovalFlow(t *testing.T) {
 	}
 
 	tap("plan-ok:proj:3")
-	todos, _ := os.ReadFile(filepath.Join(dir, ".agentroom", "backlog", "todos.md"))
-	if !strings.Contains(string(todos), "\n3. [ ] [Export CSV](features/3-export.md) #feature ~medium\n") {
-		t.Errorf("after approval the pending backlog =\n%s", todos)
+	if msgs := h.tg.messages(); !strings.Contains(msgs[len(msgs)-1], "✅ Plan #3 approved by @me.") {
+		t.Errorf("approve tap said %q", msgs[len(msgs)-1])
+	}
+	if it, _ := h.room.backlog().Find("3"); !it.Approved {
+		t.Errorf("after approval item 3 = %+v", it)
 	}
 	if st := gitIn(t, dir, "status", "--porcelain"); st != "" {
-		t.Errorf("approval changed the main checkout:\n%s", st)
+		t.Errorf("approval changed the project's checkout:\n%s", st)
+	}
+	if subject := gitIn(t, ws, "log", "-1", "--format=%s"); subject != "backlog: approve #3 Export CSV" {
+		t.Errorf("workspace commit %q", subject)
 	}
 	if !strings.Contains(syncIDs(), `"id":"3"`) {
 		t.Error("approved item still hidden from Noodle")
@@ -1886,10 +1504,9 @@ func TestCommandBeatsMentionWhenRouting(t *testing.T) {
 func TestTodosCommandShowsTheBacklog(t *testing.T) {
 	h := newHarness(t)
 	h.room.cfg.AllowedUsers = []int64{7}
-	dir, _ := h.room.cfg.ProjectDir(h.project)
-	other := filepath.Join(h.room.cfg.WorkspaceRoot, "other")
-	os.MkdirAll(filepath.Join(other, "docs"), 0o755)
-	os.WriteFile(filepath.Join(other, "docs", "todos.md"), []byte("# Todos\n\n## Features\n"), 0o644)
+	ws := h.room.cfg.WorkspaceRoot
+	os.Mkdir(filepath.Join(ws, "other"), 0o755)
+	os.Mkdir(filepath.Join(ws, "third"), 0o755)
 	say := func(text string) string {
 		h.room.onMessage(context.Background(), &models.Message{ID: 1, Chat: models.Chat{ID: 1},
 			From: &models.User{ID: 7, Username: "me"}, Text: text})
@@ -1900,42 +1517,41 @@ func TestTodosCommandShowsTheBacklog(t *testing.T) {
 		return msgs[len(msgs)-1]
 	}
 
-	if got := say("/todos"); got != "No active project. Use /use <name> first." {
-		t.Errorf("no active project: %q", got)
+	if got := say("/todos"); got != "📋 The workspace backlog has no items." {
+		t.Errorf("empty workspace: %q", got)
 	}
 
-	h.room.state.SetActive(h.project)
-	if got := say("/todos"); !strings.Contains(got, "proj has no backlog yet") {
-		t.Errorf("no todos files: %q", got)
-	}
-
-	// Built items come from docs/todos.md, the rest from the pending backlog. Item 5 was just
-	// merged: it's in both until backlog-done runs, and it's done.
-	writeFiles(t, dir, map[string]string{
-		"docs/todos.md": "# Todos\n\n## Features\n" +
-			"1. [x] [Register bot commands](features/1-register.md) #feature ~small\n" +
-			"7. [ ] Open line left from before the move\n" +
-			"## Bugs\n5. [x] Old crash #bug\n",
-		".agentroom/backlog/todos.md": "# Todos\n\n<!-- next-id: 8 -->\n\n## Features\n" +
-			"3. [ ] [Export CSV](features/3-export.md) #feature ~medium #awaiting-approval\n" +
-			"4. [ ] Approved one #feature ~small\n" +
-			"```\n9. [ ] not a real item\n```\n" +
-			"## Bugs\n" +
-			"2. [ ] [Command beats mention](features/2-cmd.md) #bug ~small\n" +
-			"5. [ ] Old crash #bug\n" +
-			"6. [ ] Untagged chore\n",
-	})
+	// 4 is built in proj but not yet in other, so it's done for proj and queued for the workspace.
+	seedItems(t, ws,
+		seed{title: "Register bot commands", kind: "feature", done: []string{"proj"}},
+		seed{title: "Command beats mention", kind: "bug", approved: true},
+		seed{title: "Export CSV", kind: "feature"},
+		seed{title: "Shared client", kind: "chore", projects: []string{"proj", "other"}, done: []string{"proj"}},
+		seed{title: "Other only", kind: "feature", projects: []string{"other"}, approved: true},
+	)
 	want := "📋 Backlog for proj\n\n" +
 		"Awaiting approval\n3. Export CSV #feature\n\n" +
-		"Queued\n4. Approved one #feature\n2. Command beats mention #bug\n6. Untagged chore\n\n" +
-		"Done\n1. Register bot commands #feature\n5. Old crash #bug"
-	for _, text := range []string{"/todos", "/todos@pm_bot", "/todos proj", "/todos #proj", "/todos@pm_bot #proj", "/todos please for #proj"} {
+		"Queued\n2. Command beats mention #bug\n\n" +
+		"Done\n1. Register bot commands #feature\n4. Shared client #chore"
+	for _, text := range []string{"/todos proj", "/todos #proj", "/todos@pm_bot #proj", "/todos please for #proj"} {
 		if got := say(text); got != want {
 			t.Errorf("%s:\n%s\nwant\n%s", text, got, want)
 		}
 	}
-
-	if got := say("/todos other"); got != "📋 The other backlog has no items." {
+	all := "📋 Backlog for the workspace\n\n" +
+		"Awaiting approval\n3. Export CSV #feature · proj\n\n" +
+		"Queued\n2. Command beats mention #bug · proj\n4. Shared client #chore · proj, other\n5. Other only #feature · other\n\n" +
+		"Done\n1. Register bot commands #feature · proj"
+	h.room.state.SetActive(h.project) // the active project doesn't narrow it: outside a topic it's everything
+	for _, text := range []string{"/todos", "/todos@pm_bot"} {
+		if got := say(text); got != all {
+			t.Errorf("%s:\n%s\nwant\n%s", text, got, all)
+		}
+	}
+	if got := say("/todos other"); got != "📋 Backlog for other\n\nQueued\n4. Shared client #chore\n5. Other only #feature" {
+		t.Errorf("other: %q", got)
+	}
+	if got := say("/todos third"); got != "📋 The third backlog has no items." {
 		t.Errorf("empty backlog: %q", got)
 	}
 	if got := say("/todos nope"); !strings.Contains(got, `project "nope" not found`) {
@@ -1943,13 +1559,6 @@ func TestTodosCommandShowsTheBacklog(t *testing.T) {
 	}
 	if h.prompts() != "" {
 		t.Errorf("/todos called Claude:\n%s", h.prompts())
-	}
-}
-
-func TestTodosGroupsOnlyNonEmptySections(t *testing.T) {
-	got := formatBacklog("p", []backlogItem{{ID: "1", Title: "Done thing", Kind: "#bug", Stage: stageDone}})
-	if got != "📋 Backlog for p\n\nDone\n1. Done thing #bug" {
-		t.Errorf("got %q", got)
 	}
 }
 

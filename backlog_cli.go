@@ -36,7 +36,7 @@ func backlogCLI(args []string, stdout, stderr io.Writer) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	main := mainCheckout()
+	main := mainCheckout(".")
 	if *workspace == "" && main != "" {
 		*workspace = filepath.Dir(main)
 	}
@@ -97,7 +97,7 @@ func backlogCLI(args []string, stdout, stderr io.Writer) int {
 			note("%q is not a backlog item number; nothing to bundle", fs.Arg(0))
 			return 0
 		}
-		msg, err := bundle(b, id)
+		msg, err := bundle(b, id, ".")
 		if err != nil {
 			note("%v", err)
 			return 1
@@ -125,10 +125,10 @@ func backlogCLI(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// mainCheckout is the main checkout of the git repo the current folder is in (a worktree's
-// too), or "" outside one.
-func mainCheckout() string {
-	out, err := exec.Command("git", "rev-parse", "--path-format=absolute", "--git-common-dir").Output()
+// mainCheckout is the main checkout of the git repo dir is in (a worktree's too), or "" outside
+// one.
+func mainCheckout(dir string) string {
+	out, err := exec.Command("git", "-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir").Output()
 	if err != nil {
 		return ""
 	}
@@ -208,19 +208,22 @@ func markDone(b Backlog, id int, project, checkout string) error {
 
 var commitTypes = map[string]string{"bug": "fix", "chore": "chore"}
 
-// bundle squashes the current branch's commits since the main checkout's branch into one
+// bundle squashes the branch checked out in dir, an item's worktree, since the main checkout's branch into one
 // commit for item id: "feat(42): <title>", each step's subject and body below, trailers once,
 // and an "Agentroom-Item: 42" trailer. Run again, it leaves a bundled branch alone. It
 // refuses a worktree with uncommitted changes or a branch with no commits.
-func bundle(b Backlog, id int) (string, error) {
+func bundle(b Backlog, id int, dir string) (string, error) {
 	git := func(args ...string) (string, error) {
+		if args[0] != "-C" {
+			args = append([]string{"-C", dir}, args...)
+		}
 		out, err := exec.Command("git", args...).CombinedOutput()
 		if err != nil {
 			return "", fmt.Errorf("git %s: %s", args[0], strings.TrimSpace(string(out)))
 		}
 		return strings.TrimRight(string(out), "\n"), nil
 	}
-	main := mainCheckout()
+	main := mainCheckout(dir)
 	if main == "" {
 		return "", errors.New("run it inside the item's git worktree")
 	}
@@ -290,7 +293,7 @@ func bundle(b Backlog, id int) (string, error) {
 	if _, err := git("reset", "-q", "--soft", base); err != nil {
 		return "", err
 	}
-	commit := exec.Command("git", "commit", "-q", "-F", "-")
+	commit := exec.Command("git", "-C", dir, "commit", "-q", "-F", "-")
 	commit.Stdin = strings.NewReader(msg.String())
 	if out, err := commit.CombinedOutput(); err != nil {
 		_, _ = git("reset", "-q", "--hard", head) // only this run's changes: the worktree was clean

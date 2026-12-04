@@ -472,7 +472,7 @@ func (r *Room) runAgent(ctx context.Context, agent, project string, replyTo int,
 	} else {
 		r.handOff(ctx, agent, project, res.Result, by, post)
 	}
-	r.announcePlans(ctx, project) // the run may have written a plan that needs approval
+	r.announcePlans(ctx) // the run may have written a plan that needs approval
 }
 
 // say sends a system reply from the listener bot without recording it in any transcript.
@@ -636,7 +636,7 @@ func (r *Room) onButton(ctx context.Context, receiver *bot.Bot, q *models.Callba
 	who := "@" + q.From.Username
 	switch action {
 	case "doc":
-		r.onDocButton(ctx, receiver, q, project, dir, id)
+		r.onDocButton(ctx, receiver, q, project, id)
 		return
 	case "plan-ok", "plan-no":
 		_, _ = receiver.AnswerCallbackQuery(ctx, &bot.AnswerCallbackQueryParams{CallbackQueryID: q.ID})
