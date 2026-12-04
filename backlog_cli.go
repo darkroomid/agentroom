@@ -1,0 +1,301 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+)
+
+// agentroom backlog <command>: the workspace backlog from the shell. Noodle's backlog adapters
+// (adapters/backlog-*) are one-line wrappers around sync, done and bundle; Product files new
+// items with new. The workspace is --workspace, else $AGENTROOM_WORKSPACE, else the folder
+// holding the current git repo's main checkout; the project is that checkout's folder name.
+func backlogCLI(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		fmt.Fprintln(stderr, "usage: agentroom backlog new|sync|done|bundle|migrate …")
+		return 2
+	}
+	cmd, args := args[0], args[1:]
+	fs := flag.NewFlagSet("backlog "+cmd, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	workspace := fs.String("workspace", os.Getenv("AGENTROOM_WORKSPACE"), "the workspace folder")
+	project := fs.String("project", "", "the project, comma-separated for new")
+	kind := fs.String("kind", "feature", "new: feature, bug or chore")
+	size := fs.String("size", "", "new: small, medium or large")
+	prd := fs.String("prd", "", "new: the Confluence page ID of its PRD")
+	jira := fs.String("jira", "", "new: its Jira issue key")
+	dryRun := fs.Bool("dry-run", false, "migrate: write into --out, not the workspace")
+	out := fs.String("out", "", "migrate --dry-run: the folder to write into")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	main := mainCheckout()
+	if *workspace == "" && main != "" {
+		*workspace = filepath.Dir(main)
+	}
+	if *project == "" && main != "" && filepath.Dir(main) == filepath.Clean(*workspace) {
+		*project = filepath.Base(main)
+	}
+	if *workspace == "" {
+		fmt.Fprintln(stderr, "agentroom backlog: no workspace; pass --workspace")
+		return 2
+	}
+	b := workspaceBacklog(*workspace)
+	note := func(format string, a ...any) { fmt.Fprintf(stderr, "backlog "+cmd+": "+format+"\n", a...) }
+
+	switch cmd {
+	case "new":
+		if *project == "" {
+			note("which project? pass --project")
+			return 2
+		}
+		it, err := b.New(strings.Join(fs.Args(), " "), *kind, *size, strings.Split(*project, ","))
+		if err == nil && (*prd != "" || *jira != "") {
+			it, err = b.Update(it.ID, func(it *Item) error { it.PRD, it.Jira = *prd, *jira; return nil })
+		}
+		if err != nil {
+			note("%v", err)
+			return 1
+		}
+		if err := b.Commit(fmt.Sprintf("backlog: add #%d %s", it.ID, it.Title), it.Dir); err != nil {
+			note("%v", err)
+		}
+		fmt.Fprintf(stdout, "#%d %s\nplan: %s\n", it.ID, it.Title, it.Doc(planDoc))
+	case "sync":
+		if *project == "" && fs.NArg() > 0 {
+			*project = fs.Arg(0)
+		}
+		if *project == "" {
+			note("which project? pass --project")
+			return 2
+		}
+		if err := writeSync(b, *project, stdout); err != nil {
+			note("%v", err)
+			return 1
+		}
+	case "done":
+		// Noodle calls it for every finished order, and a failing done command fails the order:
+		// so it always exits 0, with a note for anything that isn't a pending item here.
+		id, err := strconv.Atoi(fs.Arg(0))
+		if err != nil {
+			note("%q is not a backlog item number; nothing to do", fs.Arg(0))
+			return 0
+		}
+		if err := markDone(b, id, *project, main); err != nil {
+			note("%v", err)
+		}
+	case "bundle":
+		id, err := strconv.Atoi(fs.Arg(0))
+		if err != nil {
+			note("%q is not a backlog item number; nothing to bundle", fs.Arg(0))
+			return 0
+		}
+		msg, err := bundle(b, id)
+		if err != nil {
+			note("%v", err)
+			return 1
+		}
+		note("%s", msg)
+	case "migrate":
+		target := *workspace
+		if *dryRun {
+			if *out == "" {
+				note("--dry-run needs --out <folder>")
+				return 2
+			}
+			target = *out
+		}
+		report, err := migrateBacklog(*workspace, target, !*dryRun)
+		fmt.Fprint(stdout, report)
+		if err != nil {
+			note("%v", err)
+			return 1
+		}
+	default:
+		fmt.Fprintln(stderr, "usage: agentroom backlog new|sync|done|bundle|migrate …")
+		return 2
+	}
+	return 0
+}
+
+// mainCheckout is the main checkout of the git repo the current folder is in (a worktree's
+// too), or "" outside one.
+func mainCheckout() string {
+	out, err := exec.Command("git", "rev-parse", "--path-format=absolute", "--git-common-dir").Output()
+	if err != nil {
+		return ""
+	}
+	return filepath.Dir(strings.TrimSpace(string(out)))
+}
+
+// syncItem is one line of Noodle's backlog sync: an item of one project.
+type syncItem struct {
+	ID       string   `json:"id"`
+	Title    string   `json:"title"`
+	Status   string   `json:"status"` // open | done
+	Section  string   `json:"section,omitempty"`
+	Tags     []string `json:"tags"`
+	Estimate string   `json:"estimate,omitempty"`
+	Plan     string   `json:"plan,omitempty"` // absolute path to plan.md
+}
+
+var kindSections = map[string]string{"feature": "Features", "bug": "Bugs", "chore": "Chores"}
+
+// writeSync prints project's items for Noodle, one JSON object per line. Items whose plan
+// isn't approved are left out, so Noodle can't schedule them.
+func writeSync(b Backlog, project string, w io.Writer) error {
+	items, err := b.ListFor(project)
+	if err != nil {
+		return err
+	}
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	for _, it := range items {
+		stage := it.Stage(project)
+		if stage == stageAwaiting {
+			continue
+		}
+		s := syncItem{ID: strconv.Itoa(it.ID), Title: it.Title, Status: "open", Section: kindSections[it.Kind],
+			Tags: []string{}, Estimate: it.Size}
+		if stage == stageDone {
+			s.Status = "done"
+		}
+		if it.Kind != "" {
+			s.Tags = append(s.Tags, it.Kind)
+		}
+		s.Tags = append(s.Tags, it.Tags...)
+		if _, err := os.Stat(it.Doc(planDoc)); err == nil {
+			s.Plan = it.Doc(planDoc)
+		}
+		if err := enc.Encode(s); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// markDone records that item id's build for project landed (checkout's HEAD), and commits it
+// in the workspace repo. Run again, it changes nothing.
+func markDone(b Backlog, id int, project, checkout string) error {
+	head := ""
+	if out, err := exec.Command("git", "-C", checkout, "rev-parse", "--short", "HEAD").Output(); err == nil {
+		head = strings.TrimSpace(string(out))
+	}
+	changed := false
+	it, err := b.Update(id, func(it *Item) error {
+		for i := range it.Projects {
+			if p := &it.Projects[i]; p.Name == project && !p.Done {
+				p.Done, p.Commit, changed = true, head, true
+				return nil
+			} else if p.Name == project {
+				return nil
+			}
+		}
+		return fmt.Errorf("item #%d isn't built in %s", id, project)
+	})
+	if err != nil || !changed {
+		return err
+	}
+	return b.Commit(fmt.Sprintf("backlog: #%d %s built in %s", id, it.Title, project), it.Dir)
+}
+
+var commitTypes = map[string]string{"bug": "fix", "chore": "chore"}
+
+// bundle squashes the current branch's commits since the main checkout's branch into one
+// commit for item id: "feat(42): <title>", each step's subject and body below, trailers once,
+// and an "Agentroom-Item: 42" trailer. Run again, it leaves a bundled branch alone. It
+// refuses a worktree with uncommitted changes or a branch with no commits.
+func bundle(b Backlog, id int) (string, error) {
+	git := func(args ...string) (string, error) {
+		out, err := exec.Command("git", args...).CombinedOutput()
+		if err != nil {
+			return "", fmt.Errorf("git %s: %s", args[0], strings.TrimSpace(string(out)))
+		}
+		return strings.TrimRight(string(out), "\n"), nil
+	}
+	main := mainCheckout()
+	if main == "" {
+		return "", errors.New("run it inside the item's git worktree")
+	}
+	source, err := git("-C", main, "symbolic-ref", "-q", "--short", "HEAD")
+	if err != nil {
+		return "", fmt.Errorf("no branch is checked out in the main checkout %s", main)
+	}
+	if st, _ := git("status", "--porcelain", "--untracked-files=no"); st != "" {
+		return "", errors.New("the worktree has uncommitted changes; commit or discard them first")
+	}
+	base, err := git("merge-base", "HEAD", source)
+	if err != nil {
+		return "", fmt.Errorf("HEAD shares no history with %s", source)
+	}
+	commits, _ := git("rev-list", "--reverse", base+"..HEAD")
+	if commits == "" {
+		return "", fmt.Errorf("no commits since %s; commit the item's work first", source)
+	}
+	trailer := "Agentroom-Item: " + strconv.Itoa(id)
+	list := strings.Fields(commits)
+	if last, _ := git("log", "-1", "--format=%B"); len(list) == 1 && strings.Contains(last, "\n"+trailer) {
+		return fmt.Sprintf("item %d is already one commit", id), nil
+	}
+	it, ok := b.Find(strconv.Itoa(id))
+	if !ok {
+		return "", fmt.Errorf("no item #%d in %s", id, b.Root)
+	}
+
+	typ := commitTypes[it.Kind]
+	if typ == "" {
+		typ = "feat"
+	}
+	var msg strings.Builder
+	fmt.Fprintf(&msg, "%s(%d): %s\n\n", typ, id, it.Title)
+	var trailers []string
+	seen := map[string]bool{}
+	for _, c := range list {
+		subject, _ := git("log", "-1", "--format=%s", c)
+		body, _ := git("log", "-1", "--format=%b", c)
+		msg.WriteString("- " + subject + "\n")
+		blank, printed := false, false
+		for _, line := range strings.Split(body, "\n") {
+			line = strings.TrimRight(line, " \t\r")
+			switch {
+			case strings.HasPrefix(strings.ToLower(line), "co-authored-by:"):
+				if !seen[strings.ToLower(line)] {
+					seen[strings.ToLower(line)] = true
+					trailers = append(trailers, line)
+				}
+			case line == "":
+				blank = true
+			default:
+				if blank && printed {
+					msg.WriteString("\n")
+				}
+				msg.WriteString("  " + line + "\n")
+				blank, printed = false, true
+			}
+		}
+	}
+	msg.WriteString("\n" + trailer + "\n")
+	for _, t := range trailers {
+		msg.WriteString(t + "\n")
+	}
+
+	head, _ := git("rev-parse", "HEAD")
+	if _, err := git("reset", "-q", "--soft", base); err != nil {
+		return "", err
+	}
+	commit := exec.Command("git", "commit", "-q", "-F", "-")
+	commit.Stdin = strings.NewReader(msg.String())
+	if out, err := commit.CombinedOutput(); err != nil {
+		_, _ = git("reset", "-q", "--hard", head) // only this run's changes: the worktree was clean
+		return "", fmt.Errorf("git commit failed (%s); the branch is back as it was", strings.TrimSpace(string(out)))
+	}
+	subject, _ := git("log", "-1", "--format=%s")
+	return fmt.Sprintf("item %d is one commit: %s", id, subject), nil
+}
