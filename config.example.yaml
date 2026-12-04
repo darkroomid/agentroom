@@ -19,6 +19,13 @@ noodle_cmd: ["noodle", "start"]
 # Approve/Reject buttons talk to the loop directly, so Noodle's web UI is optional.
 # To turn it off, put `[server]` / `enabled = false` in each project's .noodle.toml.
 
+# The backlog is <workspace_root>/.backlog/: Markdown item folders (plan.md, trd.md, tsd.md),
+# filed by Product. That's all it needs. To also take items from Jira (GUIDE 6.6), nothing
+# goes here: copy sources.example.yaml to <workspace_root>/.backlog/sources.yaml, and give
+# agentroom JIRA_USERNAME and JIRA_API_TOKEN in its environment (e.g. the systemd unit's
+# EnvironmentFile), never in this file. Without sources.yaml, or with `enabled: false` in it
+# (/backlog off), the backlog stays Markdown only.
+
 # Permissions use Claude Code's rule syntax. Each agent runs with the project folder
 # as its working directory, so relative paths point inside the current project.
 #   Edit(src/**)                   src/ in the current project (any depth)
