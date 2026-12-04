@@ -176,10 +176,8 @@ const (
 	detailMessages = 3
 )
 
-var itemNumber = regexp.MustCompile(`^#?([0-9]+)$`)
-
-// itemRef is how a command names an item: its number, or its old project number.
-var itemRef2 = regexp.MustCompile(`^(#?[0-9]+|[A-Za-z0-9][A-Za-z0-9._-]*#[0-9]+)$`)
+// commandItem is how a command names an item: its number, or its old project number.
+var commandItem = regexp.MustCompile(`^(#?[0-9]+|[A-Za-z0-9][A-Za-z0-9._-]*#[0-9]+)$`)
 
 // plansCmd answers /plans <item> and /plans detail <item>: that item's plan steps, or its
 // plan, TRD and TSD, at any stage. One still waiting for approval comes with its buttons, so a
@@ -193,7 +191,7 @@ func (r *Room) plansCmd(ctx context.Context, arg string, replyTo int) {
 		first, _, _ = strings.Cut(strings.TrimSpace(rest), " ")
 		usage = "Usage: /plans detail <id>, e.g. /plans detail 3"
 	}
-	if !itemRef2.MatchString(first) && !detail {
+	if !commandItem.MatchString(first) && !detail {
 		if project := strings.TrimPrefix(first, "#"); strings.TrimSpace(rest) == "" {
 			if _, err := r.cfg.ProjectDir(project); first == "" || err == nil {
 				name := ""
@@ -207,7 +205,7 @@ func (r *Room) plansCmd(ctx context.Context, arg string, replyTo int) {
 			}
 		}
 	}
-	if !itemRef2.MatchString(first) {
+	if !commandItem.MatchString(first) {
 		r.say(ctx, usage, replyTo)
 		return
 	}

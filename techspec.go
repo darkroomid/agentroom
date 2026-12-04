@@ -82,7 +82,7 @@ func (r *Room) specLine(p itemPlan) string {
 // A plan still waiting for approval is posted again afterwards, with its buttons.
 func (r *Room) specCmd(ctx context.Context, arg string, replyTo int) {
 	first, _, _ := strings.Cut(arg, " ")
-	if !itemRef2.MatchString(first) {
+	if !commandItem.MatchString(first) {
 		r.say(ctx, "Usage: /spec <id>, e.g. /spec 3", replyTo)
 		return
 	}
