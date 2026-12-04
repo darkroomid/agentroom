@@ -25,6 +25,23 @@ type claudeResult struct {
 	Result    string `json:"result"`
 	SessionID string `json:"session_id"`
 	IsError   bool   `json:"is_error"`
+	Usage     struct {
+		Iterations []struct { // per call; usage's own totals add up every call of the turn
+			Input         int `json:"input_tokens"`
+			CacheRead     int `json:"cache_read_input_tokens"`
+			CacheCreation int `json:"cache_creation_input_tokens"`
+		} `json:"iterations"`
+	} `json:"usage"`
+}
+
+// contextTokens is how big the session is after the turn: the last call's whole input.
+func (r claudeResult) contextTokens() int {
+	it := r.Usage.Iterations
+	if len(it) == 0 {
+		return 0
+	}
+	last := it[len(it)-1]
+	return last.Input + last.CacheRead + last.CacheCreation
 }
 
 // AskClaude runs Claude Code headless inside one project as one agent.

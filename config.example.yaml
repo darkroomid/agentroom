@@ -6,6 +6,10 @@ state_file: /home/you/.agentroom/state.json
 listener: product              # this bot receives group messages (privacy mode OFF)
 default_agent: ""              # "" = only answer when addressed
 timeout_minutes: 20
+# An agent's chat session is dropped once it grows past this many tokens; its next turn starts
+# fresh, with the group's recent messages. Every call re-reads the whole session, so a long
+# one costs on each message. -1 keeps sessions forever.
+session_max_tokens: 150000
 # claude_bin: /home/you/.local/bin/claude   # if `claude` isn't on PATH
 
 # Which Claude account (Claude Code config folder) each project uses, for its chat agents and

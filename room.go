@@ -458,12 +458,22 @@ func (r *Room) runAgent(ctx context.Context, agent, project string, replyTo int,
 	if by.task != "" {
 		prompt += "\n\nagentroom (the team's bot, not an agent) gives you this job now, on the team's behalf:\n" + by.task
 	}
+	// A fresh session starts from the group's recent messages, so it keeps the thread.
+	fresh := prompt
+	if seen := r.state.Seen(agent, project, 20); seen != "" {
+		fresh = "This is a fresh session. The group's messages before these, which you already answered " +
+			"(context only, don't act on them again):\n\n" + seen + "\n" + prompt
+	}
 
-	res, err := AskClaude(ctx, r.cfg, a, project, r.state.Session(agent, project), prompt)
+	session := r.state.Session(agent, project)
+	if session == "" {
+		prompt = fresh
+	}
+	res, err := AskClaude(ctx, r.cfg, a, project, session, prompt)
 	if errors.Is(err, errSessionGone) {
 		log.Printf("%s@%s: saved session is gone, starting a fresh one", agent, project)
 		r.state.SetSession(agent, project, "")
-		res, err = AskClaude(ctx, r.cfg, a, project, "", prompt)
+		res, err = AskClaude(ctx, r.cfg, a, project, "", fresh)
 	}
 	if err != nil {
 		log.Printf("%s@%s: %v", agent, project, err)
@@ -471,8 +481,17 @@ func (r *Room) runAgent(ctx context.Context, agent, project string, replyTo int,
 		return
 	}
 	r.state.MarkSeen(agent, project, upto)
-	r.state.SetSession(agent, project, res.SessionID)
+	next := res.SessionID
+	if size := res.contextTokens(); r.cfg.SessionMaxTokens > 0 && size > r.cfg.SessionMaxTokens {
+		next = ""
+		log.Printf("%s@%s: session %s reached %d tokens; the next turn starts fresh", agent, project, res.SessionID, size)
+	}
+	r.state.SetSession(agent, project, next)
 	post, err := r.Post(ctx, agent, project, res.Result, nil, replyTo)
+	if next == "" && err == nil {
+		r.Send(ctx, agent, fmt.Sprintf("🧹 [%s] My session reached %dk tokens, and every call re-reads it, so my next turn "+
+			"starts fresh, from the group's recent messages. (session_max_tokens)", project, res.contextTokens()/1000), nil, post)
+	}
 	if err != nil {
 		// The answer exists only here. Hand it to the outbox, which retries delivery and then hands off.
 		if err := queueOutbox(r.cfg, project, OutboxMessage{Agent: agent, Text: res.Result, Hops: by.hops}); err != nil {

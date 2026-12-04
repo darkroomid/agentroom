@@ -25,16 +25,19 @@ type AgentConfig struct {
 }
 
 type Config struct {
-	ChatID         int64    `yaml:"chat_id"`
-	AllowedUsers   []int64  `yaml:"allowed_users"`
-	WorkspaceRoot  string   `yaml:"workspace_root"`  // every direct subfolder is a project
-	DefaultProject string   `yaml:"default_project"` // active project on first start
-	StateFile      string   `yaml:"state_file"`
-	Listener       string   `yaml:"listener"`      // which agent's bot receives group messages
-	DefaultAgent   string   `yaml:"default_agent"` // who answers untargeted messages ("" = nobody)
-	ClaudeBin      string   `yaml:"claude_bin"`
-	TimeoutMin     int      `yaml:"timeout_minutes"`
-	NoodleCmd      []string `yaml:"noodle_cmd"` // how to start the loop in a project
+	ChatID         int64   `yaml:"chat_id"`
+	AllowedUsers   []int64 `yaml:"allowed_users"`
+	WorkspaceRoot  string  `yaml:"workspace_root"`  // every direct subfolder is a project
+	DefaultProject string  `yaml:"default_project"` // active project on first start
+	StateFile      string  `yaml:"state_file"`
+	Listener       string  `yaml:"listener"`      // which agent's bot receives group messages
+	DefaultAgent   string  `yaml:"default_agent"` // who answers untargeted messages ("" = nobody)
+	ClaudeBin      string  `yaml:"claude_bin"`
+	TimeoutMin     int     `yaml:"timeout_minutes"`
+	// An agent's chat session that has grown past this many tokens is dropped after the turn,
+	// so the next one starts fresh instead of re-reading it all on every call. -1: never.
+	SessionMaxTokens int      `yaml:"session_max_tokens"`
+	NoodleCmd        []string `yaml:"noodle_cmd"` // how to start the loop in a project
 	// Which Claude Code config folder (account) a project's agents and Noodle loop use.
 	// Empty = whatever CLAUDE_CONFIG_DIR agentroom itself was started with.
 	ClaudeConfigDir        string                  `yaml:"claude_config_dir"`         // default for every project
@@ -47,7 +50,7 @@ func LoadConfig(path string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	cfg := &Config{ClaudeBin: "claude", TimeoutMin: 20, StateFile: "state.json",
+	cfg := &Config{ClaudeBin: "claude", TimeoutMin: 20, SessionMaxTokens: 150_000, StateFile: "state.json",
 		NoodleCmd: []string{"noodle", "start"}}
 	if err := yaml.Unmarshal(raw, cfg); err != nil {
 		return nil, err

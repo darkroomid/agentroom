@@ -6,6 +6,8 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -98,6 +100,22 @@ func (s *State) Pending(agent, project string) (string, int) {
 		}
 	}
 	return out, s.Offset + len(s.Log)
+}
+
+// Seen is the last n lines of this project's transcript the agent has already seen: what a
+// fresh session starts from, so it doesn't lose the thread.
+func (s *State) Seen(agent, project string, n int) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	end := min(s.LastSeen[key(agent, project)]-s.Offset, len(s.Log))
+	var lines []string
+	for i := end - 1; i >= 0 && len(lines) < n; i-- {
+		if e := s.Log[i]; e.Project == project {
+			lines = append(lines, fmt.Sprintf("[%s] %s: %s\n", e.At.Format("Jan 2 15:04"), e.Author, e.Text))
+		}
+	}
+	slices.Reverse(lines)
+	return strings.Join(lines, "")
 }
 
 func (s *State) MarkSeen(agent, project string, upto int) {

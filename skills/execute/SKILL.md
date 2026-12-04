@@ -33,6 +33,22 @@ work is committed and verified, or you're blocked.
    If the plan has a `## Spec changes` section for this project, you make those edits to the
    project's spec at Finish (below), not in the worktree.
 
+## Keep the session small
+
+Every call re-sends the whole session, so whatever you read is paid for again on every later
+call. A session that reads freely grows past 200k tokens and costs several times one that
+doesn't.
+
+- Find, then read: `grep -n`/`rg -n` for the symbol, then read only those lines (`sed -n
+  120,180p`, or Read with offset and limit). Don't `cat` a whole file over ~200 lines, or
+  several files at once.
+- Don't read a file again unless it changed since; you still have it.
+- To survey code you don't need line by line ("how do the payment services fit together",
+  "where is X handled"), ask a subagent (the Agent tool, Explore type) and keep its summary.
+- Keep command output short: tests and builds piped through `| tail -40`, or only their
+  failures; `git diff --stat` before any full diff.
+- Change files with Edit, not by printing them whole.
+
 ## Where you work
 
 Noodle gives each order its own git worktree under `.worktrees/` and merges it after review.

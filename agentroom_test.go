@@ -156,7 +156,8 @@ if [ "$resume" = dead ]; then echo "No conversation found with session ID: dead"
 printf '%s\nsettings: %s\nallowed: %s\ndisallowed: %s\n----\n' "$prompt" "$settings" "$allowed" "$disallowed" >> "$dir/prompts.log"
 answer="on it"
 if [ -f "$dir/reply.$AGENTROOM_AGENT" ]; then answer=$(cat "$dir/reply.$AGENTROOM_AGENT"); fi
-printf '{"result":"%s","session_id":"fresh-1","is_error":false}\n' "$answer"
+size=1000; [ -f "$dir/context" ] && size=$(cat "$dir/context")
+printf '{"result":"%s","session_id":"fresh-1","is_error":false,"usage":{"iterations":[{"input_tokens":5,"cache_read_input_tokens":%s}]}}\n' "$answer" "$size"
 `
 
 type harness struct {
