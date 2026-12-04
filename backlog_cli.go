@@ -203,7 +203,11 @@ func markDone(b Backlog, id int, project, checkout string) error {
 	if err != nil || !changed {
 		return err
 	}
-	return b.Commit(fmt.Sprintf("backlog: #%d %s built in %s", id, it.Title, project), it.Dir)
+	paths := []string{it.Dir}
+	if _, err := os.Stat(b.SpecPath(project)); err == nil {
+		paths = append(paths, b.SpecPath(project)) // the build's "## Spec changes" (skills/execute)
+	}
+	return b.Commit(fmt.Sprintf("backlog: #%d %s built in %s", id, it.Title, project), paths...)
 }
 
 var commitTypes = map[string]string{"bug": "fix", "chore": "chore"}

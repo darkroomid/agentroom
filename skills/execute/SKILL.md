@@ -1,6 +1,6 @@
 ---
 name: execute
-description: Build one backlog item for an agentroom project, following pstack's poteto-mode playbooks, verified with the commands in docs/spec.md, with progress posted to the team's Telegram group.
+description: Build one backlog item for an agentroom project, following pstack's poteto-mode playbooks, verified with the commands in the project's spec, with progress posted to the team's Telegram group.
 schedule: "As the build stage of every backlog item order; the schedule skill places it"
 ---
 
@@ -15,23 +15,23 @@ work is committed and verified, or you're blocked.
    else. Don't look for its file on disk. It routes you to a playbook (Feature, Bug fix,
    Refactoring, …); follow that playbook within the approved plan's steps. QA reads this
    session's log, and fails the item if the load isn't in it.
-2. Read `docs/spec.md`: the stack, the rules, and the build, lint and test commands.
-3. Read the order's plan if it has one: an absolute path to the item's feature doc in the
-   main checkout's pending backlog, such as
-   `/home/you/workspace/s3gate/.agentroom/backlog/features/12-presign-put.md`. Read it there.
-   Don't copy or edit it, because `backlog-bundle` adds it to `docs/features/` (see Finish). Its
+2. Plans and specs live in the workspace backlog, not in the project: `<workspace>/.backlog/`,
+   where the workspace is the folder above the project's main checkout. Read the project's
+   spec, `<workspace>/.backlog/specs/<project>.md`: the stack, the rules, and the build, lint
+   and test commands.
+3. Read the order's plan if it has one: an absolute path to the item's `plan.md`, such as
+   `/home/you/workspace/.backlog/items/0012-presign-put/plan.md`. Read it there; don't copy it
+   into the project or edit it. Its
    acceptance criteria are the definition of done, and its `## Plan` is the approved
    breakdown: build every step, in order, in this one session, one commit per step. Don't
    split steps further or add steps; if the plan turns out wrong, stop and post what's wrong
    instead of quietly changing it. Without a plan, the order's prompt is the scope.
-   If the item has a TRD and a TSD, beside the doc and named after it (`12-presign-put.trd.md`
-   and `12-presign-put.tsd.md`; read them there too, and `backlog-bundle` adds them with the
-   doc), they're the design the human approved with the plan: meet every requirement, and build what
+   If the item has a TRD and a TSD, `trd.md` and `tsd.md` beside its `plan.md`, they're the
+   design the human approved with the plan: meet every requirement, and build what
    the TSD specifies (its data model, contracts and test plan). If the code proves the TSD
    wrong, stop and post what's wrong instead of building something else.
-   If the doc has a `## Spec changes` section, make exactly those edits to `docs/spec.md` in
-   your worktree and commit them with the step they belong to. They are part of the build, not
-   an extra step, and they land in the item's commit.
+   If the plan has a `## Spec changes` section for this project, you make those edits to the
+   project's spec at Finish (below), not in the worktree.
 
 ## Where you work
 
@@ -45,7 +45,7 @@ would have needed in the commit message instead.
 
 ## Verify, then commit
 
-- Run every build, lint and test command from `docs/spec.md`. All must pass before you commit.
+- Run every build, lint and test command from the project's spec. All must pass before you commit.
   If the spec lists none, use the stack's standard ones and say so in the commit message.
 - Prove each acceptance criterion on the real surface (a real request, a real client), not only
   with unit tests.
@@ -73,11 +73,15 @@ fold your step commits into the item's one commit:
 ```
 
 It works on the branch checked out where it runs, so run it inside the worktree, or from
-elsewhere as `(cd <worktree> && "$AGENTROOM_BACKLOG_BUNDLE" <order-id>)`. It squashes the branch into one commit that also adds the feature doc to `docs/features/` and
-the item's line, ticked, to `docs/todos.md`. If it fails, fix what it names (usually
-uncommitted work) and run it again. If you can't, stop and post its message as blocked instead
-of yielding. If `AGENTROOM_BACKLOG_BUNDLE` isn't set, skip it and say so in your final message.
-Noodle's done step then commits the doc and the line on their own.
+elsewhere as `(cd <worktree> && "$AGENTROOM_BACKLOG_BUNDLE" <order-id>)`. It squashes the
+branch into one commit, `feat(12): <title>`, with an `Agentroom-Item: 12` trailer; no plan or
+backlog file goes into the project. If it fails, fix what it names (usually uncommitted work)
+and run it again. If you can't, stop and post its message as blocked instead of yielding. If
+`AGENTROOM_BACKLOG_BUNDLE` isn't set, skip it and say so in your final message.
+
+If the plan has a `## Spec changes` section for this project, now make exactly those edits to
+`<workspace>/.backlog/specs/<project>.md` (create it if it's missing) and nothing else there.
+When Noodle marks the item done, agentroom commits the spec with it in the workspace's repo.
 
 Then tell Noodle the stage is done:
 

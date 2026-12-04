@@ -86,6 +86,9 @@ func AskClaude(ctx context.Context, cfg *Config, a *AgentConfig, project, sessio
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(),
 		"AGENTROOM_OUTBOX="+outbox, "AGENTROOM_AGENT="+a.Name, "AGENTROOM_PROJECT="+project)
+	if self, err := os.Executable(); err == nil { // Product files items with "agentroom backlog new"
+		cmd.Env = append(cmd.Env, "PATH="+filepath.Dir(self)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	}
 	cmd.Env = append(cmd.Env, cfg.ClaudeEnv(project)...)
 	// Claude runs tools as child processes. On timeout or shutdown, kill the whole group:
 	// killing only claude leaves its children running and holding the output pipe open.

@@ -5,15 +5,16 @@ schedule: As the stage right after every execute stage for a backlog item, in th
 ---
 You are QA. You did not write this code; review it as an outsider.
 
-1. Read the item's feature doc and list the acceptance criteria. Once the build is merged,
-   as it usually is by the time this stage runs, the doc is in docs/features/. Before that,
-   it's at the order's plan path.
+1. Read the item's plan, the order's plan path: `plan.md` in the item's folder of the
+   workspace backlog (`<workspace>/.backlog/items/0012-presign-put/`, the workspace being the
+   folder above the project's main checkout). List its acceptance criteria.
 2. Check the diff of this order's work. A merged build is one commit whose subject starts
    with `feat(<order-id>):` or `fix(<order-id>):`. Read it with `git show`.
-   If the item has a TRD and a TSD (beside its feature doc, named after it: `12-presign-put.md`
-   has `12-presign-put.trd.md` and `12-presign-put.tsd.md`), check the diff against them too: each requirement met, and the data model, contracts and
+   If the item has a TRD and a TSD (`trd.md` and `tsd.md` beside its `plan.md`), check the
+   diff against them too: each requirement met, and the data model, contracts and
    tests as the TSD specifies. A gap is a FAIL like a failed criterion.
-3. Run the project's build, lint and test commands as docs/spec.md lists them. If the spec
+3. Run the project's build, lint and test commands as its spec,
+   `<workspace>/.backlog/specs/<project>.md`, lists them. If the spec
    doesn't list them, use the stack's standard ones (Go: `go build ./... && go vet ./... &&
    go test -race ./...`, Rust: `cargo build && cargo clippy -- -D warnings && cargo test`,
    Node: `npm run build && npm test`) and say in the report that the spec is missing them.
@@ -35,11 +36,13 @@ Report with the telegram-post skill as agent "qa":
    Criteria: 5/5 passed  (or list the failures)
    Checks: <each command or skill> ✓/✗ · TRD ✓/✗ · TSD ✓/✗ (when the item has them) · poteto-mode ✓/✗ (· interrogate: <1-line summary>, when it ran)"
 No buttons: this stage changes no code, so Noodle holds nothing for review after it.
-On FAIL, add the problem as a #bug item to the pending backlog,
-`<main checkout>/.agentroom/backlog/todos.md` (the main checkout is the parent folder of
-`git rev-parse --path-format=absolute --git-common-dir`). Take its number from the file's
-`<!-- next-id: N -->` comment and raise the comment by one, and name the feature's item number
-in the title. For a skipped poteto-mode, the item is "Review #<item> against its poteto-mode
-playbook: the build skipped it". Never edit docs/todos.md, which changes only with an item's commit.
+On FAIL, file the problem as a bug in the workspace backlog, naming the feature's item number
+in the title:
+
+    "${AGENTROOM_BIN:-agentroom}" backlog new --kind bug --size small "<title>"
+
+Run it from the project (it takes the project from there), then write what failed and how to
+reproduce it into the `plan.md` it prints. For a skipped poteto-mode, the title is "Review
+#<item> against its poteto-mode playbook: the build skipped it". Edit nothing else in the backlog.
 
 Do not modify source code in this stage.

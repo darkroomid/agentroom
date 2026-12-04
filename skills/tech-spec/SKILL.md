@@ -1,6 +1,6 @@
 ---
 name: tech-spec
-description: Write a backlog item's technical requirements (TRD) and technical specification (TSD), each its own file beside the item's feature doc, from its plan and the code, before anyone builds it.
+description: Write a backlog item's technical requirements (TRD) and technical specification (TSD), trd.md and tsd.md in the item's folder of the workspace backlog, from its plan and the code, before anyone builds it.
 ---
 
 # Tech spec
@@ -11,19 +11,20 @@ them, so they must be true to the code as it is today, not guessed.
 
 ## Read first
 
-1. The item's feature doc (the path you were given, in the project's pending backlog):
-   goal, acceptance criteria, out of scope, `## Plan`, `## Spec changes`.
-2. `docs/spec.md`: the stack, the rules, the conventions.
+1. The item's plan, `plan.md` (the path you were given, in the workspace backlog,
+   `<workspace>/.backlog/items/<number>-<slug>/`): goal, acceptance criteria, out of scope,
+   `## Plan`, `## Spec changes`.
+2. The project's spec, `<workspace>/.backlog/specs/<project>.md`: the stack, the rules, the
+   conventions.
 3. Any PRD it cites, in the workspace's `.prds/` folder, and the Jira issue if it names one.
 4. The code the plan touches. Find it with Grep and Glob, read it, and read its tests. Use
    `git log` on those files to see why they are the way they are.
 
 ## Write
 
-Two files, beside the feature doc and named after it: for `features/12-presign-put.md`, the TRD
-is `features/12-presign-put.trd.md` and the TSD `features/12-presign-put.tsd.md`. The task gives
-both paths. Write each whole, replacing it if it's there (a plan that was changed needs its spec
-redone). Don't edit the feature doc or any other file.
+Two files beside the plan, in the item's folder: `trd.md` and `tsd.md`. The task gives both
+paths. Write each whole, replacing it if it's there (a plan that was changed needs its spec
+redone). Don't edit `plan.md`, `item.yaml` or any other file.
 
 The TRD:
 

@@ -38,6 +38,7 @@ else
 		/^default_project:/ { print "# default_project: <name>      # active project on first start (optional)"; next }
 		/^state_file:/      { print "state_file: " state; next }
 		/prompt_file: prompts\// { sub(/prompts\//, ws "/.shared-prompts/") }
+		{ gsub(/\/home\/you\/workspace/, ws) }
 		{ print }
 	' "$repo/config.example.yaml" >"$cfg.tmp.$$" && mv "$cfg.tmp.$$" "$cfg"
 	echo "  + $cfg (from config.example.yaml)"

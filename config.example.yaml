@@ -21,7 +21,7 @@ noodle_cmd: ["noodle", "start"]
 
 # Permissions use Claude Code's rule syntax. Each agent runs with the project folder
 # as its working directory, so relative paths point inside the current project.
-#   Edit(docs/**)                  docs/ in the current project (any depth)
+#   Edit(src/**)                   src/ in the current project (any depth)
 #   Edit(//home/you/shared/**)     absolute path (note the double slash)
 #   Edit(~/notes/**)               path in your home folder
 # A folder OUTSIDE the project also needs add_dirs, or Claude Code won't touch it.
@@ -32,22 +32,25 @@ agents:
     username: team_pm_bot
     command: pm
     prompt_file: prompts/product.md
-    # Product writes only the pending backlog; docs/ changes only in the commit that builds an item.
-    allowed_tools: "Read,Grep,Glob,Skill,Edit(.agentroom/backlog/**),Write(.agentroom/backlog/**),Bash(noodle:*)"
-    # add_dirs: ["/home/you/workspace/.shared-specs"]   # then allow Edit(//home/you/workspace/.shared-specs/**)
-    # Jira and Confluence PRDs (GUIDE 9.1): add_dirs: ["/home/you/workspace/.prds"] and append to allowed_tools
+    # Product files items in the workspace backlog (agentroom backlog new) and writes their
+    # plan.md there; it never edits a project. scripts/setup-workspace.sh fills in your workspace.
+    add_dirs: ["/home/you/workspace/.backlog", "/home/you/workspace/.prds"]
+    allowed_tools: "Read,Grep,Glob,Skill,Edit(//home/you/workspace/.backlog/items/**),Write(//home/you/workspace/.backlog/items/**),Bash(agentroom backlog new:*),Bash(noodle:*)"
+    # Jira and Confluence PRDs (GUIDE 9.1): append to allowed_tools
     #   mcp__atlassian__jira_get_issue,mcp__atlassian__jira_search,mcp__atlassian__confluence_search
   engineer:
     token_env: TG_ENGINEER_TOKEN
     username: team_eng_bot
     command: eng
     prompt_file: prompts/engineer.md
-    # Edit/Write on the pending backlog's features folder: the engineer writes each plan's TRD and TSD there.
-    allowed_tools: "Read,Grep,Glob,Skill,Bash(git log:*),Bash(git diff:*),Bash(git show:*),Bash(noodle status:*),Bash(noodle worktree list:*),Edit(.agentroom/backlog/features/**),Write(.agentroom/backlog/features/**)"
+    # Edit/Write on the backlog's item folders: the engineer writes each plan's trd.md and tsd.md there.
+    add_dirs: ["/home/you/workspace/.backlog", "/home/you/workspace/.prds"]
+    allowed_tools: "Read,Grep,Glob,Skill,Bash(git log:*),Bash(git diff:*),Bash(git show:*),Bash(noodle status:*),Bash(noodle worktree list:*),Edit(//home/you/workspace/.backlog/items/**),Write(//home/you/workspace/.backlog/items/**)"
   qa:
     # Allow the test commands of every stack in your workspace, e.g. Bash(cargo test:*),Bash(npm test:*)
     token_env: TG_QA_TOKEN
     username: team_qa_bot
     command: qa
     prompt_file: prompts/qa.md
+    add_dirs: ["/home/you/workspace/.backlog"]   # plans and specs
     allowed_tools: "Read,Grep,Glob,Skill,Bash(go test:*),Bash(go vet:*),Bash(go build:*),Bash(git diff:*),Bash(noodle worktree list:*)"
