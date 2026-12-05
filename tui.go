@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"hash/fnv"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -18,10 +20,11 @@ import (
 	"github.com/charmbracelet/glamour"
 	"github.com/charmbracelet/glamour/styles"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 )
 
-// tui is the room in the terminal: a pane for the workspace and one per project, like a
-// group's General and its topics. The room's goroutines change what it holds; the screen
+// tui is the room in the terminal: a pane per room, which is a DM with an agent, a group, or a
+// project's room like a Telegram topic. The room's goroutines change what it holds; the screen
 // (tuiModel) redraws from it.
 type tui struct {
 	cfg   *Config
@@ -33,20 +36,27 @@ type tui struct {
 	in    func(context.Context, Inbound)
 	dirty chan struct{} // something changed; the screen redraws
 
-	mu      sync.Mutex
-	msgs    []*tuiMsg
-	byID    map[int]*tuiMsg
-	nextID  int
-	working map[string]time.Time // agent -> since when it works
-	busy    map[string]int       // agent -> turns in flight
-	status  string               // a tap's answer, shown for a while
-	until   time.Time
+	mu     sync.Mutex
+	msgs   []*tuiMsg
+	byID   map[int]*tuiMsg
+	nextID int
+	turns  map[*tuiTurn]bool // agent turns in flight
+	open   string            // the pane on screen; a post that names none lands here
+	seen   map[string]int    // pane -> its messages from others when it was last on screen
+	status string            // a tap's answer, shown for a while
+	until  time.Time
+}
+
+// tuiTurn is an agent's turn in flight, and the pane it answers in ("" for none).
+type tuiTurn struct {
+	agent, pane string
+	since       time.Time
 }
 
 // tuiMsg is one message in a pane.
 type tuiMsg struct {
 	id      int
-	pane    string // project, "" for the workspace
+	pane    string // its room (Chat.Key)
 	from    string // agent, "@user" or "agentroom"
 	tag     string // "[project] " when it sits outside its project's pane
 	text    string
@@ -62,13 +72,39 @@ func newTUI(cfg *Config, state *State, stop context.CancelFunc) *tui {
 		user = "you"
 	}
 	t := &tui{cfg: cfg, state: state, loops: NewLoops(cfg), stop: stop, user: "@" + user, ctx: context.Background(),
-		dirty: make(chan struct{}, 1), byID: map[int]*tuiMsg{}, working: map[string]time.Time{}, busy: map[string]int{}}
+		dirty: make(chan struct{}, 1), byID: map[int]*tuiMsg{}, turns: map[*tuiTurn]bool{}, open: state.ActiveProject()}
 	for _, e := range state.Transcript() {
 		if e.Project != "" {
 			t.add(&tuiMsg{pane: e.Project, from: e.Author, text: e.Text, md: !strings.HasPrefix(e.Author, "@"), at: e.At})
 		}
 	}
+	t.seen = t.counts() // the transcript was there before; only what comes now is new
 	return t
+}
+
+// rooms are the sidebar's sections, top to bottom: a DM per agent, the groups, the projects.
+func (t *tui) rooms() [3][]string {
+	var dms, groups []string
+	for name := range t.cfg.Agents {
+		dms = append(dms, Chat{DMChat, name}.Key())
+	}
+	sort.Strings(dms)
+	for _, g := range t.state.GroupNames() {
+		groups = append(groups, Chat{GroupChat, g}.Key())
+	}
+	return [3][]string{dms, groups, t.cfg.Projects()}
+}
+
+// counts is how many messages each pane holds from others than the person here. The caller
+// holds mu.
+func (t *tui) counts() map[string]int {
+	n := map[string]int{}
+	for _, m := range t.msgs {
+		if m.from != t.user {
+			n[m.pane]++
+		}
+	}
+	return n
 }
 
 // Run shows the screen until the person quits or ctx ends. Quitting stops agentroom.
@@ -104,13 +140,20 @@ func (t *tui) add(m *tuiMsg) int {
 	return m.id
 }
 
-// message is p as a pane's message: next to the message it replies to, else in its project's
-// pane, tagged with its project when outside that pane.
+// message is p as a pane's message: next to the message it replies to, else in its room, else
+// in the open pane. Outside its room's pane it is tagged with the room. A post that asks to be
+// seen opens its pane.
 func (t *tui) message(p Post) *tuiMsg {
 	pane := p.Project
 	t.mu.Lock()
 	if q := t.byID[p.ReplyTo]; q != nil {
 		pane = q.pane
+	}
+	if pane == "" {
+		pane = t.open
+	}
+	if p.Open {
+		t.open = pane
 	}
 	t.mu.Unlock()
 	m := &tuiMsg{pane: pane, from: p.As, text: strings.TrimSpace(p.Text), md: p.Markdown, buttons: p.Buttons}
@@ -141,20 +184,19 @@ func (t *tui) File(ctx context.Context, p Post, name string, page []byte) (int, 
 }
 
 func (t *tui) Typing(ctx context.Context, agent string, near int) func() {
+	turn := &tuiTurn{agent: agent, since: time.Now()}
 	t.mu.Lock()
-	if t.busy[agent] == 0 {
-		t.working[agent] = time.Now()
+	if m := t.byID[near]; m != nil {
+		turn.pane = m.pane
 	}
-	t.busy[agent]++
+	t.turns[turn] = true
 	t.mu.Unlock()
 	t.notify()
 	var once sync.Once
 	return func() {
 		once.Do(func() {
 			t.mu.Lock()
-			if t.busy[agent]--; t.busy[agent] == 0 {
-				delete(t.working, agent)
-			}
+			delete(t.turns, turn)
 			t.mu.Unlock()
 			t.notify()
 		})
@@ -172,9 +214,25 @@ func (t *tui) Place(msg int) (string, bool) {
 	return "", false
 }
 
-// Move moves pane from's messages to pane to, or drops them when to is "".
+// Move moves pane from's messages, and how many were seen, to pane to, which opens if from
+// was open. With to "", it drops them, and the next room down opens in place of from, else the
+// one above.
 func (t *tui) Move(from, to string) {
+	rooms := t.rooms()
+	all := slices.Concat(rooms[:]...)
 	t.mu.Lock()
+	if t.open == from {
+		t.open = to
+		if i := slices.Index(all, from); to == "" && i+1 < len(all) {
+			t.open = all[i+1]
+		} else if to == "" && i > 0 {
+			t.open = all[i-1]
+		}
+	}
+	if to != "" {
+		t.seen[to] = t.seen[from]
+	}
+	delete(t.seen, from)
 	kept := t.msgs[:0]
 	for _, m := range t.msgs {
 		switch {
@@ -199,8 +257,15 @@ func (t *tui) Menu(ctx context.Context, replyTo int) {
 	for i, c := range menuCommands() {
 		keys = append(keys, fmt.Sprintf("F%d %s", i+1, c[0]))
 	}
-	t.Post(ctx, Post{Text: "⌨️ The commands are on F-keys: " + strings.Join(keys, " · ") +
-		". Alt+1…9 taps a button, Tab picks which message's.", ReplyTo: replyTo})
+	t.Post(ctx, Post{Text: "⌨️ Keys in the room list (Esc gets you there):\n" +
+		"↑ ↓ or j k   move between rooms\n" +
+		"Enter        write in the open room\n" +
+		"1 … 9        tap a numbered button; Tab and Shift+Tab pick which message's\n" +
+		"o            open the newest file\n" +
+		"n            new group · i invite to it · e rename it · d delete it\n" +
+		"r            refresh · ? these keys · q quit\n" +
+		"While you write, @ suggests agents. The menu commands are on " + strings.Join(keys, " · ") + ".",
+		ReplyTo: replyTo})
 }
 
 // menuCommands are the bottom-keyboard keys, in order: label, command.
@@ -258,19 +323,27 @@ func (t *tui) clear(id int) {
 // snapshot is what the screen needs, copied out under the lock.
 type tuiSnapshot struct {
 	msgs    []tuiMsg
-	working map[string]time.Time
+	working map[string]time.Time // agent -> since when it works
+	busy    map[string]bool      // pane -> a turn answers in it
+	counts  map[string]int       // pane -> its messages from others
+	seen    map[string]int       // pane -> as many of them as were on screen
+	open    string
 	status  string
 }
 
 func (t *tui) snapshot() tuiSnapshot {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	s := tuiSnapshot{msgs: make([]tuiMsg, len(t.msgs)), working: map[string]time.Time{}}
+	s := tuiSnapshot{msgs: make([]tuiMsg, len(t.msgs)), working: map[string]time.Time{}, busy: map[string]bool{},
+		counts: t.counts(), seen: maps.Clone(t.seen), open: t.open}
 	for i, m := range t.msgs {
 		s.msgs[i] = *m
 	}
-	for a, since := range t.working {
-		s.working[a] = since
+	for turn := range t.turns {
+		if since, ok := s.working[turn.agent]; !ok || turn.since.Before(since) {
+			s.working[turn.agent] = turn.since
+		}
+		s.busy[turn.pane] = true
 	}
 	if time.Now().Before(t.until) {
 		s.status = t.status
@@ -278,11 +351,26 @@ func (t *tui) snapshot() tuiSnapshot {
 	return s
 }
 
+// show opens pane.
+func (t *tui) show(pane string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.open = pane
+}
+
+// look records that pane is on screen with n messages from others.
+func (t *tui) look(pane string, n int) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.seen[pane] = n
+}
+
 // The screen.
 
 const (
 	sidebarWidth = 24
 	paneKeep     = 500 // a pane draws its newest this many messages, as the transcript keeps 500 lines
+	navHint      = "Enter to write here, ? for keys"
 )
 
 type (
@@ -290,14 +378,16 @@ type (
 	tuiTick  struct{}
 )
 
+// tuiModel is the screen. It starts in the room list, where single keys act. Enter moves to the
+// input line, and Esc comes back.
 type tuiModel struct {
 	t        *tui
-	panes    []string // "" (the workspace), then the projects
-	pane     string
-	focus    int // the message whose buttons Alt+N taps; 0 = the pane's newest with buttons
-	seen     map[string]int
+	sections [3][]string // the sidebar's rooms: DMs, groups, projects
+	pane     string      // the open room
+	focus    int         // the message whose buttons 1-9 tap; 0 = the pane's newest with buttons
+	deleting string      // a group d asked to delete, until the next key says y or not
 	view     viewport.Model
-	input    textinput.Model
+	input    textinput.Model // focused while the person writes
 	w, h     int
 	snap     tuiSnapshot
 	cache    map[int]*tuiBlock // message ID -> how it's drawn, at width cacheW
@@ -308,22 +398,27 @@ type tuiModel struct {
 
 func newTUIModel(t *tui) *tuiModel {
 	in := textinput.New()
-	in.Placeholder = "Message, /command or @agent …"
+	in.Placeholder = navHint
 	in.Prompt = "› "
-	in.Focus()
-	m := &tuiModel{t: t, seen: map[string]int{}, view: viewport.New(80, 20), input: in, cache: map[int]*tuiBlock{}}
-	m.pane = t.state.ActiveProject()
+	m := &tuiModel{t: t, view: viewport.New(80, 20), input: in, cache: map[int]*tuiBlock{}}
 	m.refresh()
 	return m
 }
 
-func (m *tuiModel) Init() tea.Cmd { return tea.Batch(m.waitDirty(), tick(), textinput.Blink) }
+func (m *tuiModel) Init() tea.Cmd { return tea.Batch(m.waitDirty(), tick(false)) }
 
 func (m *tuiModel) waitDirty() tea.Cmd {
 	return func() tea.Msg { <-m.t.dirty; return tuiDirty{} }
 }
 
-func tick() tea.Cmd { return tea.Tick(time.Second, func(time.Time) tea.Msg { return tuiTick{} }) }
+// tick redraws in a second, or sooner while an agent works, so its dots move.
+func tick(working bool) tea.Cmd {
+	d := time.Second
+	if working {
+		d = 400 * time.Millisecond
+	}
+	return tea.Tick(d, func(time.Time) tea.Msg { return tuiTick{} })
+}
 
 func (m *tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
@@ -337,7 +432,7 @@ func (m *tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.waitDirty()
 	case tuiTick:
 		m.refresh()
-		return m, tick()
+		return m, tick(len(m.snap.working) > 0)
 	case tea.KeyMsg:
 		if cmd, done := m.key(msg); done {
 			return m, cmd
@@ -348,68 +443,130 @@ func (m *tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, cmd
 }
 
-// key handles the keys that aren't typing. done is false for a key the input line takes.
+// key handles a key in either mode. done is false for a key the input line takes.
 func (m *tuiModel) key(k tea.KeyMsg) (tea.Cmd, bool) {
 	s := k.String()
 	switch s {
 	case "ctrl+c":
-		m.t.stop()
-		return tea.Quit, true
-	case "enter":
-		if text := strings.TrimSpace(m.input.Value()); text != "" {
-			m.input.Reset()
-			m.t.say(m.pane, text)
-		}
-		return nil, true
-	case "ctrl+n", "ctrl+down":
-		m.switchPane(1)
-		return nil, true
-	case "ctrl+p", "ctrl+up":
-		m.switchPane(-1)
-		return nil, true
+		return m.quit(), true
 	case "pgup":
 		m.view.PageUp()
 		return nil, true
 	case "pgdown":
 		m.view.PageDown()
 		return nil, true
-	case "tab":
-		m.moveFocus(-1)
-		return nil, true
-	case "shift+tab":
-		m.moveFocus(1)
-		return nil, true
-	case "ctrl+o":
-		m.openFile()
-		return nil, true
 	}
-	if len(s) == 5 && strings.HasPrefix(s, "alt+") && s[4] >= '1' && s[4] <= '9' {
-		if id := m.focused(); id != 0 {
-			m.t.tap(id, int(s[4]-'0'))
-		}
-		return nil, true
-	}
-	if len(s) >= 2 && s[0] == 'f' {
-		var n int
+	if n := 0; k.Type != tea.KeyRunes && len(s) >= 2 && s[0] == 'f' {
 		if _, err := fmt.Sscanf(s, "f%d", &n); err == nil && n >= 1 && n <= len(menuCommands()) {
 			m.t.say(m.pane, menuCommands()[n-1][1])
 			return nil, true
 		}
 	}
+	if !m.input.Focused() {
+		return m.navKey(s), true
+	}
+	switch s {
+	case "esc":
+		m.input.Blur()
+		m.input.Placeholder = navHint
+		return nil, true
+	case "enter":
+		if text := strings.TrimSpace(m.input.Value()); text != "" {
+			m.input.Reset()
+			m.t.say(m.pane, text)
+		}
+		return nil, true
+	}
 	return nil, false
 }
 
-func (m *tuiModel) switchPane(d int) {
-	i := 0
-	for j, p := range m.panes {
-		if p == m.pane {
-			i = j
+// navKey handles a key in the room list.
+func (m *tuiModel) navKey(s string) tea.Cmd {
+	if group := m.deleting; group != "" {
+		m.deleting = ""
+		if s == "y" {
+			m.t.say(m.pane, "/ungroup "+group)
+		}
+		return nil
+	}
+	switch s {
+	case "up", "k":
+		m.move(-1)
+	case "down", "j":
+		m.move(1)
+	case "enter":
+		return m.write("")
+	case "q":
+		return m.quit()
+	case "r":
+		m.refresh()
+		return tea.ClearScreen
+	case "n":
+		return m.write("/group ")
+	case "/":
+		return m.write("/")
+	case "?":
+		m.t.Menu(m.t.ctx, 0)
+	case "o":
+		m.openFile()
+	case "tab":
+		m.moveFocus(-1)
+	case "shift+tab":
+		m.moveFocus(1)
+	case "i":
+		if m.inGroup("i invites agents into a group") {
+			return m.write("/invite ")
+		}
+	case "e":
+		if m.inGroup("e renames a group") {
+			return m.write("/rename " + parseChat(m.pane).Name + " ")
+		}
+	case "d":
+		if m.inGroup("d deletes a group") {
+			m.deleting = parseChat(m.pane).Name
+		}
+	default:
+		if len(s) == 1 && s[0] >= '1' && s[0] <= '9' {
+			if id := m.focused(); id != 0 {
+				m.t.tap(id, int(s[0]-'0'))
+			}
 		}
 	}
-	m.pane = m.panes[(i+d+len(m.panes))%len(m.panes)]
-	m.focus = 0
+	return nil
+}
+
+// write moves to the input line, starting it with text unless text is "".
+func (m *tuiModel) write(text string) tea.Cmd {
+	if text != "" {
+		m.input.SetValue(text)
+		m.input.CursorEnd()
+	}
+	m.input.Placeholder = "Message, /command or @agent …"
+	return m.input.Focus()
+}
+
+// inGroup reports whether the open room is a group. Elsewhere it says what the key is for.
+func (m *tuiModel) inGroup(what string) bool {
+	if parseChat(m.pane).Kind == GroupChat {
+		return true
+	}
+	m.t.answer(what + ". Open one, or press n to make one.")
+	return false
+}
+
+func (m *tuiModel) quit() tea.Cmd {
+	m.t.stop()
+	return tea.Quit
+}
+
+// move opens the room d rows down the sidebar (up for d < 0).
+func (m *tuiModel) move(d int) {
 	m.refresh()
-	m.view.GotoBottom()
+	all := slices.Concat(m.sections[:]...)
+	if i := slices.Index(all, m.pane) + d; i >= 0 && i < len(all) && slices.Contains(all, m.pane) {
+		m.t.show(all[i])
+		m.refresh()
+	}
 }
 
 // withButtons are the IDs of the pane's messages that have buttons, oldest first.
@@ -464,7 +621,7 @@ func (m *tuiModel) openFile() {
 		}
 	}
 	if file == "" {
-		m.t.answer("No file in this pane yet.")
+		m.t.answer("No file in this room yet.")
 		return
 	}
 	for _, opener := range []string{"xdg-open", "open"} {
@@ -484,36 +641,37 @@ func (m *tuiModel) layout() {
 	m.input.Width = m.view.Width - 3
 }
 
-// refresh rereads the room's state and redraws the pane's messages.
+// refresh rereads the room's state and redraws the open pane. The open room is the one the
+// front end says, unless that room isn't made yet, such as a group being renamed.
 func (m *tuiModel) refresh() {
 	m.snap = m.t.snapshot()
-	m.panes = append([]string{""}, m.t.cfg.Projects()...)
-	known := false
-	for _, p := range m.panes {
-		known = known || p == m.pane
+	m.sections = m.t.rooms()
+	all := slices.Concat(m.sections[:]...)
+	was := m.pane
+	switch {
+	case slices.Contains(all, m.snap.open):
+		m.pane = m.snap.open
+	case slices.Contains(all, m.pane):
+	default:
+		m.pane = m.t.state.ActiveProject()
+		if !slices.Contains(all, m.pane) && len(all) > 0 {
+			m.pane = all[0]
+		}
+		m.t.show(m.pane)
 	}
-	if !known {
-		m.pane = ""
+	m.t.look(m.pane, m.snap.counts[m.pane])
+	m.snap.seen[m.pane] = m.snap.counts[m.pane]
+	if m.pane != was {
+		m.focus = 0
 	}
-	m.seen[m.pane] = m.count(m.pane)
 	if c := m.content(); c != m.shown {
-		atBottom := m.view.AtBottom()
+		atBottom := m.view.AtBottom() || m.pane != was
 		m.shown = c
 		m.view.SetContent(c)
 		if atBottom {
 			m.view.GotoBottom()
 		}
 	}
-}
-
-func (m *tuiModel) count(pane string) int {
-	n := 0
-	for _, msg := range m.snap.msgs {
-		if msg.pane == pane {
-			n++
-		}
-	}
-	return n
 }
 
 var (
@@ -562,7 +720,7 @@ func (m *tuiModel) content() string {
 		b.WriteString(c.full)
 	}
 	if b.Len() == 0 {
-		return dim.Render("Nothing here yet. Type a message, /projects, or press F4.")
+		return dim.Render("Nothing here yet. Press Enter to write, or ? for the keys.")
 	}
 	return b.String()
 }
@@ -578,7 +736,7 @@ type tuiBlock struct {
 func drawMsg(msg tuiMsg, body string, focused bool) string {
 	s := colorOf(msg.from).Render(msg.from) + " " + dim.Render(msg.at.Format("15:04")) + "\n" + body + "\n"
 	if msg.file != "" {
-		s += dim.Render("📎 "+msg.file+"  (Ctrl+O opens the newest)") + "\n"
+		s += dim.Render("📎 "+msg.file+"  (o in the room list opens the newest)") + "\n"
 	}
 	if len(msg.buttons) > 0 {
 		s += buttonLine(msg.buttons, focused) + "\n"
@@ -602,7 +760,7 @@ func (m *tuiModel) body(msg tuiMsg, w int) string {
 	return lipgloss.NewStyle().Width(w).Render(msg.tag + msg.text)
 }
 
-// buttonLine draws a message's buttons; the focused message's carry the numbers Alt+N taps.
+// buttonLine draws a message's buttons; the focused message's carry the numbers 1-9 tap.
 func buttonLine(kb [][]Button, focused bool) string {
 	var parts []string
 	n := 0
@@ -626,52 +784,99 @@ func (m *tuiModel) View() string {
 func (m *tuiModel) sidebar() string {
 	active := m.t.state.ActiveProject()
 	var lines []string
-	for _, p := range m.panes {
-		name, mark := p, "  "
-		if p == "" {
-			name = "workspace"
+	for i, title := range []string{"BOTS", "GROUPS", "PROJECTS"} {
+		if i > 0 {
+			lines = append(lines, "")
 		}
-		if p != "" && p == active {
+		lines = append(lines, dim.Render(title))
+		if i == 1 && len(m.sections[i]) == 0 {
+			lines = append(lines, dim.Render("  n: new group"))
+		}
+		for _, key := range m.sections[i] {
+			lines = append(lines, m.row(key, active))
+		}
+	}
+	return lipgloss.NewStyle().Width(sidebarWidth).Height(max(1, m.h)).MaxHeight(max(1, m.h)).
+		Render(strings.Join(lines, "\n"))
+}
+
+// row draws a room's line in the sidebar: ▶ on the active project, its name, 🍜 for a running
+// Noodle loop, dots while an agent works there, and how many messages came since it was open.
+// The name gives way first.
+func (m *tuiModel) row(key, active string) string {
+	c := parseChat(key)
+	mark, tail := "  ", ""
+	working := m.snap.busy[key]
+	switch c.Kind {
+	case ProjectChat:
+		if key == active {
 			mark = "▶ "
 		}
-		if p != "" && m.t.loops.Running(p) {
-			name += " 🍜"
+		if m.t.loops.Running(key) {
+			tail += " 🍜"
 		}
-		if p != m.pane && m.count(p) > m.seen[p] {
-			name += " ●"
-		}
-		line := lipgloss.NewStyle().Width(sidebarWidth).MaxWidth(sidebarWidth).Render(mark + name)
-		if p == m.pane {
-			line = selected.Render(line)
-		}
-		lines = append(lines, line)
+	case DMChat:
+		_, working = m.snap.working[c.Name] // its bot is busy wherever its turn runs
 	}
-	return lipgloss.NewStyle().Width(sidebarWidth).Height(max(1, m.h)).Render(strings.Join(lines, "\n"))
+	if working {
+		tail += " " + [...]string{"·  ", "·· ", "···"}[time.Now().UnixMilli()/400%3]
+	}
+	if n := m.snap.counts[key] - m.snap.seen[key]; n > 99 {
+		tail += " (99+)"
+	} else if n > 0 {
+		tail += fmt.Sprintf(" (%d)", n)
+	}
+	name := ansi.Truncate(c.Name, sidebarWidth-lipgloss.Width(mark+tail), "…")
+	line := lipgloss.NewStyle().Width(sidebarWidth).Render(mark + name + tail)
+	if key == m.pane {
+		line = selected.Render(line)
+	}
+	return line
+}
+
+func (m *tuiModel) header() string {
+	c := parseChat(m.pane)
+	switch c.Kind {
+	case DMChat:
+		return bold.Render(c.Name) + dim.Render("  · private chat · works in the workspace")
+	case GroupChat:
+		members, _ := m.t.state.Members(c.Name)
+		who := strings.Join(members, ", ")
+		if who == "" {
+			who = "nobody yet"
+		}
+		return bold.Render(c.Name) + dim.Render("  · group: "+who+" · works in the workspace")
+	}
+	return bold.Render(m.pane) + dim.Render("  · active project: "+orNone(m.t.state.ActiveProject()))
+}
+
+// keyBar is the keys that work now.
+func (m *tuiModel) keyBar() string {
+	switch {
+	case m.input.Focused():
+		return "enter send · esc room list · pgup pgdn scroll · ctrl+c quit"
+	case m.deleting != "":
+		return "y delete · any other key keeps it"
+	case parseChat(m.pane).Kind == GroupChat:
+		return "↑↓ move · enter type · i invite · e rename · d delete · n new group · r refresh · ? help · q quit"
+	}
+	return "↑↓ move · enter type · n new group · r refresh · ? help · q quit"
 }
 
 func (m *tuiModel) main() string {
-	title := "workspace"
-	if m.pane != "" {
-		title = m.pane
-	}
-	header := bold.Render(title) + dim.Render("  · active project: "+orNone(m.t.state.ActiveProject()))
-	status := m.snap.status
-	if status == "" && len(m.snap.working) > 0 {
+	status := dim.Render(m.snap.status)
+	if m.deleting != "" {
+		status = bold.Render("Delete group " + m.deleting + "? y/n")
+	} else if m.snap.status == "" && len(m.snap.working) > 0 {
 		var w []string
 		for a, since := range m.snap.working {
 			d := time.Since(since).Round(time.Second)
 			w = append(w, fmt.Sprintf("%s is working… %d:%02d", a, int(d.Minutes()), int(d.Seconds())%60))
 		}
 		sort.Strings(w)
-		status = strings.Join(w, " · ")
+		status = dim.Render(strings.Join(w, " · "))
 	}
-	var keys []string
-	for i, c := range menuCommands() {
-		_, label, _ := strings.Cut(c[0], " ")
-		keys = append(keys, fmt.Sprintf("F%d %s", i+1, label))
-	}
-	bar := dim.Render("^N/^P pane · Alt+1-9 tap · Tab buttons · ^O file · ^C quit · " + strings.Join(keys, " · "))
 	fit := lipgloss.NewStyle().MaxWidth(m.view.Width)
-	return lipgloss.JoinVertical(lipgloss.Left, fit.Render(header), m.view.View(), fit.Render(dim.Render(status)),
-		fit.Render(m.input.View()), fit.Render(bar))
+	return lipgloss.JoinVertical(lipgloss.Left, fit.Render(m.header()), m.view.View(), fit.Render(status),
+		fit.Render(m.input.View()), fit.Render(dim.Render(m.keyBar())))
 }
