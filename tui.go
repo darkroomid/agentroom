@@ -293,6 +293,7 @@ func (t *tui) Menu(ctx context.Context, replyTo int) {
 		"Tab          choose a button: ← → pick · Enter taps · ↑ ↓ another message · Esc back\n" +
 		"o            open the newest file\n" +
 		"i            invite agents, in a group\n" +
+		"m            list the members, in a group\n" +
 		"↑ ↓ or j k   scroll\n" +
 		strings.Join(keys, " · ") + "\n" +
 		"Esc          back to the room list · ? these keys · q quit\n\n" +
@@ -639,7 +640,7 @@ func (m *tuiModel) navKey(s string) tea.Cmd {
 			m.deleting = parseChat(m.pane).Name
 		}
 	default:
-		if slices.Contains([]string{"tab", "o", "/", "i"}, s) || menuCmd(s) != "" {
+		if slices.Contains([]string{"tab", "o", "/", "i", "m"}, s) || menuCmd(s) != "" {
 			m.t.answer("Press Enter to go into the room first.")
 		}
 	}
@@ -674,6 +675,12 @@ func (m *tuiModel) roomKey(s string) tea.Cmd {
 			return m.ask(tuiPrompt{label: "invite to " + g.Name, cmd: "/invite", hint: "@agents to invite", group: g.Name})
 		}
 		m.t.answer("i invites agents in a group room.")
+	case "m":
+		if parseChat(m.pane).Kind == GroupChat {
+			m.t.say(m.pane, "/members")
+		} else {
+			m.t.answer("m lists the members in a group room.")
+		}
 	case "n", "e", "d", "r":
 		m.t.answer("Press Esc to go back to the room list first.")
 	default:
@@ -1399,7 +1406,7 @@ func (m *tuiModel) keys() []tuiKey {
 			keys = append(keys, tuiKey{"tab", "buttons", 1})
 		}
 		if parseChat(m.pane).Kind == GroupChat {
-			keys = append(keys, tuiKey{"i", "invite", 1})
+			keys = append(keys, tuiKey{"i", "invite", 1}, tuiKey{"m", "members", 1})
 		}
 		if m.newestFile() != "" {
 			keys = append(keys, tuiKey{"o", "open file", 2})
