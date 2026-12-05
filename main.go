@@ -28,6 +28,9 @@ func main() {
 	defer stop()
 
 	state := LoadState(cfg.StateFile)
+	if cfg.Frontend == "tui" {
+		log.Fatal("frontend: tui isn't built yet; use telegram")
+	}
 	ui, err := newTelegram(cfg, state)
 	if err != nil {
 		log.Fatalf("telegram: %v", err)

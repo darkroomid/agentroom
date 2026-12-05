@@ -1,6 +1,6 @@
 ---
 name: telegram-post
-description: Post a message to the team's Telegram group as the product, engineer or qa agent. Use to report progress, results, or to ask a human for a decision.
+description: Post a message to the team chat (Telegram or the terminal UI) as the product, engineer or qa agent. Use to report progress, results, or to ask a human for a decision.
 ---
 Write ONE JSON file into the directory in the AGENTROOM_OUTBOX environment variable.
 The agentroom service picks it up within a few seconds and posts it.

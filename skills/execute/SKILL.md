@@ -1,6 +1,6 @@
 ---
 name: execute
-description: Build one backlog item for an agentroom project, following pstack's poteto-mode playbooks, verified with the commands in the project's spec, with progress posted to the team's Telegram group.
+description: Build one backlog item for an agentroom project, following pstack's poteto-mode playbooks, verified with the commands in the project's spec, with progress posted to the team chat.
 schedule: "As the build stage of every backlog item order; the schedule skill places it"
 ---
 

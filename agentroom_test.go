@@ -2124,3 +2124,31 @@ func TestReadOnlyTurnRunsShellInASandbox(t *testing.T) {
 		t.Errorf("an account with sandbox settings loaded as source %q, want none", sources)
 	}
 }
+
+func TestTheTUIFrontEndNeedsNoTelegramSettings(t *testing.T) {
+	write := func(body string) (*Config, error) {
+		p := filepath.Join(t.TempDir(), "config.yaml")
+		os.WriteFile(p, []byte("workspace_root: "+t.TempDir()+"\n"+body), 0o644)
+		return LoadConfig(p)
+	}
+	cfg, err := write("frontend: tui\nagents:\n  product: {command: pm}\n  engineer: {command: eng}\n")
+	if err != nil {
+		t.Fatalf("a TUI config with no chat_id, allowed_users, tokens or listener: %v", err)
+	}
+	room := &Room{cfg: cfg}
+	if got := room.route("@engineer why is it red?", nil); got != "engineer" {
+		t.Errorf("@engineer routed to %q, want engineer", got)
+	}
+
+	for name, body := range map[string]string{
+		"telegram without tokens":              "agents:\n  product: {token_env: TG_UNSET_TOKEN}\nchat_id: 1\nallowed_users: [7]\nlistener: product\n",
+		"telegram without chat_id":             "allowed_users: [7]\nagents: {}\n",
+		"an unknown front end":                 "frontend: slack\n",
+		"tui with a listener that is no agent": "frontend: tui\nlistener: ghost\nagents:\n  product: {}\n",
+		"tui agent named like another's bot":   "frontend: tui\nagents:\n  pm_bot: {}\n  product: {username: pm_bot}\n",
+	} {
+		if _, err := write(body); err == nil {
+			t.Errorf("%s: LoadConfig accepted it", name)
+		}
+	}
+}

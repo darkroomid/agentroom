@@ -133,6 +133,8 @@ title with `*x*` or `_x_` in it renders as emphasis instead of literally.
 
 - [ ] Depends on: PR2
 - [ ] Files: config.go, room.go (runAgent prompt), prompts/*.md, config.example.yaml, main.go
+      (as built: also plans.go's addressProduct, and the descriptions of the execute, qa,
+      telegram-post and tech-spec skills; the telegram-post skill keeps its name)
 - [ ] Change: `frontend: telegram | tui`, defaulting to telegram. Only telegram requires
       chat_id, allowed_users, tokens and listener tokens. Add `AgentConfig.Handle()`, which
       returns `Username` or else the agent's name. `mentions` uses it, so `@engineer` hands

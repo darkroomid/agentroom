@@ -1,3 +1,5 @@
+# frontend: tui                # the terminal UI instead of Telegram; then chat_id, allowed_users,
+                               # listener and the agents' token_env and username aren't needed
 chat_id: -1001234567890        # your group's ID
 allowed_users: [111111111]     # Telegram user IDs allowed to command the agents
 workspace_root: /home/you/workspace   # every direct subfolder is a project the bots can work on
