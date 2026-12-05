@@ -923,8 +923,8 @@ Noodle loops and review cards work the same way.
 The top line counts the bots, the agents at work, the rooms waiting on you and the unread
 messages, then names the open room. Below it, the room list is on the left and the open room
 is on the right, with the input line in its own box under it. The open room's box starts with
-the room's name and where it works. The bottom line lists the keys that work now. On a
-narrow terminal it leaves out the least used ones.
+the room's name, where it works and whether Noodle runs there. The bottom line lists the keys
+that work now. On a narrow terminal it leaves out the least used ones.
 
 The room list has a box for each of its three sections:
 
@@ -952,6 +952,10 @@ The terminal UI has no active project. The header says where the open room works
 command that needs one, such as `/noodle`, answers `No project here`. In a project's room,
 `/use` changes nothing.
 
+The header's third line is about Noodle in the room's project. `noodle: running · since 14:02`
+is green, and `noodle: stopped` is dim. After it, `b stop` or `b start` says what b does. In a
+room that works in the workspace, the line is blank, so the header is as tall in every room.
+
 The open room reads like a chat app. Each message sits in a bubble with its sender and time
 in the bubble's top border. Your messages are on the right. The agents' and agentroom's
 messages are on the left, with their buttons under the bubble. A message that follows its
@@ -968,14 +972,66 @@ room, its bubble's top border names the project, such as `[project]`. A post tha
 nothing, such as a plan card or a QA verdict, goes to its project's room. A message that
 belongs to no room, such as the key help, goes to the open room.
 
-A command that changes a setting isn't conversation: `/group`, `/invite`, `/remove`,
-`/rename`, `/ungroup`, `/use`, `/reset` and `/new`, typed or sent from a key's prompt. Neither
-the line nor its answer shows in a room. The answer shows on the status line above the input
-for 6 seconds, or for 10 when it is an error, a usage line or a refusal. A tap's short answer
-and a key's hint show there too. A group with no members shows `Nobody here yet. i invites
-agents.` in its room. A message you type there stays in the room and the transcript, and the
-status line says the same. Answers from agentroom itself, such as `/todos`, are labelled
-`agentroom`. In Telegram, the listener bot still replies to every command.
+A command that changes a setting, or starts or stops Noodle, isn't conversation: `/group`,
+`/invite`, `/remove`, `/rename`, `/ungroup`, `/use`, `/reset`, `/new` and `/noodle`, typed or
+sent from a key's prompt. Neither the line nor its answer shows in a room. The answer shows on
+the status line above the input for 6 seconds, or for 10 when it is an error, a usage line or
+a refusal. A tap's short answer and a key's hint show there too. A group with no members shows
+`Nobody here yet. i invites agents.` in its room. A message you type there stays in the room
+and the transcript, and the status line says the same. Answers from agentroom itself, such as
+`/where`, are labelled `agentroom`. In Telegram, the listener bot still replies to every
+command.
+
+#### The panel
+
+A command that shows a list or a plan isn't conversation either: `/todos`, `/plans`,
+`/projects` and `/members`, typed or sent with t, p, a or m. Its answer opens a panel, and
+neither the line nor the answer shows in a room. The panel's top border names what it shows,
+such as `todos · kebun`, `plans · workspace`, `plan #3`, `plan #3 docs` or `members · core`,
+then `x close`. The next such command replaces the panel.
+
+From 140 columns, the panel sits to the right of the room's box and takes 40% of the space
+right of the room list. On a narrower terminal, the panel takes the room's box's place until
+you close it. x closes the panel, from the room list or from a room. Esc still goes back one
+step, and the panel stays open.
+
+While the panel is open, ↑ ↓, j k, PgUp and PgDn scroll it, and Tab chooses its buttons. The
+buttons stay in sight under a rule while the text scrolls. To choose the buttons of the room's
+messages, close the panel first.
+
+A tap's outcome stays in the room as history. Approve posts `✅ Plan #3 approved by …`, and
+Change posts `✏️ … wants changes to plan #3` into the project's room and its transcript, as in
+Telegram. Then the panel runs its command again and shows how things stand. A tap that opens
+another panel, such as a plan's Docs, replaces the panel instead.
+
+| Panel | Its buttons do |
+|---|---|
+| `/todos` | `📄 #3` shows item 3's plan, TRD and TSD in the panel |
+| `/plans` | `📋 #3 Plan` shows plan 3 in the panel, `📄 Docs` its docs, `📐 Write spec` asks the engineer for them (a message in the room) |
+| `/plans 3`, `/plans detail 3` | `✅ Approve plan` and `✏️ Change` decide, with their line in the room. `📄 Docs` and `📐 Write spec` as above |
+| `/projects` | `▶ kebun` sends `/use kebun`, which answers on the status line. The panel then marks where the room works |
+| `/members` | `➖ @engineer` asks `Remove engineer from this group? y/n` on the status line. y removes the member, a notice, and the panel lists who is left |
+
+`/plans detail 3` shows the plan, TRD and TSD whole in the panel, instead of the HTML files it
+sends in Telegram. A plan shown in the panel isn't a message, so it doesn't count as announced.
+The room still gets the plan's card when Product writes it, and again when Product revises it
+after a Change.
+
+A panel about the open room closes when another room opens: a group's members, and a project's
+backlog or waiting plans. `/projects`, a plan, and the workspace's backlog stay open. Outside a
+group, `/members` and m answer on the status line.
+
+A tap that can't be undone asks on the status line, as d does before it deletes a group:
+removing a member, resetting an agent's session, stopping Noodle and removing a PRD. y does it,
+and any other key cancels.
+
+#### Noodle
+
+In a room that works in a project, b asks on the status line: `Start Noodle for kebun? y/n`, or
+`Stop Noodle for kebun? y/n` while it runs. y sends `/noodle start` or `/noodle stop`, and its
+answer, such as the log's path, shows on the status line. Any other key cancels. In a room
+with no project, b says `No project here. /use <name> picks one.` Typed `/noodle` shows whether Noodle runs, on the
+status line. In Telegram, `/noodle` still answers with a Start or Stop button.
 
 Each room's row starts with a mark that says what the room is doing:
 
@@ -1011,6 +1067,7 @@ room, the room's box is pink and the open room's row underlines its name.
 | n | Make a group. The input line asks `new group ›` for its name, then its agents |
 | e | In a group, rename it. The input line asks `rename <group> ›` for the new name |
 | d | In a group, delete it. y confirms, and any other key keeps the group |
+| x | Close the panel |
 | r | Read the project folders again and redraw the screen |
 | ? | Show the keys in the open room |
 | q | Stop agentroom |
@@ -1021,13 +1078,16 @@ the input says `Press Enter to go into the room first.`
 | Key in a room | Does |
 |---|---|
 | Enter | Write in the room |
-| t, p, b, a, w, c | The `/menu` keys: send `/todos`, `/plans`, `/noodle`, `/projects`, `/where` or `/prd` into the room |
-| Tab | Choose a button. It highlights the first button of the newest message with buttons. With none, the line above the input says `No buttons here` |
+| t, p, a | Show `/todos`, `/plans` or `/projects` in the panel |
+| w, c | Send `/where` or `/prd` into the room |
+| b | Ask whether to start or stop Noodle for the room's project. y does it |
+| Tab | Choose a button. With the panel open, it highlights the panel's first button. Otherwise it highlights the first button of the newest message with buttons. With none, the line above the input says so |
 | o | Open the room's newest doc file with `xdg-open` or `open` |
 | i | In a group, invite agents. The input line asks `invite to <group> ›` |
-| m | In a group, list its members with `/members` |
+| m | In a group, show its members in the panel with `/members` |
+| x | Close the panel |
 | / | Write a command. The line starts with `/` |
-| ↑ ↓, j k | Scroll the room one line |
+| ↑ ↓, j k | Scroll the panel one line while it's open, else the room |
 | Esc | Go back to the room list |
 | ? | Show the keys in the room |
 | q | Stop agentroom |
@@ -1047,8 +1107,9 @@ the agents after the group's name.
 | Key while choosing a button | Does |
 |---|---|
 | ← →, h l | Highlight the button before or after, across the message's rows |
-| Enter | Tap the highlighted button and go back to the room |
-| ↑ ↓, k j | Highlight the first button of the older or newer message with buttons, and scroll to it |
+| Enter | Tap the highlighted button and go back to the room. A tap that can't be undone asks y/n first |
+| ↑ ↓, k j | Highlight the first button of the older or newer message with buttons, and scroll to it. In the panel, of the row above or below |
+| x | Close the panel and go back to the room |
 | Esc | Go back to the room without tapping. q doesn't quit here |
 
 The highlighted button is reversed. While you choose, the other messages' buttons are dim.
@@ -1061,7 +1122,7 @@ The highlighted button is reversed. While you choose, the other messages' button
 
 | Key anywhere | Does |
 |---|---|
-| PgUp, PgDn | Scroll the room |
+| PgUp, PgDn | Scroll the panel while it's open, else the room |
 | Ctrl+C | Stop agentroom |
 
 #### Groups
@@ -1073,7 +1134,7 @@ These commands make and change groups. They work only in the terminal UI.
 | `/group <name> [agent …]` | Make a group and open it. In the group's own room, add agents to it |
 | `/invite <agent> …` | In a group, add agents |
 | `/remove <agent> …` | In a group, remove agents |
-| `/members` | In a group, list its members and where it works. A ➖ button removes a member after you confirm |
+| `/members` | In a group, list its members and where it works, in the panel. A ➖ button removes a member after you press y |
 | `/rename <group> <new name>` | Rename a group. Its transcript and sessions move with it |
 | `/ungroup <group>` | Delete a group, its transcript and its sessions |
 
