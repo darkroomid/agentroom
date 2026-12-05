@@ -139,12 +139,12 @@ const (
 
 // answerKinds are the commands that don't answer in the chat. One that changes a setting, or
 // starts or stops Noodle, answers with notices. One that shows the backlog, the plans, the
-// projects or a group's members answers in a panel. The terminal doesn't show their typed line
-// either. Telegram answers every kind in the chat.
+// projects, a group's members or where the room works answers in a panel. The terminal doesn't
+// show their typed line either. Telegram answers every kind in the chat.
 var answerKinds = map[string]answerKind{
 	"/group": asNotice, "/invite": asNotice, "/remove": asNotice, "/rename": asNotice, "/ungroup": asNotice,
 	"/use": asNotice, "/reset": asNotice, "/new": asNotice, "/noodle": asNotice,
-	"/todos": inPanel, "/plans": inPanel, "/projects": inPanel, "/members": inPanel,
+	"/todos": inPanel, "/plans": inPanel, "/projects": inPanel, "/members": inPanel, "/where": inPanel,
 }
 
 // kindOf is where the answers to text show: in the chat, unless it's a command listed above.
@@ -226,7 +226,7 @@ func (r *Room) command(ctx context.Context, text string, chat Chat, replyTo int)
 	case "/use":
 		r.useProject(ctx, ans, arg, replyTo)
 	case "/where":
-		r.where(ctx, replyTo)
+		r.where(ctx, ans, replyTo)
 	case "/new":
 		r.newProject(ctx, ans, arg, replyTo)
 	case "/noodle":
@@ -341,7 +341,7 @@ func (r *Room) listProjects(ctx context.Context, ans answer, replyTo int) {
 
 // where answers /where: the project of the topic it was asked in, else the active project. In a
 // front end with rooms, the project of the room.
-func (r *Room) where(ctx context.Context, msg int) {
+func (r *Room) where(ctx context.Context, ans answer, msg int) {
 	active := orNone(r.state.ActiveProject())
 	linked, linkable := r.ui.Place(msg)
 	here := r.projectHere(msg)
@@ -369,7 +369,7 @@ func (r *Room) where(ctx context.Context, msg int) {
 			buttons = append(buttons, t)
 		}
 	}
-	r.sayWith(ctx, text, tapRows(3, buttons...), msg)
+	ans.about("where · "+cmp(here, "workspace"), true).sayWith(ctx, text, tapRows(3, buttons...), msg)
 }
 
 // useProject answers /use. In a topic it links that topic to the project; elsewhere it

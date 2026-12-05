@@ -155,13 +155,10 @@ func (h *tuiHarness) waitFor(t *testing.T, want string) string {
 func TestTUITypingACommandAnswersInThePane(t *testing.T) {
 	h := newTUIHarness(t)
 	h.goTo(t, "proj")
-	h.typeLine("/where")
-	s := h.waitFor(t, "This room is proj.")
-	if !strings.Contains(s, "@") || !strings.Contains(s, "/where") {
+	h.typeLine("/prd")
+	s := h.waitFor(t, "No PRDs yet")
+	if !strings.Contains(s, "@") || !strings.Contains(s, "/prd") {
 		t.Errorf("the typed line isn't on screen:\n%s", s)
-	}
-	if !strings.Contains(s, "[🧹 Reset product]") {
-		t.Errorf("the answer's buttons aren't on screen:\n%s", s)
 	}
 	lines := strings.Split(h.m.View(), "\n")
 	for _, l := range lines {
@@ -459,24 +456,24 @@ func TestTUIRoomKeysInTheRoomListSendNothingAndSayToGoIn(t *testing.T) {
 func TestTUIEscGoesBackOneStepAtATime(t *testing.T) {
 	h := newTUIHarness(t)
 	h.goTo(t, "other")
-	h.press(enter, letter('w'))
-	h.waitIn(t, "other", "This room is other.")
+	h.press(enter, letter('c'))
+	h.waitIn(t, "other", "No PRDs yet")
 	h.press(enter)
 	if s := h.screen(); !strings.Contains(s, "enter send") {
 		t.Fatalf("Enter in the room didn't go to the input line:\n%s", s)
 	}
-	h.press(escape, letter('w'))
-	waitFor(t, "a second /where", func() bool { return strings.Count(h.said("other"), "/where") == 2 })
-	h.press(escape, letter('w'))
-	if s := h.waitFor(t, "Press Enter to go into the room first."); strings.Count(h.said("other"), "/where") != 2 {
-		t.Errorf("w in the room list sent /where:\n%s", s)
+	h.press(escape, letter('c'))
+	waitFor(t, "a second /prd", func() bool { return strings.Count(h.said("other"), "No PRDs yet") == 2 })
+	h.press(escape, letter('c'))
+	if s := h.waitFor(t, "Press Enter to go into the room first."); strings.Count(h.said("other"), "No PRDs yet") != 2 {
+		t.Errorf("c in the room list sent /prd:\n%s", s)
 	}
 	h.press(enter)
 	if s := h.screen(); strings.Contains(s, "Press Enter to go into the room first.") {
 		t.Errorf("the hint stays once in the room:\n%s", s)
 	}
 	if h.said("proj") != "" {
-		t.Errorf("w sent into another room:\n%s", h.said("proj"))
+		t.Errorf("c sent into another room:\n%s", h.said("proj"))
 	}
 }
 
@@ -1411,15 +1408,16 @@ func TestADMWithNoProjectNeverFallsBackToTheActiveOne(t *testing.T) {
 	h := newTUIHarness(t)
 	h.room.state.SetActive("proj")
 	h.sayAndNotice(t, "dm:product", "/noodle", "No project here. /use <name> picks one.")
-	h.sayAndWait(t, "dm:product", "/where", "This chat works in the workspace. /use <project> picks a project.")
+	h.sayAndShow(t, "dm:product", "/where", "where · workspace", "This chat works in the workspace. /use <project> picks a project.")
 }
 
 func TestAProjectsRoomIsItsProject(t *testing.T) {
 	h := newTUIHarness(t)
 	h.room.state.SetActive("proj")
+	h.goTo(t, "other")
 	h.sayAndNotice(t, "other", "/noodle", "Noodle for other: stopped")
 	h.sayAndNotice(t, "other", "/use proj", "This room is other already. /use picks the project of a DM or a group.")
-	h.sayAndWait(t, "other", "/where", "📂 This room is other.")
+	h.sayAndShow(t, "other", "/where", "where · other", "📂 This room is other.")
 	h.ask(t, "other", "@pm_bot hi")
 	if cwd := strings.TrimSpace(h.file("cwd")); cwd != filepath.Join(h.room.cfg.WorkspaceRoot, "other") {
 		t.Errorf("a turn in other's room after /use proj ran in %s", cwd)
