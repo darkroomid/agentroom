@@ -2133,13 +2133,13 @@ func TestTheTUIFrontEndNeedsNoTelegramSettings(t *testing.T) {
 		os.WriteFile(p, []byte("workspace_root: "+t.TempDir()+"\n"+body), 0o644)
 		return LoadConfig(p)
 	}
-	cfg, err := write("frontend: tui\nagents:\n  product: {command: pm}\n  engineer: {command: eng}\n")
+	cfg, err := write("frontend: tui\nagents:\n  product: {command: pm}\n  engineer: {command: eng, username: team_eng_bot}\n")
 	if err != nil {
 		t.Fatalf("a TUI config with no chat_id, allowed_users, tokens or listener: %v", err)
 	}
 	room := &Room{cfg: cfg}
 	if got := room.route("@engineer why is it red?", nil); got != "engineer" {
-		t.Errorf("@engineer routed to %q, want engineer", got)
+		t.Errorf("@engineer routed to %q, want engineer (its bot's username means nothing in the TUI)", got)
 	}
 
 	for name, body := range map[string]string{
@@ -2147,7 +2147,7 @@ func TestTheTUIFrontEndNeedsNoTelegramSettings(t *testing.T) {
 		"telegram without chat_id":             "allowed_users: [7]\nagents: {}\n",
 		"an unknown front end":                 "frontend: slack\n",
 		"tui with a listener that is no agent": "frontend: tui\nlistener: ghost\nagents:\n  product: {}\n",
-		"tui agent named like another's bot":   "frontend: tui\nagents:\n  pm_bot: {}\n  product: {username: pm_bot}\n",
+		"tui agents sharing a command":         "frontend: tui\nagents:\n  a: {command: x}\n  b: {command: x}\n",
 	} {
 		if _, err := write(body); err == nil {
 			t.Errorf("%s: LoadConfig accepted it", name)
