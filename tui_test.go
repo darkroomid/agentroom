@@ -157,8 +157,8 @@ func TestTUITypingACommandAnswersInThePane(t *testing.T) {
 	if !strings.Contains(s, "@") || !strings.Contains(s, "/projects") {
 		t.Errorf("the typed line isn't on screen:\n%s", s)
 	}
-	if !strings.Contains(s, "[1 ▶️ other]") || !strings.Contains(s, "[2 ▶️ proj]") {
-		t.Errorf("the answer's buttons aren't numbered:\n%s", s)
+	if !strings.Contains(s, "[▶️ other] [▶️ proj]") {
+		t.Errorf("the answer's buttons aren't on screen:\n%s", s)
 	}
 	lines := strings.Split(h.m.View(), "\n")
 	for _, l := range lines {
@@ -171,33 +171,91 @@ func TestTUITypingACommandAnswersInThePane(t *testing.T) {
 	}
 }
 
-func TestTUIADigitTapsTheNewestButtons(t *testing.T) {
+var tab = tea.KeyMsg{Type: tea.KeyTab}
+
+func arrow(t tea.KeyType) tea.KeyMsg { return tea.KeyMsg{Type: t} }
+
+func TestTUITabThenRightThenEnterTapsTheSecondButton(t *testing.T) {
 	h := newTUIHarness(t)
 	h.typeLine("/projects")
-	h.waitFor(t, "[1 ▶️ other]")
-	h.press(letter('1'))
-	if s := h.screen(); strings.Contains(s, "This chat works in other now") {
-		t.Fatalf("1 tapped while writing:\n%s", s)
+	h.waitFor(t, "[▶️ other] [▶️ proj]")
+	h.press(escape, letter('1'), letter('2'))
+	h.press(tab, arrow(tea.KeyRight), enter)
+	h.waitFor(t, "This chat works in proj now")
+	if s := h.screen(); strings.Contains(s, "works in other") || !strings.Contains(s, "q quit") {
+		t.Errorf("a digit tapped, or the tap didn't go back to the room list:\n%s", s)
 	}
-	h.press(escape, letter('1'))
-	h.waitFor(t, "This chat works in other now")
 }
 
-func TestTUITabMovesWhichMessagesButtonsDigitsTap(t *testing.T) {
+func TestTUIUpChoosesTheOlderMessagesButtonsAndScrollsToThem(t *testing.T) {
 	h := newTUIHarness(t)
 	ctx := context.Background()
 	h.ui.Post(ctx, Post{Text: "older", Buttons: [][]Button{{{Label: "Old", Data: "run:other:use"}}}})
+	for i := range 20 {
+		h.ui.Post(ctx, Post{Text: fmt.Sprintf("filler %d", i)})
+	}
 	h.ui.Post(ctx, Post{Text: "newer", Buttons: [][]Button{{{Label: "New", Data: "run:proj:use"}}}})
-	s := h.screen()
-	if !strings.Contains(s, "[1 New]") || !strings.Contains(s, "[Old]") {
-		t.Fatalf("the newest message should hold the numbers:\n%s", s)
+	if s := h.screen(); strings.Contains(s, "[Old]") {
+		t.Fatalf("the older message should start off screen:\n%s", s)
 	}
-	h.press(tea.KeyMsg{Type: tea.KeyTab})
-	if s := h.screen(); !strings.Contains(s, "[1 Old]") || !strings.Contains(s, "[New]") {
-		t.Fatalf("Tab didn't move the numbers to the older message:\n%s", s)
+	h.press(tab, arrow(tea.KeyUp))
+	if s := h.screen(); !strings.Contains(s, "[Old]") {
+		t.Fatalf("↑ didn't scroll to the older message's buttons:\n%s", s)
 	}
-	h.press(letter('1'))
+	h.press(enter)
 	h.waitFor(t, "This chat works in other now")
+}
+
+func TestTUIChoosingHighlightsOneButtonAndDimsOtherMessages(t *testing.T) {
+	inColour(t)
+	h := newTUIHarness(t)
+	ctx := context.Background()
+	h.ui.Post(ctx, Post{Text: "older", Buttons: [][]Button{{{Label: "Old", Data: "x:proj:1"}}}})
+	h.ui.Post(ctx, Post{Text: "newer", Buttons: [][]Button{{{Label: "Go", Data: "x:proj:2"}}, {{Label: "Stop", Data: "x:proj:3"}}}})
+	h.press(tab, arrow(tea.KeyRight))
+	h.m.refresh()
+	v := h.m.View()
+	for _, want := range []string{highlight.Render("[Stop]"), lipgloss.NewStyle().Render("[Go]"), dim.Render("[Old]")} {
+		if !strings.Contains(v, want) {
+			t.Errorf("the screen doesn't draw %q:\n%q", want, v)
+		}
+	}
+	if s := h.screen(); !strings.Contains(s, "←/→ choose • enter tap • ↑/↓ other message • esc back") {
+		t.Errorf("the key bar while choosing:\n%s", s)
+	}
+}
+
+func TestTUIEscLeavesTheButtonsWithoutTapping(t *testing.T) {
+	h := newTUIHarness(t)
+	h.typeLine("/projects")
+	h.waitFor(t, "[▶️ other]")
+	h.press(escape, tab, escape)
+	time.Sleep(200 * time.Millisecond)
+	if s := h.screen(); strings.Contains(s, "works in other") || !strings.Contains(s, "q quit") {
+		t.Errorf("Esc tapped, or didn't go back to the room list:\n%s", s)
+	}
+}
+
+func TestTUITabWithNoButtonsSaysSo(t *testing.T) {
+	h := newTUIHarness(t)
+	h.goTo(t, "proj")
+	h.press(tab)
+	if s := h.waitFor(t, "No buttons here"); !strings.Contains(s, "q quit") || strings.Contains(s, "tab buttons") {
+		t.Errorf("Tab with no buttons should stay in the room list:\n%s", s)
+	}
+}
+
+func TestTUIQDoesntQuitWhileChoosingButCtrlCDoes(t *testing.T) {
+	h := newTUIHarness(t)
+	h.ui.Post(context.Background(), Post{Text: "pick", Buttons: [][]Button{{{Label: "A", Data: "x:proj:1"}}}})
+	h.press(tab, letter('q'))
+	if h.stopped.Load() || !strings.Contains(h.screen(), "esc back") {
+		t.Fatalf("q while choosing quit, or left the buttons:\n%s", h.screen())
+	}
+	_, cmd := h.m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+	if !h.stopped.Load() || cmd == nil {
+		t.Errorf("Ctrl+C while choosing: stopped %v, quit command %v", h.stopped.Load(), cmd != nil)
+	}
 }
 
 func TestTUIAnAgentAnswersInThePaneItWasAskedIn(t *testing.T) {
@@ -992,10 +1050,10 @@ func TestTUIAResetButtonInADMResetsTheDM(t *testing.T) {
 	h.room.state.SetSession("product", "dm:product", "sess-dm")
 	h.room.state.SetSession("product", "proj", "sess-proj")
 	h.typeLine("/where")
-	h.waitFor(t, "[1 🧹 Reset product]")
-	h.press(escape, letter('1'))
+	h.waitFor(t, "[🧹 Reset product]")
+	h.press(escape, tab, enter)
 	h.waitFor(t, "Give product a fresh session?")
-	h.press(letter('1'))
+	h.press(tab, enter)
 	h.waitFor(t, "Fresh session for this chat")
 	if dm, proj := h.room.state.Session("product", "dm:product"), h.room.state.Session("product", "proj"); dm != "" || proj != "sess-proj" {
 		t.Errorf("after the tap the DM's session is %q and proj's %q, want \"\" and sess-proj", dm, proj)
@@ -1044,7 +1102,7 @@ func TestTUIARowsGlyphSaysWhatTheRoomIsDoing(t *testing.T) {
 	h.ui.Post(ctx, Post{As: "qa", Project: "other", Text: "merge it?", Buttons: [][]Button{{{Label: "Later", Data: "later:other:7"}}}})
 	looks("other", "?", "208")
 	h.goTo(t, "other")
-	h.press(letter('1'))
+	h.press(tab, enter)
 	h.goTo(t, "proj")
 	looks("other", "○", "244")
 
@@ -1135,7 +1193,7 @@ func TestTUIKeyBarDropsTheLeastUsefulKeysWhenNarrow(t *testing.T) {
 		lines := strings.Split(h.screen(), "\n")
 		return lines[len(lines)-1]
 	}
-	all := []string{"↑↓ move", "enter type", "1-9 tap", "tab older buttons", "o open file", "n new group", "r refresh",
+	all := []string{"↑↓ move", "enter type", "tab buttons", "o open file", "n new group", "r refresh",
 		"pgup/pgdn scroll", "t todos", "p plans", "b noodle", "a projects", "w where", "c PRDs", "? help", "q quit"}
 	shown := func(dropped ...string) string {
 		return strings.Join(slices.DeleteFunc(slices.Clone(all), func(k string) bool { return slices.Contains(dropped, k) }), " • ")
@@ -1144,8 +1202,7 @@ func TestTUIKeyBarDropsTheLeastUsefulKeysWhenNarrow(t *testing.T) {
 		t.Errorf("the key bar at 160 columns: %q", wide)
 	}
 	narrow := bar(100)
-	if want := shown("r refresh", "pgup/pgdn scroll", "tab older buttons", "c PRDs", "w where", "a projects",
-		"b noodle"); narrow != want {
+	if want := shown("r refresh", "pgup/pgdn scroll", "c PRDs", "w where", "a projects", "b noodle"); narrow != want {
 		t.Errorf("the key bar at 100 columns:\n got %q\nwant %q", narrow, want)
 	}
 	if lipgloss.Width(narrow) > 100 || strings.HasSuffix(narrow, "…") {

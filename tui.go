@@ -286,7 +286,7 @@ func (t *tui) Menu(ctx context.Context, replyTo int) {
 	t.Post(ctx, Post{Text: "⌨️ Keys in the room list (Esc gets you there):\n" +
 		"↑ ↓ or j k   move between rooms\n" +
 		"Enter        write in the open room\n" +
-		"1 … 9        tap a numbered button; Tab and Shift+Tab pick which message's\n" +
+		"Tab          choose a button: ← → pick · Enter taps · ↑ ↓ another message · Esc back\n" +
 		"o            open the newest file\n" +
 		"n            new group · i invite to it · e rename it · d delete it\n" +
 		"r            refresh · ? these keys · q quit\n" +
@@ -404,18 +404,32 @@ type (
 	tuiTick  struct{}
 )
 
+// tuiMode is what keys do: act on the room list, write on the input line, or pick a button.
+type tuiMode int
+
+const (
+	navigating tuiMode = iota
+	typing
+	choosing
+)
+
+// tuiButton is a message's button: the message's ID and the button's index across its rows.
+type tuiButton struct{ msg, i int }
+
 // tuiModel is the screen. It starts in the room list, where single keys act. Enter moves to the
-// input line, and Esc comes back.
+// input line and Tab to the room's buttons, and Esc comes back from either.
 type tuiModel struct {
 	t        *tui
-	sections [3][]string // the sidebar's rooms: DMs, groups, projects
-	pane     string      // the open room
-	focus    int         // the message whose buttons 1-9 tap; 0 = the pane's newest with buttons
-	deleting string      // a group d asked to delete, until the next key says y or not
-	pick     int         // the highlighted agent in the @ list
-	hushed   string      // the line when Esc closed the @ list; it opens again once the line changes
+	mode     tuiMode
+	sections [3][]string    // the sidebar's rooms: DMs, groups, projects
+	pane     string         // the open room
+	button   tuiButton      // the highlighted button while choosing
+	spans    map[int][2]int // message ID -> its first line in the pane and its buttons' line
+	deleting string         // a group d asked to delete, until the next key says y or not
+	pick     int            // the highlighted agent in the @ list
+	hushed   string         // the line when Esc closed the @ list; it opens again once the line changes
 	view     viewport.Model
-	input    textinput.Model // focused while the person writes
+	input    textinput.Model // focused while typing
 	w, h     int
 	snap     tuiSnapshot
 	cache    map[int]*tuiBlock // message ID -> how it's drawn, at width cacheW
@@ -471,7 +485,7 @@ func (m *tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, cmd
 }
 
-// key handles a key in either mode. done is false for a key the input line takes.
+// key handles a key in any mode. done is false for a key the input line takes.
 func (m *tuiModel) key(k tea.KeyMsg) (tea.Cmd, bool) {
 	s := k.String()
 	switch s {
@@ -484,20 +498,28 @@ func (m *tuiModel) key(k tea.KeyMsg) (tea.Cmd, bool) {
 		m.view.PageDown()
 		return nil, true
 	}
-	if !m.input.Focused() && k.Type == tea.KeyRunes { // keys typed fast come as one
+	if m.mode != typing && k.Type == tea.KeyRunes { // keys typed fast come as one
 		var cmds []tea.Cmd
 		for i, r := range k.Runes {
-			if m.input.Focused() { // the rest is written
+			switch m.mode {
+			case typing: // the rest is written
 				var cmd tea.Cmd
 				m.input, cmd = m.input.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: k.Runes[i:]})
 				return tea.Batch(append(cmds, cmd)...), true
+			case choosing:
+				m.buttonKey(string(r))
+			default:
+				cmds = append(cmds, m.navKey(string(r)))
 			}
-			cmds = append(cmds, m.navKey(string(r)))
 		}
 		return tea.Batch(cmds...), true
 	}
-	if !m.input.Focused() {
+	switch m.mode {
+	case navigating:
 		return m.navKey(s), true
+	case choosing:
+		m.buttonKey(s)
+		return nil, true
 	}
 	if at, handles, _ := m.mention(); len(handles) > 0 {
 		switch s {
@@ -515,6 +537,7 @@ func (m *tuiModel) key(k tea.KeyMsg) (tea.Cmd, bool) {
 	m.pick = 0
 	switch s {
 	case "esc":
+		m.mode = navigating
 		m.input.Blur()
 		m.input.Placeholder = navHint
 		return nil, true
@@ -559,9 +582,7 @@ func (m *tuiModel) navKey(s string) tea.Cmd {
 	case "o":
 		m.openFile()
 	case "tab":
-		m.moveFocus(-1)
-	case "shift+tab":
-		m.moveFocus(1)
+		m.choose()
 	case "i":
 		if m.inGroup("i invites agents into a group") {
 			return m.write("/invite ")
@@ -575,11 +596,6 @@ func (m *tuiModel) navKey(s string) tea.Cmd {
 			m.deleting = parseChat(m.pane).Name
 		}
 	default:
-		if len(s) == 1 && s[0] >= '1' && s[0] <= '9' {
-			if id := m.focused(); id != 0 {
-				m.t.tap(id, int(s[0]-'0'))
-			}
-		}
 		for _, k := range tuiMenu {
 			if s == string(k.key) {
 				m.t.say(m.pane, k.cmd)
@@ -647,6 +663,7 @@ func (m *tuiModel) write(text string) tea.Cmd {
 		m.input.SetValue(text)
 		m.input.CursorEnd()
 	}
+	m.mode = typing
 	m.input.Placeholder = "Message, /command or @agent …"
 	return m.input.Focus()
 }
@@ -686,37 +703,73 @@ func (m *tuiModel) withButtons() []int {
 	return ids
 }
 
-func (m *tuiModel) focused() int {
-	ids := m.withButtons()
-	for _, id := range ids {
-		if id == m.focus {
-			return id
-		}
-	}
-	if len(ids) == 0 {
-		return 0
-	}
-	return ids[len(ids)-1]
-}
-
-// moveFocus moves the buttons' focus d messages: -1 to an older one, 1 to a newer one.
-func (m *tuiModel) moveFocus(d int) {
+// choose highlights the first button of the open room's newest message with buttons.
+func (m *tuiModel) choose() {
+	m.refresh()
 	ids := m.withButtons()
 	if len(ids) == 0 {
+		m.t.answer("No buttons here")
 		return
 	}
-	cur := len(ids) - 1
-	for i, id := range ids {
-		if id == m.focused() {
-			cur = i
+	m.mode, m.button = choosing, tuiButton{ids[len(ids)-1], 0}
+	m.refresh()
+	m.reveal()
+}
+
+// buttonKey handles a key while choosing a button.
+func (m *tuiModel) buttonKey(s string) {
+	ids := m.withButtons()
+	at := slices.Index(ids, m.button.msg)
+	switch s {
+	case "left", "h":
+		m.button.i = max(0, m.button.i-1)
+	case "right", "l":
+		m.button.i = min(m.buttonCount(m.button.msg)-1, m.button.i+1)
+	case "up", "k", "down", "j":
+		if d := map[string]int{"up": -1, "k": -1, "down": 1, "j": 1}[s]; at+d >= 0 && at+d < len(ids) {
+			m.button = tuiButton{ids[at+d], 0}
 		}
-	}
-	cur = max(0, min(len(ids)-1, cur+d))
-	m.focus = ids[cur]
-	if cur == len(ids)-1 {
-		m.focus = 0 // back at the newest: follow new ones again
+	case "enter":
+		m.mode = navigating
+		m.t.tap(m.button.msg, m.button.i+1)
+		m.view.GotoBottom() // where its answer comes
+	case "esc":
+		m.mode = navigating
 	}
 	m.refresh()
+	m.reveal()
+}
+
+// buttonCount is how many buttons message id has, across its rows.
+func (m *tuiModel) buttonCount(id int) int {
+	n := 0
+	for _, msg := range m.snap.msgs {
+		if msg.id == id {
+			for _, row := range msg.buttons {
+				n += len(row)
+			}
+		}
+	}
+	return n
+}
+
+// reveal scrolls the pane, while choosing, so the highlighted button's message shows; when it's
+// taller than the pane, so its buttons do.
+func (m *tuiModel) reveal() {
+	span, ok := m.spans[m.button.msg]
+	if m.mode != choosing || !ok {
+		return
+	}
+	top, h := m.view.YOffset, m.view.Height
+	switch {
+	case span[1]-span[0] >= h:
+		top = span[1] - h + 1
+	case span[0] < top:
+		top = span[0]
+	case span[1] >= top+h:
+		top = span[1] - h + 1
+	}
+	m.view.SetYOffset(top)
 }
 
 // newestFile is the path of the open room's newest file, "" for none.
@@ -782,8 +835,12 @@ func (m *tuiModel) refresh() {
 	}
 	m.t.look(m.pane, m.snap.counts[m.pane])
 	m.snap.seen[m.pane] = m.snap.counts[m.pane]
-	if m.pane != was {
-		m.focus = 0
+	if m.mode == choosing {
+		n := m.buttonCount(m.button.msg)
+		if m.pane != was || n == 0 {
+			m.mode = navigating
+		}
+		m.button.i = min(m.button.i, n-1)
 	}
 	if c := m.content(); c != m.shown {
 		atBottom := m.view.AtBottom() || m.pane != was
@@ -820,7 +877,6 @@ func (m *tuiModel) content() string {
 	if w != m.cacheW {
 		m.cache, m.cacheW, m.renderer = map[int]*tuiBlock{}, w, nil
 	}
-	focus := m.focused()
 	var shown []tuiMsg
 	for _, msg := range m.snap.msgs {
 		if msg.pane == m.pane {
@@ -828,19 +884,32 @@ func (m *tuiModel) content() string {
 		}
 	}
 	var b strings.Builder
+	line := 0
 	if hidden := len(shown) - paneKeep; hidden > 0 {
 		shown = shown[hidden:]
 		b.WriteString(dim.Render(fmt.Sprintf("… %d older messages aren't shown", hidden)) + "\n\n")
+		line = 2
 	}
+	m.spans = map[int][2]int{}
 	for _, msg := range shown {
 		c := m.cache[msg.id]
 		if c == nil {
 			c = &tuiBlock{body: m.body(msg, w)}
 			m.cache[msg.id] = c
 		}
-		if f := msg.id == focus; c.full == "" || c.focused != f || c.buttons != len(msg.buttons) {
-			c.full, c.focused, c.buttons = drawMsg(msg, c.body, f, w), f, len(msg.buttons)
+		look := plainButtons
+		if m.mode == choosing {
+			look = dimButtons
+			if msg.id == m.button.msg {
+				look = m.button.i
+			}
 		}
+		if c.full == "" || c.look != look || c.buttons != len(msg.buttons) {
+			c.full, c.look, c.buttons = drawMsg(msg, c.body, look, w), look, len(msg.buttons)
+			c.lines = strings.Count(c.full, "\n")
+		}
+		m.spans[msg.id] = [2]int{line, line + c.lines - 2} // a message ends in its buttons and a blank line
+		line += c.lines
 		b.WriteString(c.full)
 	}
 	if b.Len() == 0 {
@@ -849,21 +918,27 @@ func (m *tuiModel) content() string {
 	return b.String()
 }
 
-// tuiBlock is a message as drawn. Its body is drawn once; the rest again when its focus
-// or its buttons change.
+// tuiBlock is a message as drawn, in lines lines. Its body is drawn once; the rest again when
+// how its buttons look or how many rows of them it has change.
 type tuiBlock struct {
-	body, full string
-	focused    bool
-	buttons    int
+	body, full    string
+	look, buttons int
+	lines         int
 }
 
-func drawMsg(msg tuiMsg, body string, focused bool, w int) string {
+// How a message's buttons look: plain, dim, or, from 0, the index of the highlighted one.
+const (
+	plainButtons = -1
+	dimButtons   = -2
+)
+
+func drawMsg(msg tuiMsg, body string, look int, w int) string {
 	s := colorOf(msg.from).Render("● "+msg.from) + " " + dim.Render(msg.at.Format("15:04")) + "\n" + body + "\n"
 	if msg.file != "" {
 		s += dim.Render(wrapPath("📎 "+msg.file, w)) + "\n"
 	}
 	if len(msg.buttons) > 0 {
-		s += buttonLine(msg.buttons, focused) + "\n"
+		s += buttonLine(msg.buttons, look) + "\n"
 	}
 	return s + "\n"
 }
@@ -897,18 +972,19 @@ func (m *tuiModel) body(msg tuiMsg, w int) string {
 	return lipgloss.NewStyle().Width(w).Render(msg.tag + msg.text)
 }
 
-// buttonLine draws a message's buttons; the focused message's carry the numbers 1-9 tap.
-func buttonLine(kb [][]Button, focused bool) string {
+// buttonLine draws a message's buttons as look says.
+func buttonLine(kb [][]Button, look int) string {
 	var parts []string
-	n := 0
 	for _, row := range kb {
 		for _, b := range row {
-			n++
-			if focused {
-				parts = append(parts, selected.Render(fmt.Sprintf("[%d %s]", n, b.Label)))
-			} else {
-				parts = append(parts, dim.Render("["+b.Label+"]"))
+			style := lipgloss.NewStyle()
+			switch {
+			case look == dimButtons:
+				style = dim
+			case len(parts) == look:
+				style = highlight
 			}
+			parts = append(parts, style.Render("["+b.Label+"]"))
 		}
 	}
 	return strings.Join(parts, " ")
@@ -1176,20 +1252,19 @@ type tuiKey struct {
 func (m *tuiModel) keys() []tuiKey {
 	_, handles, _ := m.mention()
 	switch {
-	case m.input.Focused() && len(handles) > 0:
+	case m.mode == typing && len(handles) > 0:
 		return []tuiKey{{"tab/enter", "pick", 0}, {"↑↓", "choose", 0}, {"esc", "close the list", 0}}
-	case m.input.Focused():
+	case m.mode == typing:
 		return []tuiKey{{"enter", "send", 0}, {"@", "an agent", 1}, {"esc", "room list", 0},
 			{"pgup/pgdn", "scroll", 2}, {"ctrl+c", "quit", 1}}
+	case m.mode == choosing:
+		return []tuiKey{{"←/→", "choose", 0}, {"enter", "tap", 0}, {"↑/↓", "other message", 1}, {"esc", "back", 0}}
 	case m.deleting != "":
 		return []tuiKey{{"y", "delete", 0}, {"any other key", "keeps it", 0}}
 	}
 	keys := []tuiKey{{"↑↓", "move", 0}, {"enter", "type", 0}}
-	if m.focused() != 0 {
-		keys = append(keys, tuiKey{"1-9", "tap", 1})
-	}
-	if len(m.withButtons()) > 1 {
-		keys = append(keys, tuiKey{"tab", "older buttons", 4})
+	if len(m.withButtons()) > 0 {
+		keys = append(keys, tuiKey{"tab", "buttons", 1})
 	}
 	if m.newestFile() != "" {
 		keys = append(keys, tuiKey{"o", "open file", 2})
@@ -1235,7 +1310,7 @@ func keyBar(keys []tuiKey, w int) string {
 // main is the open room's box, the status line and the input's box, w wide and h tall.
 func (m *tuiModel) main(w, h int) []string {
 	status := dim.Render(m.snap.status)
-	if _, handles, first := m.mention(); m.input.Focused() && len(handles) > 0 {
+	if _, handles, first := m.mention(); m.mode == typing && len(handles) > 0 {
 		status = m.mentionList(handles, first)
 	} else if m.deleting != "" {
 		status = bold.Render("Delete group " + m.deleting + "? y/n")
@@ -1258,7 +1333,7 @@ func (m *tuiModel) main(w, h int) []string {
 		out[chatHead] = border.Render("├" + strings.Repeat("─", max(0, w-2)) + "┤")
 	}
 	edge := border
-	if m.input.Focused() {
+	if m.mode == typing {
 		edge = focus
 	}
 	out = append(out, ansi.Truncate(" "+status, w, "")+strings.Repeat(" ", max(0, w-1-lipgloss.Width(status))))
