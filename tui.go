@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -63,6 +64,7 @@ type tuiMsg struct {
 	text    string
 	md      bool
 	buttons [][]Button
+	tapped  bool   // the person tapped one of its buttons
 	file    string // a page File wrote, to open
 	at      time.Time
 }
@@ -309,8 +311,12 @@ func (t *tui) tap(id, n int) {
 			flat = append(flat, row...)
 		}
 	}
+	ok := n >= 1 && n <= len(flat)
+	if ok {
+		m.tapped = true
+	}
 	t.mu.Unlock()
-	if n < 1 || n > len(flat) {
+	if !ok {
 		return
 	}
 	go t.in(t.ctx, Inbound{Msg: id, From: t.user, Tap: flat[n-1].Data, Chat: parseChat(pane),
@@ -343,6 +349,7 @@ type tuiSnapshot struct {
 	busy    map[string]bool      // pane -> a turn answers in it
 	counts  map[string]int       // pane -> its messages from others
 	seen    map[string]int       // pane -> as many of them as were on screen
+	last    map[string]int       // pane -> its newest message's index in msgs
 	open    string
 	status  string
 }
@@ -351,9 +358,10 @@ func (t *tui) snapshot() tuiSnapshot {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	s := tuiSnapshot{msgs: make([]tuiMsg, len(t.msgs)), working: map[string]time.Time{}, busy: map[string]bool{},
-		counts: t.counts(), seen: maps.Clone(t.seen), open: t.open}
+		counts: t.counts(), seen: maps.Clone(t.seen), last: map[string]int{}, open: t.open}
 	for i, m := range t.msgs {
 		s.msgs[i] = *m
+		s.last[m.pane] = i
 	}
 	for turn := range t.turns {
 		if since, ok := s.working[turn.agent]; !ok || turn.since.Before(since) {
@@ -772,11 +780,14 @@ func (m *tuiModel) refresh() {
 }
 
 var (
-	dim      = lipgloss.NewStyle().Faint(true)
-	bold     = lipgloss.NewStyle().Bold(true)
-	selected = lipgloss.NewStyle().Reverse(true)
-	palette  = []string{"39", "170", "214", "42", "203", "141", "45"}
+	dim       = lipgloss.NewStyle().Faint(true)
+	bold      = lipgloss.NewStyle().Bold(true)
+	selected  = lipgloss.NewStyle().Reverse(true)
+	highlight = selected.Bold(true)
+	palette   = []string{"39", "170", "214", "42", "203", "141", "45"}
 )
+
+func fg(color string) lipgloss.Style { return lipgloss.NewStyle().Foreground(lipgloss.Color(color)) }
 
 // colorOf gives each author a steady colour; people are plain.
 func colorOf(name string) lipgloss.Style {
@@ -879,51 +890,148 @@ func (m *tuiModel) View() string {
 }
 
 func (m *tuiModel) sidebar() string {
+	rows, now := m.rows(), time.Now()
 	var lines []string
 	for i, title := range []string{"BOTS", "GROUPS", "PROJECTS"} {
 		if i > 0 {
 			lines = append(lines, "")
 		}
 		lines = append(lines, dim.Render(title))
-		if i == 1 && len(m.sections[i]) == 0 {
+		if i == 1 && len(rows[i]) == 0 {
 			lines = append(lines, dim.Render("  n: new group"))
 		}
-		for _, key := range m.sections[i] {
-			lines = append(lines, m.row(key))
+		for _, r := range rows[i] {
+			lines = append(lines, r.draw(sidebarWidth, r.key == m.pane, now))
 		}
 	}
 	return lipgloss.NewStyle().Width(sidebarWidth).Height(max(1, m.h)).MaxHeight(max(1, m.h)).
 		Render(strings.Join(lines, "\n"))
 }
 
-// row draws a room's line in the sidebar: its name, 🍜 for a running Noodle loop, dots while an
-// agent works there, and how many messages came since it was open. The name gives way first.
-func (m *tuiModel) row(key string) string {
+// roomState is what a room's row says at a glance. A room shows the most urgent state that
+// holds: working, then waiting, then unread.
+type roomState int
+
+const (
+	roomIdle    roomState = iota
+	roomUnread            // messages came since it was last on screen
+	roomWaiting           // its newest message has buttons nobody tapped: it waits on you
+	roomWorking           // an agent's turn answers there; in a DM, while its agent works anywhere
+)
+
+// roomLooks draws each state: the frames its glyph moves through, one per 400ms, in
+// claude-monitor's status colours. A working room's dot pulses.
+var roomLooks = [...]struct {
+	frames []string
+	style  lipgloss.Style
+}{
+	roomIdle:    {[]string{"○"}, fg("244")},
+	roomUnread:  {[]string{"●"}, fg("39")},
+	roomWaiting: {[]string{"?"}, fg("208")},
+	roomWorking: {[]string{"·", "•", "●", "•"}, fg("42")},
+}
+
+func (s roomState) glyph(now time.Time) string {
+	f := roomLooks[s].frames
+	return f[now.UnixMilli()/400%int64(len(f))]
+}
+
+// tuiRow is a room's line in the room list.
+type tuiRow struct {
+	key, name string
+	state     roomState
+	unread    int       // messages from others since it was last on screen
+	last      time.Time // when its newest message came; zero for none
+	noodle    bool      // a Noodle loop runs in the project
+}
+
+// rows are the room list's rows, section by section.
+func (m *tuiModel) rows() [3][]tuiRow {
+	var out [3][]tuiRow
+	for i, keys := range m.sections {
+		for _, key := range keys {
+			out[i] = append(out[i], m.row(key))
+		}
+	}
+	return out
+}
+
+func (m *tuiModel) row(key string) tuiRow {
 	c := parseChat(key)
-	tail := ""
+	r := tuiRow{key: key, name: c.Name, unread: m.snap.counts[key] - m.snap.seen[key]}
 	working := m.snap.busy[key]
 	switch c.Kind {
 	case ProjectChat:
-		if m.t.loops.Running(key) {
-			tail += " 🍜"
-		}
+		r.noodle = m.t.loops.Running(key)
 	case DMChat:
 		_, working = m.snap.working[c.Name] // its bot is busy wherever its turn runs
 	}
-	if working {
-		tail += " " + [...]string{"·  ", "·· ", "···"}[time.Now().UnixMilli()/400%3]
+	var newest *tuiMsg
+	if i, ok := m.snap.last[key]; ok {
+		newest = &m.snap.msgs[i]
+		r.last = newest.at
 	}
-	if n := m.snap.counts[key] - m.snap.seen[key]; n > 99 {
-		tail += " (99+)"
-	} else if n > 0 {
-		tail += fmt.Sprintf(" (%d)", n)
+	switch {
+	case working:
+		r.state = roomWorking
+	case newest != nil && len(newest.buttons) > 0 && !newest.tapped:
+		r.state = roomWaiting
+	case r.unread > 0:
+		r.state = roomUnread
 	}
-	name := ansi.Truncate(c.Name, sidebarWidth-lipgloss.Width("  "+tail), "…")
-	line := lipgloss.NewStyle().Width(sidebarWidth).Render("  " + name + tail)
-	if key == m.pane {
-		line = selected.Render(line)
+	return r
+}
+
+const colW = 4 // the room list's right column: "99+", "17s", "6m", "3h", "2d"
+
+// column is what r's right column says: how many messages came since it was on screen, else
+// how long ago its newest one came.
+func (r tuiRow) column(now time.Time) string {
+	switch {
+	case r.unread > 99:
+		return "99+"
+	case r.unread > 0:
+		return strconv.Itoa(r.unread)
+	case r.last.IsZero():
+		return ""
 	}
-	return line
+	return age(now.Sub(r.last))
+}
+
+// age is d as claude-monitor shows it: 17s, 6m, 3h, 2d.
+func age(d time.Duration) string {
+	switch {
+	case d < time.Minute:
+		return fmt.Sprintf("%ds", max(0, int(d.Seconds())))
+	case d < time.Hour:
+		return fmt.Sprintf("%dm", int(d.Minutes()))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%dh", int(d.Hours()))
+	}
+	return fmt.Sprintf("%dd", int(d.Hours()/24))
+}
+
+// draw draws r w wide: its glyph, its name, 🍜 while a Noodle loop runs, and the right column.
+// The name gives way, so the column never moves. Unread, the name and the count are bold;
+// selected, the whole row is reversed.
+func (r tuiRow) draw(w int, selected bool, now time.Time) string {
+	tail := ""
+	if r.noodle {
+		tail = " 🍜"
+	}
+	right := fmt.Sprintf(" %*s ", colW, ansi.Truncate(r.column(now), colW, ""))
+	nameW := max(0, w-3-lipgloss.Width(tail)-colW-2)
+	name := ansi.Truncate(r.name, nameW, "…")
+	name += strings.Repeat(" ", nameW-lipgloss.Width(name))
+	glyph := r.state.glyph(now)
+	if selected {
+		return highlight.Render(" " + glyph + " " + name + tail + right)
+	}
+	text, col := lipgloss.NewStyle(), dim
+	if r.unread > 0 {
+		text, col = bold, bold
+	}
+	return " " + roomLooks[r.state].style.Render(glyph) + " " + text.Render(name) + tail + col.Render(right)
 }
 
 // header names the open room, says what it is, and where its agents work.

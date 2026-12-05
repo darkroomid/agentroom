@@ -4,6 +4,8 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -13,6 +15,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/muesli/termenv"
 )
 
 type tuiHarness struct {
@@ -74,6 +77,46 @@ func (h *tuiHarness) goTo(t *testing.T, room string) {
 func (h *tuiHarness) screen() string {
 	h.m.refresh()
 	return ansi.Strip(h.m.View())
+}
+
+// listRow is a room's row in the room list as on screen. Its glyph, name and right column
+// each sit in their own cells, so a column that moved reads as the wrong text.
+type listRow struct{ glyph, name, col, raw string }
+
+// rows are the room list's rows on screen, by name.
+func (h *tuiHarness) rows() map[string]listRow {
+	h.m.refresh()
+	return listRows(h.m.View())
+}
+
+func listRows(screen string) map[string]listRow {
+	out := map[string]listRow{}
+	for _, l := range strings.Split(screen, "\n") {
+		raw := ansi.Cut(l, 0, sidebarWidth)
+		plain := ansi.Strip(raw)
+		w := lipgloss.Width(plain)
+		r := listRow{glyph: ansi.Cut(plain, 1, 2), raw: raw,
+			name: strings.TrimSpace(ansi.Cut(plain, 3, w-colW-2)), col: strings.TrimSpace(ansi.Cut(plain, w-colW-1, w-1))}
+		if strings.TrimSpace(r.glyph) != "" && ansi.Cut(plain, 2, 3) == " " {
+			out[r.name] = r
+		}
+	}
+	return out
+}
+
+func (h *tuiHarness) listed(name string) bool { _, ok := h.rows()[name]; return ok }
+
+// isAge reports whether col is an age, as the right column shows one: 17s, 6m, 3h, 2d.
+func isAge(col string) bool { return regexp.MustCompile(`^\d+[smhd]$`).MatchString(col) }
+
+// row is room name's row in the room list. It fails the test if there is none.
+func (h *tuiHarness) row(t *testing.T, name string) listRow {
+	t.Helper()
+	r, ok := h.rows()[name]
+	if !ok {
+		t.Fatalf("no row %q in the room list:\n%s", name, h.screen())
+	}
+	return r
 }
 
 // waitFor fails unless the screen shows want within 5s.
@@ -164,21 +207,20 @@ func TestTUICountsNewMessagesInEachRoom(t *testing.T) {
 	h.ui.Post(ctx, Post{As: "product", Project: "dm:product", Text: "one", Markdown: true})
 	h.ui.Post(ctx, Post{As: "product", Project: "dm:product", Text: "two", Markdown: true})
 	h.ui.Post(ctx, Post{As: "product", Project: "proj", Text: "seen here", Markdown: true})
-	s := h.screen()
-	if !strings.Contains(s, "  product (2)") || !strings.Contains(s, "  other (1)") || strings.Contains(s, "proj (") ||
-		strings.Contains(s, "PASS") {
-		t.Fatalf("posts in other and in product's DM, seen from proj:\n%s", s)
+	if h.row(t, "product").col != "2" || h.row(t, "other").col != "1" || !isAge(h.row(t, "proj").col) ||
+		strings.Contains(h.screen(), "PASS") {
+		t.Fatalf("posts in other and in product's DM, seen from proj:\n%s", h.screen())
 	}
 	h.goTo(t, "dm:product")
 	h.ui.Post(ctx, Post{As: "qa", Project: "proj", Text: "later", Markdown: true})
-	if s := h.screen(); strings.Contains(s, "product (") || !strings.Contains(s, "two") || !strings.Contains(s, "proj (1)") {
-		t.Errorf("after opening product's DM:\n%s", s)
+	if !isAge(h.row(t, "product").col) || !strings.Contains(h.screen(), "two") || h.row(t, "proj").col != "1" {
+		t.Errorf("after opening product's DM:\n%s", h.screen())
 	}
 	h.typeLine("mine")
 	h.press(escape)
 	h.goTo(t, "proj")
-	if s := h.screen(); strings.Contains(s, "product (") {
-		t.Errorf("the person's own line counts as new:\n%s", s)
+	if r := h.row(t, "product"); !isAge(r.col) {
+		t.Errorf("the person's own line counts as new: %q", r.col)
 	}
 }
 
@@ -258,12 +300,13 @@ func TestTUIQQuitsOnlyFromTheRoomList(t *testing.T) {
 func TestTUIRefreshFindsNewProjects(t *testing.T) {
 	h := newTUIHarness(t)
 	os.Mkdir(filepath.Join(h.room.cfg.WorkspaceRoot, "fresh"), 0o755)
-	if s := ansi.Strip(h.m.View()); strings.Contains(s, "\n  fresh ") {
-		t.Fatalf("the list shows fresh before r:\n%s", s)
+	listed := func() bool { _, ok := listRows(h.m.View())["fresh"]; return ok }
+	if listed() {
+		t.Fatalf("the list shows fresh before r:\n%s", ansi.Strip(h.m.View()))
 	}
 	h.press(letter('r'))
-	if s := ansi.Strip(h.m.View()); !strings.Contains(s, "\n  fresh ") {
-		t.Errorf("after r:\n%s", s)
+	if !listed() {
+		t.Errorf("after r:\n%s", ansi.Strip(h.m.View()))
 	}
 }
 
@@ -272,10 +315,13 @@ func TestTUIShowsTheThreeSections(t *testing.T) {
 	h.room.state.SetActive("proj")
 	h.addAgent(&AgentConfig{Name: "engineer"})
 	s := h.screen()
-	for _, want := range []string{"BOTS", "  engineer", "  product", "GROUPS", "n: new group", "PROJECTS", "  other", "  proj"} {
+	for _, want := range []string{"BOTS", "GROUPS", "n: new group", "PROJECTS"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("the room list has no %q:\n%s", want, s)
 		}
+	}
+	for _, name := range []string{"engineer", "product", "other", "proj"} {
+		h.row(t, name)
 	}
 	if strings.Contains(s, "▶") {
 		t.Errorf("the room list marks an active project:\n%s", s)
@@ -539,7 +585,7 @@ func TestTUIMakesAGroupAndInvitesToIt(t *testing.T) {
 	}
 	h.press(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("core")}, enter, escape)
 	h.waitFor(t, "core  · group: nobody yet · works in the workspace")
-	if s := h.screen(); !strings.Contains(s, "  core") || strings.Contains(s, "n: new group") {
+	if s := h.screen(); !h.listed("core") || strings.Contains(s, "n: new group") {
 		t.Errorf("the new group in the list:\n%s", s)
 	}
 	h.press(letter('i'))
@@ -568,13 +614,13 @@ func TestTUIDeletesAGroupOnlyWhenYouSayYes(t *testing.T) {
 		t.Fatalf("d on core:\n%s", s)
 	}
 	h.press(letter('n'))
-	if s := h.screen(); strings.Contains(s, "Delete group") || !strings.Contains(s, "  core") {
+	if s := h.screen(); strings.Contains(s, "Delete group") || !h.listed("core") {
 		t.Fatalf("after n:\n%s", s)
 	}
 	h.press(letter('d'), letter('y'))
 	waitFor(t, "core to go", func() bool { _, ok := h.room.state.Members("core"); return !ok })
 	s := h.waitFor(t, "Deleted the group core")
-	if strings.Contains(s, "  core") || !strings.Contains(s, "crew  · group: engineer") {
+	if h.listed("core") || !strings.Contains(s, "crew  · group: engineer") {
 		t.Errorf("after y, the next group down should be open:\n%s", s)
 	}
 	h.typeLine("/group core engineer")
@@ -602,7 +648,7 @@ func TestTUIRenamesAGroupWithE(t *testing.T) {
 	}
 	h.press(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("crew")}, enter)
 	s := h.waitFor(t, "core is crew now")
-	if !strings.Contains(s, "crew  · group: engineer") || !strings.Contains(s, "kept across the rename") || strings.Contains(s, "  core") {
+	if !strings.Contains(s, "crew  · group: engineer") || !strings.Contains(s, "kept across the rename") || h.listed("core") {
 		t.Errorf("after the rename:\n%s", s)
 	}
 }
@@ -614,19 +660,18 @@ func TestTUIDotsShowWhileAnAgentWorks(t *testing.T) {
 	h.setMode("wait")
 	h.typeLine("take your time")
 	waitFor(t, "the turn to start", func() bool { return h.file("cwd") != "" })
-	s := h.screen()
-	for _, row := range []string{"  product ·", "  core ·"} {
-		if !strings.Contains(s, row) {
-			t.Errorf("no dots on %q:\n%s", row, s)
+	for _, name := range []string{"product", "core"} {
+		if r := h.row(t, name); !working(r) {
+			t.Errorf("%s's row doesn't show its agent working: %q", name, r.glyph)
 		}
 	}
 	os.WriteFile(filepath.Join(h.bin, "go"), nil, 0o644)
 	h.waitFor(t, "on it")
-	waitFor(t, "the dots to go", func() bool {
-		s := h.screen()
-		return !strings.Contains(s, "  product ·") && !strings.Contains(s, "  core ·")
-	})
+	waitFor(t, "the dots to go", func() bool { return !working(h.row(t, "product")) && !working(h.row(t, "core")) })
 }
+
+// working reports whether r's glyph is one a working room's dot pulses through.
+func working(r listRow) bool { return slices.Contains(roomLooks[roomWorking].frames, r.glyph) }
 
 func (h *tuiHarness) write(s string) { h.press(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)}) }
 
@@ -703,15 +748,15 @@ func TestTUIARowCutsItsNameNeverItsCount(t *testing.T) {
 	}
 	stop := h.ui.Typing(context.Background(), "qa", h.ui.add(&tuiMsg{pane: long, from: "@me", text: "go"}))
 	defer stop()
-	for _, l := range strings.Split(h.screen(), "\n") {
-		if row := ansi.Truncate(l, sidebarWidth, ""); strings.Contains(row, "a-project") {
-			if !strings.HasSuffix(row, "(99+)") || !strings.Contains(row, "…") || !strings.Contains(row, "·") {
-				t.Errorf("the long project's row: %q", row)
-			}
-			return
+	var r listRow
+	for name, row := range h.rows() {
+		if strings.HasPrefix(name, "a-project") {
+			r = row
 		}
 	}
-	t.Errorf("no row for %s:\n%s", long, h.screen())
+	if r.col != "99+" || !strings.HasSuffix(r.name, "…") || !working(r) {
+		t.Errorf("the long project's row: %+v\n%s", r, h.screen())
+	}
 }
 
 func TestTUIAProjectNamedDMIsAProjectsRoom(t *testing.T) {
@@ -883,5 +928,66 @@ func TestTUINewOpensTheNewProjectsRoom(t *testing.T) {
 	}
 	if strings.Contains(h.said("dm:product"), "Created") {
 		t.Errorf("the answer stayed in the DM:\n%s", h.said("dm:product"))
+	}
+}
+
+// inColour draws in 256 colours for the rest of the test, as a terminal would.
+func inColour(t *testing.T) {
+	was := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.ANSI256)
+	t.Cleanup(func() { lipgloss.SetColorProfile(was) })
+}
+
+func TestTUIARowsGlyphSaysWhatTheRoomIsDoing(t *testing.T) {
+	inColour(t)
+	h := newTUIHarness(t)
+	ctx := context.Background()
+	looks := func(name, glyph, colour string) {
+		t.Helper()
+		if r := h.row(t, name); r.glyph != glyph || !strings.Contains(r.raw, "\x1b[38;5;"+colour+"m"+glyph) {
+			t.Errorf("%s's row has %q, want %s in colour %s: %q", name, r.glyph, glyph, colour, r.raw)
+		}
+	}
+	h.goTo(t, "proj")
+	looks("other", "○", "244")
+
+	h.ui.Post(ctx, Post{As: "qa", Project: "other", Text: "PASS"})
+	looks("other", "●", "39")
+	if r := h.row(t, "other"); !strings.Contains(r.raw, "\x1b[1mother") || r.col != "1" {
+		t.Errorf("an unread room's name should be bold, with its count: %q", r.raw)
+	}
+
+	h.ui.Post(ctx, Post{As: "qa", Project: "other", Text: "merge it?", Buttons: [][]Button{{{Label: "Later", Data: "later:other:7"}}}})
+	looks("other", "?", "208")
+	h.goTo(t, "other")
+	h.press(letter('1'))
+	h.goTo(t, "proj")
+	looks("other", "○", "244")
+
+	stop := h.ui.Typing(ctx, "product", h.ui.add(&tuiMsg{pane: "other", from: "@me", text: "go"}))
+	for _, name := range []string{"other", "product"} {
+		if r := h.row(t, name); !working(r) || !strings.Contains(r.raw, "\x1b[38;5;42m"+r.glyph) {
+			t.Errorf("%s's row while product works there: %q", name, r.raw)
+		}
+	}
+	stop()
+	looks("product", "○", "244")
+}
+
+func TestTUIARowsRightColumnHoldsItsCountElseItsAge(t *testing.T) {
+	h := newTUIHarness(t)
+	for room, ago := range map[string]time.Duration{"dm:product": 3 * time.Hour, "other": 6 * time.Minute, "proj": 50 * time.Hour} {
+		h.ui.add(&tuiMsg{pane: room, from: "qa", text: "old news", at: time.Now().Add(-ago)})
+	}
+	h.screen()        // product's DM is open, so its message was on screen
+	h.goTo(t, "proj") // and past other
+	for name, want := range map[string]string{"product": "3h", "other": "6m", "proj": "2d"} {
+		if r := h.row(t, name); r.col != want {
+			t.Errorf("%s's column is %q, want %q", name, r.col, want)
+		}
+	}
+	h.ui.Post(context.Background(), Post{As: "qa", Project: "other", Text: "news"})
+	if r := h.row(t, "other"); r.col != "1" {
+		t.Errorf("a new message in other: its column is %q, want the count 1", r.col)
 	}
 }
