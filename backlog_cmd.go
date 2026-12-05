@@ -8,8 +8,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/go-telegram/bot/models"
 )
 
 // lastPull is the outcome of the latest pull from a source, for /backlog.
@@ -79,7 +77,7 @@ func (r *Room) backlogCmd(ctx context.Context, arg string, replyTo int) {
 	default:
 		fmt.Fprintf(&text, "\nLast pull %s: %d new, %d updated", last.at.Format("15:04"), len(last.rep.Added), len(last.rep.Updated))
 	}
-	var row []models.InlineKeyboardButton
+	var row []Button
 	if j.on() {
 		if t, ok := tap("⬇️ Pull now", "-", "pull"); ok {
 			row = append(row, t)
@@ -88,7 +86,7 @@ func (r *Room) backlogCmd(ctx context.Context, arg string, replyTo int) {
 	if t, ok := tap(map[bool]string{true: "⏸ Turn off", false: "▶️ Turn on"}[j.on()], "-", "source."+map[bool]string{true: "off", false: "on"}[j.on()]); ok {
 		row = append(row, t)
 	}
-	r.sayWith(ctx, text.String(), [][]models.InlineKeyboardButton{row}, replyTo)
+	r.sayWith(ctx, text.String(), [][]Button{row}, replyTo)
 }
 
 func cmp(s, otherwise string) string {
@@ -140,9 +138,9 @@ func (r *Room) pullJira(ctx context.Context, replyTo int, verbose bool) {
 		text += "\n\nEach new item waits for its plan: " +
 			r.addressProduct("write the plans for "+strings.Join(ids, ", ")+" from their Jira issues")
 	}
-	var buttons [][]models.InlineKeyboardButton
+	var buttons [][]Button
 	if t, ok := tap("📋 Todos", "-", "todos"); ok && len(ids) > 0 {
-		buttons = append(buttons, []models.InlineKeyboardButton{t})
+		buttons = append(buttons, []Button{t})
 	}
 	r.sayWith(ctx, text, buttons, replyTo)
 }

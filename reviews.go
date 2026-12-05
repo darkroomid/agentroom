@@ -9,8 +9,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-
-	"github.com/go-telegram/bot/models"
 )
 
 // pendingReview is one entry of Noodle's .noodle/pending-review.json: a finished stage whose
@@ -65,12 +63,12 @@ func (r *Room) announceReviews(ctx context.Context, project string) {
 		if p.SessionID == "" || announced[p.SessionID] || !safeID.MatchString(p.OrderID) {
 			continue
 		}
-		var kb [][]models.InlineKeyboardButton
+		var kb [][]Button
 		ok, no := "approve:"+project+":"+p.OrderID, "reject:"+project+":"+p.OrderID
 		if len(ok) <= 64 && len(no) <= 64 { // Telegram's callback data limit
-			kb = [][]models.InlineKeyboardButton{{
-				{Text: "✅ Approve", CallbackData: ok},
-				{Text: "🗑 Reject", CallbackData: no},
+			kb = [][]Button{{
+				{Label: "✅ Approve", Data: ok},
+				{Label: "🗑 Reject", Data: no},
 			}}
 		}
 		if _, err := r.Post(ctx, "qa", project, reviewMessage(dir, p), kb, 0); err != nil {

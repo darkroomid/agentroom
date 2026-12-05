@@ -210,15 +210,15 @@ func (r *Room) postPlanDetail(ctx context.Context, project string, p itemPlan, r
 
 // sectionButtons are a doc's "## " sections as buttons, three to a row, at most 18 (and none
 // whose data would pass Telegram's 64-byte limit).
-func sectionButtons(project, id string, d itemDoc, md string) [][]models.InlineKeyboardButton {
-	var kb [][]models.InlineKeyboardButton
-	var row []models.InlineKeyboardButton
+func sectionButtons(project, id string, d itemDoc, md string) [][]Button {
+	var kb [][]Button
+	var row []Button
 	for i, s := range docSections(md) {
 		data := docButton(project, id, d, i)
 		if len(data) > 64 || i >= 18 {
 			break
 		}
-		row = append(row, models.InlineKeyboardButton{Text: sectionLabel(s.Title), CallbackData: data})
+		row = append(row, Button{Label: sectionLabel(s.Title), Data: data})
 		if len(row) == 3 {
 			kb, row = append(kb, row), nil
 		}
@@ -241,7 +241,7 @@ func docFileName(path string) string {
 // sendDocFile sends md, rendered as a standalone HTML page, as a file message. It reports
 // whether Telegram took it, having told the group when it didn't.
 func (r *Room) sendDocFile(ctx context.Context, project string, p itemPlan, path, label, meta, md, caption string,
-	kb [][]models.InlineKeyboardButton, thread, replyTo int) bool {
+	kb [][]Button, thread, replyTo int) bool {
 	page, err := docFile("#"+p.ID+" "+label+" · "+p.Title, meta, md)
 	if err != nil {
 		r.say(ctx, "❌ Couldn't render #"+p.ID+"'s "+label+": "+err.Error(), replyTo)
@@ -255,7 +255,7 @@ func (r *Room) sendDocFile(ctx context.Context, project string, p itemPlan, path
 		Document: &models.InputFileUpload{Filename: docFileName(path), Data: bytes.NewReader(page)},
 		Caption:  caption, ParseMode: models.ParseModeHTML}
 	if len(kb) > 0 {
-		params.ReplyMarkup = &models.InlineKeyboardMarkup{InlineKeyboard: kb}
+		params.ReplyMarkup = inlineKeyboard(kb)
 	}
 	if replyTo != 0 {
 		params.ReplyParameters = &models.ReplyParameters{MessageID: replyTo, AllowSendingWithoutReply: true}

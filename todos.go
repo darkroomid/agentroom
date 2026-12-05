@@ -5,8 +5,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-
-	"github.com/go-telegram/bot/models"
 )
 
 // backlogStage is where an item stands, in the order /todos lists them.
@@ -103,7 +101,7 @@ func (r *Room) todosCmd(ctx context.Context, arg, text string, replyTo int) {
 		r.say(ctx, "❌ Couldn't read the backlog: "+err.Error(), replyTo)
 		return
 	}
-	var buttons []models.InlineKeyboardButton
+	var buttons []Button
 	for _, it := range items {
 		id := strconv.Itoa(it.ID)
 		if t, ok := tap("📄 #"+id, firstProject(it), "detail."+id); ok && it.Stage(name) != stageDone && len(buttons) < 16 {

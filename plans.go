@@ -9,8 +9,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-
-	"github.com/go-telegram/bot/models"
 )
 
 // itemPlan is a backlog item as a plan card shows it.
@@ -153,14 +151,14 @@ func (r *Room) addressProduct(text string) string {
 }
 
 // planButtons are Approve / Change for a plan awaiting approval, and none for any other.
-func planButtons(project string, p itemPlan) [][]models.InlineKeyboardButton {
+func planButtons(project string, p itemPlan) [][]Button {
 	ok, no := "plan-ok:"+project+":"+p.ID, "plan-no:"+project+":"+p.ID
 	if p.Stage != stageAwaiting || len(ok) > 64 || len(no) > 64 { // Telegram's callback data limit
 		return nil
 	}
-	return [][]models.InlineKeyboardButton{{
-		{Text: "✅ Approve plan", CallbackData: ok},
-		{Text: "✏️ Change", CallbackData: no},
+	return [][]Button{{
+		{Label: "✅ Approve plan", Data: ok},
+		{Label: "✏️ Change", Data: no},
 	}}
 }
 
