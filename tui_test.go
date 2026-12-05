@@ -272,10 +272,13 @@ func TestTUIShowsTheThreeSections(t *testing.T) {
 	h.room.state.SetActive("proj")
 	h.addAgent(&AgentConfig{Name: "engineer"})
 	s := h.screen()
-	for _, want := range []string{"BOTS", "  engineer", "  product", "GROUPS", "n: new group", "PROJECTS", "  other", "▶ proj"} {
+	for _, want := range []string{"BOTS", "  engineer", "  product", "GROUPS", "n: new group", "PROJECTS", "  other", "  proj"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("the room list has no %q:\n%s", want, s)
 		}
+	}
+	if strings.Contains(s, "▶") {
+		t.Errorf("the room list marks an active project:\n%s", s)
 	}
 	if !strings.Contains(s, "↑↓ move · enter type · n new group") {
 		t.Errorf("the room list's keys:\n%s", s)
@@ -834,4 +837,20 @@ func TestAGroupKeepsItsProjectWhenRenamedAndLosesItWhenDeleted(t *testing.T) {
 	if cwd := strings.TrimSpace(h.file("cwd")); cwd != root {
 		t.Errorf("a new group by a deleted one's name ran in %s, want the workspace", cwd)
 	}
+}
+
+func TestTUIHeaderSaysWhereTheRoomWorks(t *testing.T) {
+	h := newTUIHarness(t)
+	h.room.state.SetActive("other")
+	h.goTo(t, "proj")
+	if s := h.screen(); !strings.Contains(s, "proj  · project · works in proj") || strings.Contains(s, "active project") {
+		t.Errorf("proj's header:\n%s", s)
+	}
+	h.press(escape)
+	h.goTo(t, "dm:product")
+	h.waitFor(t, "product  · private chat · works in the workspace")
+	h.typeLine("/use proj")
+	h.waitFor(t, "product  · private chat · works in proj")
+	h.typeLine("/use")
+	h.waitFor(t, "product  · private chat · works in the workspace")
 }
