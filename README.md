@@ -58,19 +58,26 @@ group.
     scripts/setup-project.sh <name>
     go run . config.yaml
 
-The left column lists the workspace and each project. Each one is a pane, like a topic in the
-group: a message you type in a project's pane is about that project. Mention an agent by its
-name (`@engineer`) or use its command (`/eng`).
+The left column has three sections. BOTS holds a private chat with each agent. GROUPS holds
+the groups of agents you make. PROJECTS holds a room per project, like a topic in the group.
+A private chat or a group works in the workspace root. A project's room works in its project.
+Mention an agent by its name (`@engineer`) or use its command (`/eng`).
+
+The screen starts in the room list, where single keys act:
 
 | Key | Does |
 |---|---|
-| Enter | Send the line |
-| Ctrl+N, Ctrl+P | Next or previous pane |
-| Alt+1 … Alt+9 | Tap a button of the message whose buttons are numbered |
-| Tab, Shift+Tab | Number the buttons of an older or a newer message |
-| F1 … F6 | Todos, Plans, Noodle, Projects, Where, PRDs |
-| Ctrl+O | Open the pane's newest doc file |
-| PgUp, PgDn | Scroll |
-| Ctrl+C | Stop agentroom. Noodle loops keep running |
+| ↑ ↓, j k | Open the room above or below |
+| Enter | Write in the open room. Esc comes back to the list |
+| n | Make a group (`/group <name> [agent …]`) |
+| i, e, d | In a group: invite agents, rename the group, delete it |
+| 1 … 9 | Tap a numbered button. Tab picks which message's |
+| o | Open the room's newest doc file |
+| r | Refresh |
+| ? | Show the keys |
+| q | Stop agentroom. Noodle loops keep running |
+
+While you write, @ lists the agents, and Tab puts one in the line. F1 … F6 run the menu
+commands, PgUp and PgDn scroll, and Ctrl+C stops agentroom from anywhere.
 
 The log goes to `agentroom.log` next to `state_file`. GUIDE.md 10.4 has the details.

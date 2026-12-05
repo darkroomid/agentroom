@@ -920,31 +920,85 @@ Noodle loops and review cards work the same way.
    go run . config.yaml
    ```
 
-You see the workspace pane, a list of panes on the left, and an input line at the bottom.
+You see the room list on the left, the open room on the right, and an input line at the
+bottom. The list has three sections:
 
-The list holds **workspace** and one pane per project. A pane works like a topic in a group
-with Topics on:
+- **BOTS** holds a private chat with each agent. Only that agent answers there, and it hands
+  off to nobody.
+- **GROUPS** holds the groups you make. Only a group's members answer there and take
+  handoffs. The member you mention answers. Otherwise `default_agent` answers if it is a
+  member, else the first member.
+- **PROJECTS** holds a room per project. A project's room works like a topic in a group with
+  Topics on. A message you type there is about that project.
 
-- A message you type in a project's pane is about that project.
-- In the workspace pane, the active project applies, as in General. `/use <name>` switches it.
-- An answer appears next to the message it answers. Outside its project's pane it starts
-  with `[project]`.
-- A post that answers nothing, such as a plan card or a QA verdict, goes to its project's pane.
-- ▶ marks the active project, 🍜 a running Noodle loop, and ● a pane with messages you haven't seen.
+A private chat or a group works in `workspace_root`, not in a project. Its agents run Claude
+there with no outbox, whatever the active project, and a `#project` tag doesn't move them.
+Each private chat and group keeps its own transcript and its own Claude session per agent.
+Nothing said there reaches a project's room, and nothing said in a project's room reaches it.
 
-Each pane starts with its project's transcript, so a restart keeps the conversation. A pane
-shows its newest 500 messages.
+In a project's room, an answer appears next to the message it answers. Outside its project's
+room it starts with `[project]`. A post that answers nothing, such as a plan card or a QA
+verdict, goes to its project's room. A message that belongs to no room, such as the key help,
+goes to the open room.
 
-| Key | Does |
+The list marks each room:
+
+- ▶ marks the active project, and 🍜 a running Noodle loop.
+- Moving dots follow a bot while its turn runs. They also follow the group or project room it
+  answers in.
+- A number such as `(3)` counts the messages that came since you last opened the room. Your
+  own messages don't count.
+
+Each room starts with its transcript, so a restart keeps the conversation. A room shows its
+newest 500 messages.
+
+#### Keys
+
+The screen starts in the room list, where single keys act. Enter takes you to the input line,
+and Esc takes you back.
+
+| Key in the room list | Does |
+|---|---|
+| ↑ ↓, j k | Open the room above or below |
+| Enter | Write in the open room |
+| n | Make a group. The input line starts with `/group ` |
+| i | In a group, invite agents. The line starts with `/invite ` |
+| e | In a group, rename it. The line starts with `/rename <group> ` |
+| d | In a group, delete it. y confirms, and any other key keeps the group |
+| 1 … 9 | Tap a button of the message whose buttons are numbered: the newest one with buttons, unless you moved the numbers |
+| Tab, Shift+Tab | Move the numbers to an older or a newer message with buttons |
+| o | Open the room's newest doc file with `xdg-open` or `open` |
+| / | Write a command. The line starts with `/` |
+| r | Read the project folders again and redraw the screen |
+| ? | Show the keys in the open room |
+| q | Stop agentroom |
+
+| Key on the input line | Does |
 |---|---|
 | Enter | Send the line |
-| Ctrl+N, Ctrl+P | Next or previous pane (Ctrl+Down and Ctrl+Up also work) |
-| Alt+1 … Alt+9 | Tap a button of the message whose buttons are numbered: the newest one with buttons, unless you moved the numbers |
-| Tab, Shift+Tab | Move the numbers to an older or a newer message with buttons |
+| @ | List the agents whose handle starts with what you type next. In a group, its members come first. Tab or Enter puts the highlighted one in the line, ↑ and ↓ move the highlight, and Esc closes the list |
+| Esc | Go back to the room list |
+
+| Key anywhere | Does |
+|---|---|
 | F1 … F6 | The `/menu` keys: Todos, Plans, Noodle, Projects, Where, PRDs |
-| Ctrl+O | Open the pane's newest doc file with `xdg-open` or `open` |
-| PgUp, PgDn | Scroll the pane |
+| PgUp, PgDn | Scroll the room |
 | Ctrl+C | Stop agentroom |
+
+#### Groups
+
+These commands make and change groups. They work only in the terminal UI.
+
+| Command | Does |
+|---|---|
+| `/group <name> [agent …]` | Make a group, or add agents to one, and open it |
+| `/invite <agent> …` | In a group, add agents |
+| `/remove <agent> …` | In a group, remove agents |
+| `/rename <group> <new name>` | Rename a group. Its transcript and sessions move with it |
+| `/ungroup <group>` | Delete a group, its transcript and its sessions |
+
+A group's name starts with a letter or a digit, followed by letters, digits, `.`, `_` or `-`.
+agentroom doesn't rename or delete a group while an agent works in it.
 
 Some things differ from Telegram:
 
@@ -954,8 +1008,8 @@ Some things differ from Telegram:
 - A tap's short answer, such as "That section is gone", shows on the line above the input.
   So does the name of each agent at work.
 - The log goes to `agentroom.log` next to `state_file`, so it doesn't draw over the screen.
-- agentroom runs only while the terminal UI is open. Ctrl+C stops running agent turns, then
-  exits. Noodle loops keep running. Their posts wait in each project's outbox and appear the
+- agentroom runs only while the terminal UI is open. q in the room list, or Ctrl+C anywhere,
+  stops running agent turns, then exits. Noodle loops keep running. Their posts wait in each project's outbox and appear the
   next time you start agentroom.
 
 ---
@@ -1276,7 +1330,9 @@ file Noodle's web UI writes) and waits up to 60 s for Noodle's answer in
 
 | Symptom | Fix |
 |---|---|
-| Alt+1 types `1` or does nothing | The terminal doesn't send Option or Alt as Esc. In iTerm2, set the Option key to **Esc+**. In macOS Terminal, turn on **Use Option as Meta key** |
+| A letter does something other than type itself | The room list is open, where single keys act. Press Enter to write in the open room |
+| An agent in a private chat or a group doesn't know the project | Private chats and groups work in `workspace_root`. Name the project's folder in your message, or ask in the project's room |
+| `/group` doesn't make a group in Telegram | Groups and private chats exist only in the terminal UI |
 | The first keys you type vanish | At start, agentroom asks the terminal for its background colour. A terminal that never answers, such as some serial consoles, takes the first keys as the answer. Use a terminal emulator, or type again |
 | Lines wrap and the screen breaks up | Widen the terminal to at least 100 columns |
 | Nothing shows in the screen when something fails | Read `agentroom.log` next to `state_file` |
