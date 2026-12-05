@@ -67,7 +67,7 @@ func TestPlansCommandShowsOnePlanByNumber(t *testing.T) {
 	ctx := context.Background()
 	sent := func() int { return len(h.tg.messages()) }
 	say := func(text string) (string, string) {
-		h.room.onMessage(ctx, &models.Message{ID: 1, Chat: models.Chat{ID: 1},
+		h.ui.onMessage(ctx, &models.Message{ID: 1, Chat: models.Chat{ID: 1},
 			From: &models.User{ID: 7, Username: "me"}, Text: text})
 		msgs := h.tg.messages()
 		return msgs[len(msgs)-1], h.tg.markups[len(h.tg.markups)-1]
@@ -147,7 +147,7 @@ func TestPlansCommandShowsOnePlanByNumber(t *testing.T) {
 	}
 
 	// Once approved, plan 3 is still shown, now without buttons, and the approval is in item.yaml.
-	h.room.onButton(ctx, h.room.bots["product"], &models.CallbackQuery{ID: "cb", From: models.User{ID: 7, Username: "me"}, Data: "plan-ok:proj:3"})
+	h.ui.onButton(ctx, h.ui.bots["product"], &models.CallbackQuery{ID: "cb", From: models.User{ID: 7, Username: "me"}, Data: "plan-ok:proj:3"})
 	got, markup := say("/plans 3")
 	if !strings.HasSuffix(got, "\n\n✅ Approved: Noodle builds it on its next cycle.") || strings.Contains(markup, "plan-ok") {
 		t.Errorf("after approving:\n%s\nmarkup %q", got, markup)

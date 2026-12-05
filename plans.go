@@ -194,7 +194,7 @@ func (r *Room) plansCmd(ctx context.Context, arg string, replyTo int) {
 		if project := strings.TrimPrefix(first, "#"); strings.TrimSpace(rest) == "" {
 			if _, err := r.cfg.ProjectDir(project); first == "" || err == nil {
 				name := ""
-				if first != "" || r.state.TopicProject(r.threadOf(replyTo)) != "" {
+				if linked, _ := r.ui.Place(replyTo); first != "" || linked != "" {
 					if name, _, _ = r.commandProject(ctx, project, project, replyTo); name == "" {
 						return
 					}

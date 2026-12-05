@@ -19,7 +19,7 @@ func TestAHandMadeTopicIsLinkedByNameOrByUse(t *testing.T) {
 			m.MessageThreadID, m.IsTopicMessage = thread, true
 			m.ReplyToMessage = &models.Message{ID: thread, ForumTopicCreated: &models.ForumTopicCreated{Name: topicName}}
 		}
-		h.room.onMessage(context.Background(), m)
+		h.ui.onMessage(context.Background(), m)
 		got := h.tg.messages()[before:]
 		if len(got) != 1 {
 			t.Fatalf("%s: sent %q", text, got)

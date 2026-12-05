@@ -3,11 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
-	"log"
 	"strings"
-
-	"github.com/go-telegram/bot"
-	"github.com/go-telegram/bot/models"
 )
 
 // Buttons instead of typing, two kinds:
@@ -33,28 +29,6 @@ func menuCommand(text string) (string, bool) {
 		}
 	}
 	return "", false
-}
-
-// showMenu answers /menu: it puts the command keys at the bottom of the chat, where they stay.
-func (r *Room) showMenu(ctx context.Context, replyTo int) {
-	var kb [][]models.KeyboardButton
-	for _, row := range menuKeys {
-		var keys []models.KeyboardButton
-		for _, k := range row {
-			keys = append(keys, models.KeyboardButton{Text: k[0]})
-		}
-		kb = append(kb, keys)
-	}
-	p := &bot.SendMessageParams{ChatID: r.cfg.ChatID, MessageThreadID: r.threadOf(replyTo),
-		Text: "⌨️ Commands are buttons at the bottom of the chat now. Answers come with buttons for " +
-			"what you'd type next. Hide the keys with the keyboard icon in the message box; /menu brings them back.",
-		ReplyMarkup: &models.ReplyKeyboardMarkup{Keyboard: kb, IsPersistent: true, ResizeKeyboard: true}}
-	if replyTo != 0 {
-		p.ReplyParameters = &models.ReplyParameters{MessageID: replyTo, AllowSendingWithoutReply: true}
-	}
-	if _, err := r.bots[r.cfg.Listener].SendMessage(ctx, p); err != nil {
-		log.Printf("send the menu: %v", err)
-	}
 }
 
 // tap is an answer's button that runs the command token stands for in project ("-" for a
@@ -111,14 +85,8 @@ var sure = map[string]struct{ question, yes string }{
 }
 
 // onTap runs the command a tapped answer button stands for, as a reply to the tapped message.
-func (r *Room) onTap(ctx context.Context, receiver *bot.Bot, q *models.CallbackQuery, project, token string) {
-	answer := func(text string) {
-		_, _ = receiver.AnswerCallbackQuery(ctx, &bot.AnswerCallbackQueryParams{CallbackQueryID: q.ID, Text: text})
-	}
-	replyTo := 0
-	if q.Message.Message != nil {
-		replyTo = q.Message.Message.ID
-	}
+func (r *Room) onTap(ctx context.Context, in Inbound, project, token string) {
+	answer, replyTo := in.Answer, in.Msg
 	confirmed := strings.HasSuffix(token, ".yes")
 	token = strings.TrimSuffix(token, ".yes")
 	cmd := tapCommand(project, token)
@@ -142,7 +110,7 @@ func (r *Room) onTap(ctx context.Context, receiver *bot.Bot, q *models.CallbackQ
 	}
 	answer("")
 	if confirmed {
-		r.clearButtons(ctx, receiver, q)
+		in.Clear()
 	}
 	r.command(ctx, cmd, replyTo)
 }
