@@ -678,3 +678,37 @@ func TestTUIAtListsAGroupsMembersFirstAndEscClosesIt(t *testing.T) {
 		t.Errorf("the second Esc should go back to the room list")
 	}
 }
+
+func TestTUIKeysTypedFastAllCount(t *testing.T) {
+	h := newTUIHarness(t)
+	h.goTo(t, "dm:product")
+	h.press(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("jj")})
+	if h.m.pane != "proj" {
+		t.Errorf("jj from product's DM opened %q", h.m.pane)
+	}
+	h.press(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("ncore")})
+	if v := h.m.input.Value(); v != "/group core" {
+		t.Errorf("n then core, typed fast, made the line %q", v)
+	}
+}
+
+func TestTUIARowCutsItsNameNeverItsCount(t *testing.T) {
+	h := newTUIHarness(t)
+	long := "a-project-with-a-very-long-name"
+	os.Mkdir(filepath.Join(h.room.cfg.WorkspaceRoot, long), 0o755)
+	h.goTo(t, "proj")
+	for range 120 {
+		h.ui.Post(context.Background(), Post{As: "qa", Project: long, Text: "note"})
+	}
+	stop := h.ui.Typing(context.Background(), "qa", h.ui.add(&tuiMsg{pane: long, from: "@me", text: "go"}))
+	defer stop()
+	for _, l := range strings.Split(h.screen(), "\n") {
+		if row := ansi.Truncate(l, sidebarWidth, ""); strings.Contains(row, "a-project") {
+			if !strings.HasSuffix(row, "(99+)") || !strings.Contains(row, "…") || !strings.Contains(row, "·") {
+				t.Errorf("the long project's row: %q", row)
+			}
+			return
+		}
+	}
+	t.Errorf("no row for %s:\n%s", long, h.screen())
+}

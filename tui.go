@@ -464,6 +464,18 @@ func (m *tuiModel) key(k tea.KeyMsg) (tea.Cmd, bool) {
 			return nil, true
 		}
 	}
+	if !m.input.Focused() && k.Type == tea.KeyRunes { // keys typed fast come as one
+		var cmds []tea.Cmd
+		for i, r := range k.Runes {
+			if m.input.Focused() { // the rest is written
+				var cmd tea.Cmd
+				m.input, cmd = m.input.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: k.Runes[i:]})
+				return tea.Batch(append(cmds, cmd)...), true
+			}
+			cmds = append(cmds, m.navKey(string(r)))
+		}
+		return tea.Batch(cmds...), true
+	}
 	if !m.input.Focused() {
 		return m.navKey(s), true
 	}
@@ -929,7 +941,7 @@ func (m *tuiModel) keyBar() string {
 	case m.deleting != "":
 		return "y delete · any other key keeps it"
 	case parseChat(m.pane).Kind == GroupChat:
-		return "↑↓ move · enter type · i invite · e rename · d delete · n new group · r refresh · ? help · q quit"
+		return "↑↓ move · enter type · i invite · e rename · d delete · ? help · q quit"
 	}
 	return "↑↓ move · enter type · n new group · r refresh · ? help · q quit"
 }
