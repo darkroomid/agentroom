@@ -107,9 +107,23 @@ var planFooters = map[backlogStage]string{
 	stageDone:     "✔️ Done: built and committed.",
 }
 
-// postPlan posts p. A plan awaiting approval gets Approve / Change buttons and is recorded as
-// announced; any other plan is shown as it stands, without buttons.
+// postPlan posts p's card in the chat. A plan awaiting approval is recorded as announced.
 func (r *Room) postPlan(ctx context.Context, project string, p itemPlan, replyTo int) {
+	card := r.planCard(project, p, replyTo)
+	if _, err := r.Post(ctx, card.As, project, card.Text, card.Buttons, replyTo); err != nil {
+		return // not announced; try again after the next run
+	}
+	if p.Stage != stageAwaiting || readLines(r.announcedPath())[p.ID] {
+		return
+	}
+	if err := appendLine(r.announcedPath(), p.ID); err != nil {
+		log.Printf("%s: record announced plan %s: %v", project, p.ID, err)
+	}
+}
+
+// planCard is p's card, from product. A plan awaiting approval gets Approve / Change buttons;
+// any other plan is shown as it stands, without them.
+func (r *Room) planCard(project string, p itemPlan, replyTo int) Post {
 	var b strings.Builder
 	fmt.Fprintf(&b, "📋 Plan for #%s %s (%s)", p.ID, p.Title, r.rel(p.Doc))
 	if len(p.Projects) > 1 {
@@ -126,15 +140,7 @@ func (r *Room) postPlan(ctx context.Context, project string, p itemPlan, replyTo
 	}
 	b.WriteString("\n\n" + planFooters[p.Stage])
 	buttons := append(planButtons(project, p), r.planTaps(project, p)...)
-	if _, err := r.Post(ctx, "product", project, b.String(), buttons, replyTo); err != nil {
-		return // not announced; try again after the next run
-	}
-	if p.Stage != stageAwaiting || readLines(r.announcedPath())[p.ID] {
-		return
-	}
-	if err := appendLine(r.announcedPath(), p.ID); err != nil {
-		log.Printf("%s: record announced plan %s: %v", project, p.ID, err)
-	}
+	return Post{As: "product", Project: project, Text: b.String(), Markdown: true, Buttons: buttons, ReplyTo: replyTo}
 }
 
 // addressProduct is how to send the product agent text: its command, as config.yaml sets it,
