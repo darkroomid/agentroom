@@ -1531,6 +1531,42 @@ func TestTUIHeaderSaysWhereTheRoomWorks(t *testing.T) {
 	h.waitHeader(t, "product · private chat · works in the workspace")
 }
 
+// noodleLine is the open room's header line about Noodle, under where the room works.
+func (h *tuiHarness) noodleLine() string {
+	lines := strings.Split(h.screen(), "\n")
+	return strings.TrimSpace(ansi.Cut(lines[4], sidebarWidth+1, h.m.w-1))
+}
+
+// The header says whether Noodle runs for the room's project, in a project's room and in a DM or
+// a group that works in one, and stays as tall in a room that works in the workspace.
+func TestTUIHeaderSaysWhetherNoodleRuns(t *testing.T) {
+	inColour(t)
+	h := newTUIHarness(t)
+	h.fakeNoodle(t)
+	h.goTo(t, "proj")
+	if got := h.noodleLine(); got != "noodle: stopped   b start" {
+		t.Errorf("proj's noodle line while stopped: %q", got)
+	}
+	rule := lineWith(strings.Split(h.screen(), "\n"), "├")
+	h.press(enter, letter('b'), letter('y'))
+	waitFor(t, "the loop to start", func() bool { return h.room.loops.Running("proj") })
+	want := "noodle: running · since " + time.Now().Format("15:04") + "   b stop"
+	if got := h.noodleLine(); got != want {
+		t.Errorf("proj's noodle line while running: %q, want %q", got, want)
+	}
+	if v := h.m.View(); !strings.Contains(v, strings.TrimSuffix(fg("42").Render("noodle: running"), "\x1b[0m")) {
+		t.Errorf("the running line isn't green:\n%q", v)
+	}
+	h.goTo(t, "dm:product")
+	if got, at := h.noodleLine(), lineWith(strings.Split(h.screen(), "\n"), "├"); got != "" || at != rule {
+		t.Errorf("a DM in the workspace: noodle line %q, its rule on line %d, proj's on %d", got, at, rule)
+	}
+	h.sayAndNotice(t, "dm:product", "/use proj", "📌 This chat works in proj now.")
+	if got := h.noodleLine(); !strings.HasPrefix(got, "noodle: running · since ") {
+		t.Errorf("a DM that works in proj: %q", got)
+	}
+}
+
 func TestTUIAResetButtonInADMResetsTheDM(t *testing.T) {
 	h := newTUIHarness(t)
 	h.goTo(t, "dm:product")

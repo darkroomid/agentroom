@@ -1007,11 +1007,11 @@ func (m *tuiModel) openFile() {
 }
 
 // The screen, top to bottom: the title bar, the boxes, the key bar. On the right the room's box
-// holds its header (two lines and a rule) above its messages; below it come the status line
+// holds its header (three lines and a rule) above its messages; below it come the status line
 // and the input's box.
 const (
 	bars      = 2 // the title bar and the key bar
-	chatHead  = 3 // the room's name, where it works, a rule
+	chatHead  = 4 // the room's name, where it works, whether Noodle runs there, a rule
 	inputRows = 4 // the status line and the input's box
 )
 
@@ -1507,8 +1507,8 @@ func (r tuiRow) draw(w int, look rowLook, now time.Time) string {
 }
 
 // header is the open room's name and, to draw dim under it, what it is and where its agents
-// work.
-func (m *tuiModel) header() (string, string) {
+// work, then whether Noodle runs for that project ("" for a room in the workspace).
+func (m *tuiModel) header() (name, place, noodle string) {
 	c := parseChat(m.pane)
 	what := "project"
 	switch c.Kind {
@@ -1522,7 +1522,25 @@ func (m *tuiModel) header() (string, string) {
 		}
 		what = "group: " + who
 	}
-	return c.Name, what + " · works in " + cmp(m.t.project(m.pane), "the workspace")
+	project := m.t.project(m.pane)
+	return c.Name, what + " · works in " + cmp(project, "the workspace"), m.noodleLine(project)
+}
+
+// noodleLine says whether Noodle runs for project, green since when it started or dim stopped,
+// and what b does about it. It's "" for no project.
+func (m *tuiModel) noodleLine(project string) string {
+	if project == "" {
+		return ""
+	}
+	since, running := m.t.loops.Since(project)
+	if !running {
+		return dim.Render("noodle: stopped") + "   " + keyStyle.Render("b") + dim.Render(" start")
+	}
+	at := since.Format("15:04")
+	if day := "2006-01-02"; since.Format(day) != time.Now().Format(day) {
+		at = since.Format("Jan 2 15:04")
+	}
+	return fg("42").Render("noodle: running · since "+at) + "   " + keyStyle.Render("b") + dim.Render(" stop")
 }
 
 // tuiKey is a key and what it does, for the key bar. When the bar doesn't fit, the keys of the
@@ -1615,8 +1633,8 @@ func (m *tuiModel) main(w, h int) []string {
 		sort.Strings(w)
 		status = dim.Render(strings.Join(w, " · "))
 	}
-	name, place := m.header()
-	lines := []string{" " + bold.Render(name), " " + dim.Render(place), ""}
+	name, place, noodle := m.header()
+	lines := []string{" " + bold.Render(name), " " + dim.Render(place), " " + noodle, ""}
 	for _, l := range strings.Split(m.view.View(), "\n") {
 		lines = append(lines, " "+l)
 	}
