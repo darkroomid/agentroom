@@ -1265,7 +1265,8 @@ const (
 func (m *tuiModel) inputRows() int { return 3 + m.input.Height() }
 
 // sizeInput fits the input line to a column w wide: its prompt, and a row for each line of its
-// text and each time one wraps, up to inputMax.
+// text and each time one wraps, up to inputMax. The textarea scrolls by the height it had when
+// a key came, so a line added while it was a row shorter would hide the first one.
 func (m *tuiModel) sizeInput(w int) {
 	prompt, hint := "› ", placeholders[m.mode]
 	if m.prompt.cmd != "" {
@@ -1284,6 +1285,16 @@ func (m *tuiModel) sizeInput(w int) {
 		rows += lipgloss.Width(l)/max(1, m.input.Width()) + 1
 	}
 	m.input.SetHeight(min(rows, inputMax))
+	if rows <= inputMax { // it fits: show it from its first line, though it scrolled while shorter
+		row := m.input.Line()
+		_, col := m.cursorLine()
+		m.input.SetValue(m.input.Value())
+		for m.input.Line() > row {
+			m.input.CursorUp()
+		}
+		m.input.SetCursor(col)
+	}
+	m.input, _ = m.input.Update(nil) // scrolls to the cursor
 }
 
 // panelFrom is how wide a terminal shows the panel beside the room's box. On a narrower one the
