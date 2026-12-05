@@ -20,7 +20,8 @@ type Entry struct {
 
 // State keeps the active project, per-(agent,room) Claude sessions, the groups, the project each
 // DM and group works in, and a rolling transcript so each agent is told what was said since its
-// last turn in that room. A room is named by its Chat.Key, which for a project's room is the project.
+// last turn in that room. A room is named by its Chat.Key, which for a project's room is the
+// project.
 type State struct {
 	mu       sync.Mutex
 	path     string
