@@ -55,7 +55,7 @@ func parseChat(key string) Chat {
 
 // Post is a message to show.
 type Post struct {
-	As       string // the agent it comes from; the front end falls back to the listener
+	As       string // the agent it comes from, "" for agentroom itself (Telegram's listener bot sends it)
 	Project  string // the room it belongs in (Chat.Key), "" for a workspace answer
 	Text     string
 	Markdown bool // Text is Markdown, shown formatted; else plain

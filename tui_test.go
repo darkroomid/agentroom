@@ -172,6 +172,24 @@ func TestTUITypingACommandAnswersInThePane(t *testing.T) {
 	}
 }
 
+// A command that only shows something is conversation: its line and its answer stay in the
+// room, and the answer is agentroom's, not the listener agent's.
+func TestTUIAnInfoCommandAnswersAsAgentroom(t *testing.T) {
+	h := newTUIHarness(t)
+	h.sayAndWait(t, "proj", "/todos", "agentroom: ")
+	if said := h.said("proj"); !strings.HasPrefix(said, h.ui.user+": /todos\n") || strings.Contains(said, "product: ") {
+		t.Errorf("proj holds:\n%s", said)
+	}
+	h.goTo(t, "proj")
+	pane := ""
+	for _, l := range strings.Split(h.screen(), "\n") {
+		pane += ansi.Cut(l, sidebarWidth, h.m.w) + "\n"
+	}
+	if !strings.Contains(pane, "agentroom") || strings.Contains(pane, "product") {
+		t.Errorf("the answer's bubble:\n%s", pane)
+	}
+}
+
 var tab = tea.KeyMsg{Type: tea.KeyTab}
 
 func arrow(t tea.KeyType) tea.KeyMsg { return tea.KeyMsg{Type: t} }
@@ -1276,7 +1294,7 @@ func TestADMWorksInTheProjectUsePicks(t *testing.T) {
 	}
 
 	h.sayAndWait(t, "dm:product", "/use nope", "❌")
-	h.sayAndWait(t, "dm:product", "/use proj", "product: 📌 This chat works in proj now.")
+	h.sayAndWait(t, "dm:product", "/use proj", "agentroom: 📌 This chat works in proj now.")
 	h.ask(t, "dm:product", "second")
 	env := h.file("env")
 	if cwd := strings.TrimSpace(h.file("cwd")); cwd != filepath.Join(root, "proj") ||
@@ -1295,7 +1313,7 @@ func TestADMWorksInTheProjectUsePicks(t *testing.T) {
 	}
 	h.sayAndWait(t, "dm:product", "/noodle", "Noodle for proj: stopped")
 
-	h.sayAndWait(t, "dm:product", "/use", "product: 📌 This chat works in the workspace now.")
+	h.sayAndWait(t, "dm:product", "/use", "agentroom: 📌 This chat works in the workspace now.")
 	h.ask(t, "dm:product", "fourth")
 	if cwd := strings.TrimSpace(h.file("cwd")); cwd != root || !strings.Contains(h.file("env"), "AGENTROOM_PROJECT=\n") {
 		t.Errorf("after a bare /use the DM's turn ran in %s, told:\n%s", cwd, h.file("env"))
@@ -1311,7 +1329,7 @@ func TestADMWorksInTheProjectUsePicks(t *testing.T) {
 func TestADMWithNoProjectNeverFallsBackToTheActiveOne(t *testing.T) {
 	h := newTUIHarness(t)
 	h.room.state.SetActive("proj")
-	h.sayAndWait(t, "dm:product", "/noodle", "product: No project here. /use <name> picks one.")
+	h.sayAndWait(t, "dm:product", "/noodle", "agentroom: No project here. /use <name> picks one.")
 	h.sayAndWait(t, "dm:product", "/where", "This chat works in the workspace. /use <project> picks a project.")
 }
 
@@ -1319,7 +1337,7 @@ func TestAProjectsRoomIsItsProject(t *testing.T) {
 	h := newTUIHarness(t)
 	h.room.state.SetActive("proj")
 	h.sayAndWait(t, "other", "/noodle", "Noodle for other: stopped")
-	h.sayAndWait(t, "other", "/use proj", "product: 📂 This room is other already. /use picks the project of a DM or a group.")
+	h.sayAndWait(t, "other", "/use proj", "agentroom: 📂 This room is other already. /use picks the project of a DM or a group.")
 	h.sayAndWait(t, "other", "/where", "📂 This room is other.")
 	h.ask(t, "other", "@pm_bot hi")
 	if cwd := strings.TrimSpace(h.file("cwd")); cwd != filepath.Join(h.room.cfg.WorkspaceRoot, "other") {

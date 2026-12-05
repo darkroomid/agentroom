@@ -345,7 +345,7 @@ func (r *Room) newProject(ctx context.Context, name string, replyTo int) {
 	}
 	r.state.SetActive(name)
 	if !r.hasActive() {
-		r.ui.Post(ctx, Post{As: r.cfg.Listener, Project: name, Text: "🆕 Created " + name + " (git init). Its backlog is the workspace's.", Open: true})
+		r.ui.Post(ctx, Post{Project: name, Text: "🆕 Created " + name + " (git init). Its backlog is the workspace's.", Open: true})
 		return
 	}
 	r.say(ctx, "🆕 Created "+name+" (git init) and switched to it. Its backlog is the workspace's.", replyTo)
@@ -558,9 +558,10 @@ func (r *Room) working(room string) string {
 	return ""
 }
 
-// say sends a system reply from the listener bot without recording it in any transcript.
+// say answers as agentroom itself, next to the message it replies to, and records nothing. The
+// terminal labels it agentroom; Telegram sends it from the listener bot.
 func (r *Room) say(ctx context.Context, text string, replyTo int) {
-	r.Send(ctx, r.cfg.Listener, text, nil, replyTo)
+	r.sayWith(ctx, text, nil, replyTo)
 }
 
 // Post sends a message as an agent into a room (Chat.Key), tagged with it, and records it in the
@@ -579,7 +580,8 @@ func (r *Room) Post(ctx context.Context, agent, room, text string, buttons [][]B
 	return id, nil
 }
 
-// Send sends plain text as agent, next to the message it replies to, and records nothing.
+// Send sends plain text as agent, next to the message it replies to, and records nothing. Only
+// an agent's own words go this way; agentroom's go through say.
 func (r *Room) Send(ctx context.Context, agent, text string, buttons [][]Button, replyTo int) (int, error) {
 	return r.ui.Post(ctx, Post{As: agent, Text: text, Buttons: buttons, ReplyTo: replyTo})
 }
