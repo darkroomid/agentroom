@@ -76,6 +76,7 @@ type tuiMsg struct {
 	buttons [][]Button
 	tapped  bool   // the person tapped one of its buttons
 	file    string // a page File wrote, to open
+	quote   string // "who: first line" of the message it replies to, "" for none
 	at      time.Time
 }
 
@@ -122,7 +123,7 @@ func (t *tui) counts() map[string]int {
 // Run shows the screen until the person quits or ctx ends. Quitting stops agentroom.
 func (t *tui) Run(ctx context.Context, in func(context.Context, Inbound)) {
 	t.ctx, t.in = ctx, in
-	p := tea.NewProgram(newTUIModel(t), tea.WithAltScreen(), tea.WithContext(ctx))
+	p := tea.NewProgram(newTUIModel(t), tea.WithAltScreen(), tea.WithMouseCellMotion(), tea.WithContext(ctx))
 	if _, err := p.Run(); err != nil && ctx.Err() == nil {
 		fmt.Fprintln(os.Stderr, "agentroom:", err)
 	}
@@ -416,15 +417,39 @@ func (t *tui) Menu(ctx context.Context, replyTo int) {
 
 // say sends text as typed by the person in pane. A command whose answers don't show in the
 // chat isn't conversation, so it isn't shown either.
-func (t *tui) say(pane, text string) {
+func (t *tui) say(pane, text string) { t.sayTo(pane, text, 0) }
+
+// sayTo is say as a reply to message to, which the agent who wrote it answers. 0 replies to
+// nothing.
+func (t *tui) sayTo(pane, text string, to int) {
 	m := &tuiMsg{pane: pane, from: t.user, text: text}
+	var quote *Quote
+	t.mu.Lock()
+	if q := t.byID[to]; q != nil {
+		quote = &Quote{From: q.from, Text: q.text}
+		if _, ok := t.cfg.Agents[q.from]; ok {
+			quote.Agent = q.from
+		}
+		m.quote = q.from + ": " + firstLine(q.text)
+	}
+	t.mu.Unlock()
 	id := 0
 	if kindOf(text) == inChat {
 		id = t.add(m)
 	} else {
 		id = t.file(m)
 	}
-	go t.in(t.ctx, Inbound{Msg: id, From: t.user, Text: text, Chat: parseChat(pane)})
+	go t.in(t.ctx, Inbound{Msg: id, From: t.user, Text: text, Chat: parseChat(pane), Quote: quote})
+}
+
+// firstLine is text's first line that isn't blank.
+func firstLine(text string) string {
+	for _, l := range strings.Split(text, "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			return l
+		}
+	}
+	return ""
 }
 
 // tap taps the button with data on message id. A tap on the panel's buttons shows the panel
@@ -601,6 +626,7 @@ type tuiModel struct {
 	sections  [3][]string    // the sidebar's rooms: DMs, groups, projects
 	pane      string         // the open room
 	button    tuiButton      // the highlighted button while choosing
+	reply     int            // the message the input line replies to, 0 for none
 	spans     map[int][2]int // message ID -> its first line in the pane and its buttons' line
 	confirm   tuiConfirm     // a question the status line asks, until the next key answers it
 	pick      int            // the highlighted agent in the @ list
@@ -658,6 +684,8 @@ func (m *tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if cmd, done := m.key(msg); done {
 			return m, cmd
 		}
+	case tea.MouseMsg:
+		return m, m.mouse(msg)
 	}
 	var cmd tea.Cmd
 	m.input, cmd = m.input.Update(msg)
@@ -710,6 +738,8 @@ func (m *tuiModel) key(k tea.KeyMsg) (tea.Cmd, bool) {
 	m.pick = 0
 	text := strings.TrimSpace(m.input.Value())
 	switch {
+	case s == "esc" && m.reply != 0:
+		m.reply = 0
 	case s == "esc":
 		m.stopWriting()
 	case s == "enter" && m.prompt.cmd != "":
@@ -720,11 +750,63 @@ func (m *tuiModel) key(k tea.KeyMsg) (tea.Cmd, bool) {
 	case s == "enter" && text != "":
 		m.input.Reset()
 		m.hushed = ""
-		m.t.say(m.pane, text)
+		m.t.sayTo(m.pane, text, m.reply)
+		m.reply = 0
 	case s != "enter":
 		return nil, false
 	}
 	return nil, true
+}
+
+// mouse scrolls with the wheel, and a click on a message in the open room replies to it: the
+// input line opens, saying whose message it answers. A click while the line finishes a command
+// does nothing.
+func (m *tuiModel) mouse(e tea.MouseMsg) tea.Cmd {
+	switch {
+	case e.Button == tea.MouseButtonWheelUp:
+		m.scroller().ScrollUp(3)
+	case e.Button == tea.MouseButtonWheelDown:
+		m.scroller().ScrollDown(3)
+	case e.Action == tea.MouseActionPress && e.Button == tea.MouseButtonLeft && m.prompt.cmd == "":
+		id := m.msgAt(e.X, e.Y)
+		if id == 0 {
+			return nil
+		}
+		m.reply, m.confirm = id, tuiConfirm{}
+		if m.mode != typing {
+			return m.write("")
+		}
+	}
+	return nil
+}
+
+// msgAt is the ID of the message drawn at column x and row y of the screen, 0 for none. The
+// room's lines start under the title bar, the box's top border and its head.
+func (m *tuiModel) msgAt(x, y int) int {
+	if m.snap.panel.id != 0 && m.panelWidth() == 0 {
+		return 0
+	}
+	row := y - 2 - chatHead
+	if x <= sidebarWidth || x > sidebarWidth+1+m.view.Width || row < 0 || row >= m.view.Height {
+		return 0
+	}
+	line := m.view.YOffset + row
+	for id, span := range m.spans {
+		if span[0] <= line && line <= span[1] {
+			return id
+		}
+	}
+	return 0
+}
+
+// replying is the message the input line replies to; ok is false for none.
+func (m *tuiModel) replying() (tuiMsg, bool) {
+	for _, msg := range m.snap.msgs {
+		if msg.id == m.reply {
+			return msg, true
+		}
+	}
+	return tuiMsg{}, false
 }
 
 // stopWriting leaves the input line for where it was opened from. A prompt's line goes with it;
@@ -1213,6 +1295,9 @@ func (m *tuiModel) refresh() {
 		}
 		m.t.show(m.pane)
 	}
+	if m.pane != was {
+		m.reply = 0
+	}
 	m.t.look(m.pane, m.snap.counts[m.pane])
 	m.snap.seen[m.pane] = m.snap.counts[m.pane]
 	if m.mode == choosing {
@@ -1356,14 +1441,18 @@ func follows(prev, msg tuiMsg) bool {
 func bubbleText(w int) int { return max(1, w*3/4-4) }
 
 // drawMsg draws msg in a pane w wide, after a blank line unless it follows its sender's
-// previous message (cont): its body and file in a rounded bubble shrink-wrapped to them, on
-// the right for a person's message and on the left for others'. The bubble's top border says
-// who sent it, about which project and when, unless cont. Its buttons, as look says, go under
-// it, and its border turns pink while one of them is highlighted.
+// previous message (cont): the line it replies to, its body and its file in a rounded bubble
+// shrink-wrapped to them, on the right for a person's message and on the left for others'. The
+// bubble's top border says who sent it, about which project and when, unless cont. Its
+// buttons, as look says, go under it, and its border turns pink while one of them is
+// highlighted.
 func drawMsg(msg tuiMsg, body []string, look int, cont bool, w int) string {
 	lines := body
+	if msg.quote != "" {
+		lines = append([]string{dim.Render("↩ " + msg.quote)}, body...)
+	}
 	if msg.file != "" {
-		lines = slices.Clone(body)
+		lines = slices.Clone(lines)
 		for _, l := range strings.Split(wrapPath("📎 "+msg.file, bubbleText(w)), "\n") {
 			lines = append(lines, dim.Render(l))
 		}
@@ -1790,6 +1879,9 @@ func (m *tuiModel) keys() []tuiKey {
 		return []tuiKey{{"tab/enter", "pick", 0}, {"↑↓", "choose", 0}, {"esc", "close the list", 0}}
 	case m.mode == typing && m.prompt.cmd != "":
 		return []tuiKey{{"enter", "send", 0}, {"esc", "cancel", 0}}
+	case m.mode == typing && m.reply != 0:
+		return []tuiKey{{"enter", "send the reply", 0}, {"esc", "don't reply", 0}, {"@", "an agent", 1},
+			{"pgup/pgdn", "scroll", 2}, {"ctrl+c", "quit", 1}}
 	case m.mode == typing:
 		return []tuiKey{{"enter", "send", 0}, {"@", "an agent", 1}, {"esc", "back", 0},
 			{"pgup/pgdn", "scroll", 2}, {"ctrl+c", "quit", 1}}
@@ -1928,6 +2020,10 @@ func (m *tuiModel) main(w, h int) []string {
 		m.input.Prompt, m.input.Placeholder = m.prompt.label+" › ", m.prompt.hint
 	}
 	m.input.Width = max(1, w-5-lipgloss.Width(m.input.Prompt))
+	title := ""
+	if q, ok := m.replying(); ok {
+		title = "↩ " + q.from + ": " + firstLine(q.text)
+	}
 	out = append(out, ansi.Truncate(" "+status, w, "…")+strings.Repeat(" ", max(0, w-1-lipgloss.Width(status))))
-	return append(out, box("", []string{" " + m.input.View()}, w, 3, edge)...)
+	return append(out, box(title, []string{" " + m.input.View()}, w, 3, edge)...)
 }
