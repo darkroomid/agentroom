@@ -1081,3 +1081,13 @@ func TestTUIKeyBarDropsTheLeastUsefulKeysWhenNarrow(t *testing.T) {
 		t.Errorf("the key bar doesn't fit 100 columns whole: %q", narrow)
 	}
 }
+
+func TestTUIATinyTerminalStillDraws(t *testing.T) {
+	h := newTUIHarness(t)
+	for _, size := range [][2]int{{1, 1}, {10, 3}, {20, 5}, {33, 8}, {40, 12}} {
+		h.m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+		if n := len(strings.Split(h.screen(), "\n")); n != size[1] {
+			t.Errorf("%dx%d: %d lines", size[0], size[1], n)
+		}
+	}
+}

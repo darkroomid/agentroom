@@ -925,7 +925,8 @@ func (m *tuiModel) View() string {
 	for i := range body {
 		lines = append(lines, left[i]+right[i])
 	}
-	return strings.Join(append(lines, ansi.Truncate(keyBar(m.keys(), m.w), m.w, "…")), "\n")
+	lines = append(lines, ansi.Truncate(keyBar(m.keys(), m.w), m.w, "…"))
+	return strings.Join(lines[:min(len(lines), m.h)], "\n")
 }
 
 var (
@@ -1002,6 +1003,9 @@ func box(title string, lines []string, w, h int, edge lipgloss.Style) []string {
 	in := max(0, w-2)
 	if title != "" {
 		title = " " + ansi.Truncate(title, max(0, in-2), "…") + " "
+	}
+	if lipgloss.Width(title) > in {
+		title = ""
 	}
 	out := []string{edge.Render("╭") + fg("244").Render(title) + edge.Render(strings.Repeat("─", in-lipgloss.Width(title))+"╮")}
 	side := edge.Render("│")
@@ -1247,7 +1251,7 @@ func (m *tuiModel) main(w, h int) []string {
 	}
 	out := box(parseChat(m.pane).Name, lines, w, max(3, h-inputRows), border)
 	if len(out) > chatHead+1 {
-		out[chatHead] = border.Render("├" + strings.Repeat("─", w-2) + "┤")
+		out[chatHead] = border.Render("├" + strings.Repeat("─", max(0, w-2)) + "┤")
 	}
 	edge := border
 	if m.input.Focused() {
