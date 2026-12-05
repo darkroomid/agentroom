@@ -961,6 +961,12 @@ in the bubble's top border. Your messages are on the right. The agents' and agen
 messages are on the left, with their buttons under the bubble. A message that follows its
 sender's previous one within three minutes drops the sender and the time.
 
+Click a message to reply to it, as in Telegram. The input line opens with
+`↩ engineer: <its first line>` in its top border. Enter sends the reply, and Esc drops the
+reply but keeps what you wrote. A reply to an agent's message goes to that agent (see Replies
+and handoffs). Your bubble starts with the line it replies to. The mouse wheel scrolls the
+room, or the panel while one is open. To select text with the mouse, hold Shift as you drag.
+
 An agent's Markdown keeps its line breaks, as in Telegram. A code block keeps its lines
 whole: the language shows dim above it, the code is coloured, and a line too wide for the
 bubble is cut with `…`. Lines laid out in columns, such as a diffstat, show as code so the
