@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 )
 
@@ -28,11 +29,18 @@ func main() {
 	defer stop()
 
 	state := LoadState(cfg.StateFile)
+	var ui Frontend
 	if cfg.Frontend == "tui" {
-		log.Fatal("frontend: tui isn't built yet; use telegram")
-	}
-	ui, err := newTelegram(cfg, state)
-	if err != nil {
+		// The screen is the terminal's, so the log goes to a file next to the state.
+		path := filepath.Join(filepath.Dir(cfg.StateFile), "agentroom.log")
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			log.Fatalf("log: %v", err)
+		}
+		defer f.Close()
+		log.SetOutput(f)
+		ui = newTUI(cfg, state, stop)
+	} else if ui, err = newTelegram(cfg, state); err != nil {
 		log.Fatalf("telegram: %v", err)
 	}
 	NewRoom(cfg, state, ui).Listen(ctx) // blocks: runs the front end and posts the outbox

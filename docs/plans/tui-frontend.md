@@ -188,6 +188,22 @@ title with `*x*` or `_x_` in it renders as emphasis instead of literally.
       this PR. Fails at more than 16 ms.
 - [ ] Operator review before merge: the key bindings and layout are an interaction call.
 
+As built:
+- Tests drive the real model through `Update` with key messages and read the screen with
+  ANSI stripped. They don't use teatest; that would be one more dependency for the same checks.
+- Replies follow Telegram's rule: an answer goes next to the message it answers, tagged
+  `[project]` outside that project's pane. Typing in a project's pane is about that project.
+- A pane draws its newest 500 messages (the transcript keeps 500 lines) with a line
+  counting the rest, so a redraw costs the same however long agentroom runs.
+- Perf: redraw after a new message in a pane holding 2000+ messages, BenchmarkTUIRedraw,
+  4.2 to 4.8 ms over 5 runs (budget 16 ms). Before the per-message cache and the 500 cap it
+  was 11 to 16 ms: lipgloss restyling every message, then the viewport measuring every line.
+- Live: the real binary in a pseudo-terminal (no tmux here), with a fake claude. Scenarios 1,
+  2, 3 and 5 pass, plus F4. Scenario 4 (a Noodle review card) wasn't run: it needs a Noodle
+  loop. The tap goes through the same onButton path the Telegram tests cover.
+- bubbletea v1 asks the terminal for its background colour at startup (its `init`). A
+  terminal that never answers loses the first keys typed. Real terminals answer at once.
+
 ## PR5: docs
 
 - [ ] Depends on: PR4

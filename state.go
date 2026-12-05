@@ -156,3 +156,10 @@ func (s *State) save() {
 		log.Printf("state: save %s: %v", s.path, err)
 	}
 }
+
+// Transcript is a copy of the rolling transcript, oldest first.
+func (s *State) Transcript() []Entry {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]Entry(nil), s.Log...)
+}
