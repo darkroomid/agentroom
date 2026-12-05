@@ -60,8 +60,9 @@ group.
 
 The left column has three sections. BOTS holds a private chat with each agent. GROUPS holds
 the groups of agents you make. PROJECTS holds a room per project, like a topic in the group.
-A private chat or a group works in the workspace root. A project's room works in its project.
-Mention an agent by its name (`@engineer`) or use its command (`/eng`).
+A project's room works in its project. A private chat or a group works in the workspace root
+until `/use <project>` picks a project for it, and a bare `/use` takes it back. The header says
+where the open room works. Mention an agent by its name (`@engineer`) or use its command (`/eng`).
 
 The screen starts in the room list, where single keys act:
 
