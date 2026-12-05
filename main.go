@@ -27,12 +27,10 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	room, err := NewRoom(ctx, cfg)
+	state := LoadState(cfg.StateFile)
+	ui, err := newTelegram(cfg, state)
 	if err != nil {
-		log.Fatalf("room: %v", err)
+		log.Fatalf("telegram: %v", err)
 	}
-
-	room.RegisterCommands(ctx) // the group's "/" menu
-	log.Printf("agentroom running for chat %d", cfg.ChatID)
-	room.Listen(ctx) // blocks: long-polls the bots and posts the outbox
+	NewRoom(cfg, state, ui).Listen(ctx) // blocks: runs the front end and posts the outbox
 }

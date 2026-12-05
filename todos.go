@@ -90,7 +90,7 @@ func (r *Room) commandProject(ctx context.Context, arg, text string, replyTo int
 // topic, else every project's.
 func (r *Room) todosCmd(ctx context.Context, arg, text string, replyTo int) {
 	name := ""
-	if arg != "" || projectTag.MatchString(text) || r.state.TopicProject(r.threadOf(replyTo)) != "" {
+	if linked, _ := r.ui.Place(replyTo); arg != "" || projectTag.MatchString(text) || linked != "" {
 		var ok bool
 		if name, _, ok = r.commandProject(ctx, arg, text, replyTo); !ok {
 			return

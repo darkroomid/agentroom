@@ -70,7 +70,7 @@ func TestPRDCommandsMirrorConfluencePages(t *testing.T) {
 	srv := httptest.NewServer(conf)
 	t.Cleanup(srv.Close)
 	say := func(text string) string {
-		h.room.onMessage(context.Background(), &models.Message{ID: 1, Chat: models.Chat{ID: 1},
+		h.ui.onMessage(context.Background(), &models.Message{ID: 1, Chat: models.Chat{ID: 1},
 			From: &models.User{ID: 7, Username: "me"}, Text: text})
 		msgs := h.tg.messages()
 		return msgs[len(msgs)-1]
@@ -167,7 +167,7 @@ func TestPRDErrorsSayWhyConfluenceRefused(t *testing.T) {
 	t.Setenv("CONFLUENCE_USERNAME", "me@yourco.com")
 	t.Setenv("CONFLUENCE_API_TOKEN", "tok")
 	say := func(text string) string {
-		h.room.onMessage(context.Background(), &models.Message{ID: 1, Chat: models.Chat{ID: 1},
+		h.ui.onMessage(context.Background(), &models.Message{ID: 1, Chat: models.Chat{ID: 1},
 			From: &models.User{ID: 7, Username: "me"}, Text: text})
 		msgs := h.tg.messages()
 		return msgs[len(msgs)-1]

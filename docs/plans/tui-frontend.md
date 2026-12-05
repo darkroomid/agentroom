@@ -83,6 +83,19 @@ Decisions this shape makes:
   room because the front end fills `From`.
 - `/menu` and `SetMyCommands` are Telegram-only. The TUI shows the same keys as a fixed bar.
 
+### As built in PR2 (supersedes the sketch above where they differ)
+
+`chat.go` holds the shape that landed. Two changes from the sketch:
+
+- No `Here` or `Bind` closures on `Inbound`. The room already passes a message ID (`replyTo`)
+  everywhere, so `Frontend` answers questions about it: `Place(msg) (project, linkable)` and
+  `Bind(msg, project)`. No command's signature changed.
+- `Frontend` gained `Menu(ctx, replyTo)` for `/menu`. A review decision's ID for Noodle is a
+  fresh value per tap (`agentroom-<unix nanos, base 36>`), not Telegram's callback ID.
+
+Doc captions are Markdown now. Telegram turns them into the same HTML as before, except a
+title with `*x*` or `_x_` in it renders as emphasis instead of literally.
+
 ## PR1: the room's own Button type
 
 - [ ] Depends on: nothing
@@ -106,7 +119,8 @@ Decisions this shape makes:
 - [ ] Change: `Room.onInbound(ctx, Inbound)` becomes the single entry point. It is today's
       onMessage after the Telegram filtering, plus onButton after the allow-list check.
       The allow-list stays in the Telegram front end, because it is a Telegram boundary.
-- [ ] Result: `grep -l 'go-telegram' *.go` lists only telegram.go, telegram_html.go and tests.
+- [ ] Result: `grep -l 'go-telegram' *.go` lists only telegram.go, topics.go, commands.go and
+      tests. (topics.go and commands.go are Telegram's own; telegram_html.go never imported it.)
 - [ ] Unit: the harness builds the room through `newTelegram(cfg, bots)` against fakeTelegram.
       Every existing test passes unchanged in what it asserts. Add one test: a fake Frontend
       that records Posts runs `/projects` and gets the same text and buttons the Telegram

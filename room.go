@@ -7,89 +7,52 @@ import (
 	"log"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
-	"unicode/utf8"
-
-	"github.com/go-telegram/bot"
-	"github.com/go-telegram/bot/models"
 )
 
 type Room struct {
 	cfg   *Config
 	state *State
 	loops *Loops
-	bots  map[string]*bot.Bot // agent -> its bot (used to send as that agent)
+	ui    Frontend
 	mu    sync.Mutex
 	locks map[string]*sync.Mutex // "agent@project" -> one Claude run at a time
-	topic map[int]int            // message ID -> the forum topic (thread ID) it is in
 	runs  sync.WaitGroup         // Claude runs in flight; shutdown waits for them
 	relay relay
 
-	forum            atomic.Bool // the group has Topics on: each project posts in its own topic
-	topicMu          sync.Mutex  // one topic creation at a time, so a project never gets two
-	plansMu          sync.Mutex  // one announcePlans at a time
-	pullMu           sync.Mutex  // one pull from Jira at a time
-	pulled           lastPull    // the latest pull's outcome, under mu
-	topicFailedUntil time.Time   // creating a topic failed; don't retry before this
-	topicWarned      bool        // the group was told once why topics can't be created
+	plansMu sync.Mutex // one announcePlans at a time
+	pullMu  sync.Mutex // one pull from Jira at a time
+	pulled  lastPull   // the latest pull's outcome, under mu
 }
 
-func NewRoom(ctx context.Context, cfg *Config) (*Room, error) {
-	r := &Room{cfg: cfg, state: LoadState(cfg.StateFile), loops: NewLoops(cfg),
-		bots: map[string]*bot.Bot{}, locks: map[string]*sync.Mutex{}}
+func NewRoom(cfg *Config, state *State, ui Frontend) *Room {
+	r := &Room{cfg: cfg, state: state, loops: NewLoops(cfg), ui: ui, locks: map[string]*sync.Mutex{}}
 	if r.state.ActiveProject() == "" && cfg.DefaultProject != "" {
 		if _, err := cfg.ProjectDir(cfg.DefaultProject); err == nil {
 			r.state.SetActive(cfg.DefaultProject)
 		}
 	}
-	for name, a := range cfg.Agents {
-		name := name
-		isListener := name == cfg.Listener
-		// Every bot polls: Telegram delivers a button tap only to the bot that SENT the
-		// message, so QA's Approve buttons arrive at the QA bot. Only the listener bot
-		// handles chat messages; the others handle button taps only.
-		handler := func(ctx context.Context, b *bot.Bot, u *models.Update) {
-			switch {
-			case u.CallbackQuery != nil:
-				r.onButton(ctx, b, u.CallbackQuery)
-			case isListener && u.Message != nil && u.Message.Text != "":
-				r.onMessage(ctx, u.Message)
-			}
-		}
-		b, err := bot.New(a.Token, bot.WithDefaultHandler(handler))
-		if err != nil {
-			return nil, fmt.Errorf("bot %s: %w", name, err)
-		}
-		r.bots[name] = b
-	}
-	return r, nil
+	return r
 }
 
-// Listen long-polls every bot and watches the outbox. The listener (Group Privacy Mode OFF)
-// reads the group; the others only receive taps on buttons they sent. On shutdown the
-// cancelled context kills running Claude calls; Listen returns once they're gone. Noodle
-// loops keep running and are picked up again on the next start.
+// Listen runs the front end and watches the outbox. On shutdown the cancelled context kills
+// running Claude calls; Listen returns once they're gone. Noodle loops keep running and are
+// picked up again on the next start.
 func (r *Room) Listen(ctx context.Context) {
-	r.detectForum(ctx)
 	r.runs.Add(1) // the watcher starts handoffs, so the wait below covers it too
 	go func() {
 		defer r.runs.Done()
-		r.WatchOutbox(ctx) // messages written by Noodle agents -> Telegram
+		r.WatchOutbox(ctx) // messages written by Noodle agents -> the chat
 	}()
 	r.runs.Add(1)
 	go func() {
 		defer r.runs.Done()
 		r.pullOnSchedule(ctx) // items from Jira, when sources.yaml says how often
 	}()
-	for name, b := range r.bots {
-		if name != r.cfg.Listener {
-			go b.Start(ctx)
-		}
-	}
-	r.bots[r.cfg.Listener].Start(ctx)
+	r.ui.Run(ctx, r.onInbound)
 	r.runs.Wait()
 }
 
@@ -106,59 +69,52 @@ func (r *Room) lock(agent, project string) *sync.Mutex {
 // #tag anywhere in a message targets a project for just that message: "/pm #kebun add …"
 var projectTag = regexp.MustCompile(`(?:^|\s)#([A-Za-z0-9][A-Za-z0-9._-]{0,62})\b`)
 
-func (r *Room) onMessage(ctx context.Context, m *models.Message) {
-	if m.Chat.ID != r.cfg.ChatID || m.From == nil || m.From.IsBot || !r.cfg.Allowed(m.From.ID) {
+// onInbound runs what a person did: a tap, or a message.
+func (r *Room) onInbound(ctx context.Context, in Inbound) {
+	if in.Tap != "" {
+		r.onButton(ctx, in)
 		return
 	}
-	if m.IsTopicMessage {
-		r.forum.Store(true)
-		r.noteTopic(m.ID, m.MessageThreadID)
-		r.learnTopic(m)
-	}
-	text := strings.TrimSpace(m.Text)
-	if c, ok := menuCommand(text); ok { // a key of the bottom keyboard
-		text = c
-	}
-	if r.command(ctx, text, m.ID) {
+	r.onMessage(ctx, in)
+}
+
+func (r *Room) onMessage(ctx context.Context, in Inbound) {
+	text := in.Text
+	if r.command(ctx, text, in.Msg) {
 		return
 	}
 
-	project := r.projectHere(m.ID)
+	project := r.projectHere(in.Msg)
 	if mt := projectTag.FindStringSubmatch(text); mt != nil {
 		if _, err := r.cfg.ProjectDir(mt[1]); err == nil {
 			project = mt[1]
 		}
 	}
 
-	// In a forum group every topic message replies to the topic's first message. That's no reply.
-	reply := m.ReplyToMessage
-	if m.IsTopicMessage && reply != nil && reply.ID == m.MessageThreadID {
-		reply = nil
-	}
 	entry := text
-	if reply != nil && reply.From != nil {
-		quoted := []rune(reply.Text)
+	if q := in.Quote; q != nil {
+		quoted := []rune(q.Text)
 		if len(quoted) > 300 {
 			quoted = append(quoted[:300], '…')
 		}
-		entry = fmt.Sprintf("(replying to %s: %q) %s", r.sender(reply.From), string(quoted), text)
+		entry = fmt.Sprintf("(replying to %s: %q) %s", q.From, string(quoted), text)
 	}
 	if project != "" {
-		r.state.Append(project, r.sender(m.From), entry)
+		r.state.Append(project, in.From, entry)
 	}
 
-	agent := r.route(text, reply)
+	agent := r.route(text, in.Quote)
 	if agent == "" {
 		return // just context for later; nobody was addressed
 	}
 	if project == "" {
-		r.say(ctx, "Which project? Use /projects to list them and /use <name> to pick one.", m.ID)
+		r.say(ctx, "Which project? Use /projects to list them and /use <name> to pick one.", in.Msg)
 		return
 	}
 	r.runs.Add(1)
 	go func() {
 		defer r.runs.Done()
-		r.runAgent(ctx, agent, project, m.ID, caller{chain: m.ID})
+		r.runAgent(ctx, agent, project, in.Msg, caller{chain: in.Msg})
 	}()
 }
 
@@ -191,7 +147,7 @@ func (r *Room) command(ctx context.Context, text string, replyTo int) bool {
 	case "/reset":
 		r.resetCmd(ctx, arg, text, replyTo)
 	case "/menu", "/start":
-		r.showMenu(ctx, replyTo)
+		r.ui.Menu(ctx, replyTo)
 	default:
 		return false
 	}
@@ -275,13 +231,13 @@ func (r *Room) listProjects(ctx context.Context, replyTo int) {
 // where answers /where: the project of the topic it was asked in, else the active project.
 func (r *Room) where(ctx context.Context, msg int) {
 	active := orNone(r.state.ActiveProject())
-	thread := r.threadOf(msg)
+	linked, linkable := r.ui.Place(msg)
 	here := r.projectHere(msg)
 	var text string
 	switch {
-	case thread == 0:
+	case !linkable:
 		text = "📂 Active project: " + active
-	case r.state.TopicProject(thread) == "":
+	case linked == "":
 		text = "📂 This topic isn't linked to a project, so the active project applies: " + active +
 			"\n/use <project> here links it."
 	case here == r.state.ActiveProject():
@@ -310,8 +266,8 @@ func (r *Room) useProject(ctx context.Context, name string, replyTo int) {
 		r.say(ctx, "❌ "+err.Error(), replyTo)
 		return
 	}
-	if thread := r.threadOf(replyTo); thread != 0 {
-		r.state.SetTopic(name, thread)
+	if _, linkable := r.ui.Place(replyTo); linkable {
+		r.ui.Bind(replyTo, name)
 		r.say(ctx, "📌 This topic is now "+name+". Its posts come here, and messages here are about it.", replyTo)
 		return
 	}
@@ -376,7 +332,7 @@ func (r *Room) noodleCmd(ctx context.Context, arg string, replyTo int) {
 // message this replies to, else the default agent. A reply to a person addresses nobody.
 // Commands are checked first because Telegram appends the listener bot's @username to a
 // command tapped from the "/" menu ("/eng@pm_bot").
-func (r *Room) route(text string, reply *models.Message) string {
+func (r *Room) route(text string, quote *Quote) string {
 	cmd, _ := splitCommand(strings.ToLower(text))
 	for name, a := range r.cfg.Agents {
 		if a.Command != "" && cmd == "/"+a.Command {
@@ -388,8 +344,8 @@ func (r *Room) route(text string, reply *models.Message) string {
 			return name
 		}
 	}
-	if reply != nil && reply.From != nil {
-		return r.agentByID(reply.From.ID)
+	if quote != nil {
+		return quote.Agent
 	}
 	return r.cfg.DefaultAgent
 }
@@ -398,25 +354,15 @@ func mentions(text string, a *AgentConfig) bool {
 	return a.Username != "" && strings.Contains(strings.ToLower(text), "@"+strings.ToLower(a.Username))
 }
 
-func (r *Room) agentByID(id int64) string {
-	for name, a := range r.cfg.Agents {
-		if a.ID == id {
-			return name
+// projectHere is the project a message is about by where it was written: the project its
+// place (a forum topic) is linked to, else the active project.
+func (r *Room) projectHere(msg int) string {
+	if p, _ := r.ui.Place(msg); p != "" {
+		if _, err := r.cfg.ProjectDir(p); err == nil {
+			return p
 		}
 	}
-	return ""
-}
-
-// sender is how the transcript names a message's author: an agent's name for its bot,
-// else @username, else the first name.
-func (r *Room) sender(u *models.User) string {
-	if agent := r.agentByID(u.ID); agent != "" {
-		return agent
-	}
-	if u.Username == "" {
-		return u.FirstName
-	}
-	return "@" + u.Username
+	return r.state.ActiveProject()
 }
 
 func (r *Room) runAgent(ctx context.Context, agent, project string, replyTo int, by caller) {
@@ -429,7 +375,7 @@ func (r *Room) runAgent(ctx context.Context, agent, project string, replyTo int,
 	}
 	defer lock.Unlock()
 
-	stopTyping := r.typing(ctx, agent, r.threadOf(replyTo))
+	stopTyping := r.ui.Typing(ctx, agent, replyTo)
 	defer stopTyping()
 
 	a := r.cfg.Agents[agent]
@@ -489,15 +435,15 @@ func (r *Room) say(ctx context.Context, text string, replyTo int) {
 	r.Send(ctx, r.cfg.Listener, text, nil, replyTo)
 }
 
-// Post sends a message as an agent, tagged with its project (in the project's topic, if the
-// group has Topics), and records it in the transcript once Telegram accepted it. Its text is
-// Markdown, shown formatted. It returns the ID of the first message it sent.
+// Post sends a message as an agent, tagged with its project, and records it in the transcript
+// once the front end took it. Its text is Markdown, shown formatted. It returns the ID of the
+// first message it sent.
 func (r *Room) Post(ctx context.Context, agent, project, text string, buttons [][]Button, replyTo int) (int, error) {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return 0, nil
 	}
-	id, err := r.postIn(ctx, agent, project, text, buttons, replyTo)
+	id, err := r.ui.Post(ctx, Post{As: agent, Project: project, Text: text, Markdown: true, Buttons: buttons, ReplyTo: replyTo})
 	if err != nil {
 		return 0, err
 	}
@@ -505,152 +451,38 @@ func (r *Room) Post(ctx context.Context, agent, project, text string, buttons []
 	return id, nil
 }
 
-// Send splits long text (Telegram's limit is 4096 chars) and attaches buttons to the last
-// chunk. It stops at the first chunk Telegram rejects and returns that error. On success it
-// returns the first chunk's message ID, which is what a reply to this post points at.
-// A reply to a message in a forum topic goes to that topic.
+// Send sends plain text as agent, next to the message it replies to, and records nothing.
 func (r *Room) Send(ctx context.Context, agent, text string, buttons [][]Button, replyTo int) (int, error) {
-	return r.sendIn(ctx, agent, r.threadOf(replyTo), outgoing{text: text}, buttons, replyTo)
-}
-
-// outgoing is a message to send: plain text, or Markdown that goes out as Telegram HTML.
-type outgoing struct {
-	tag      string // plain text before the first piece, such as "[project] "
-	text     string
-	markdown bool
-}
-
-// piece is one Telegram message of an outgoing one. A piece in HTML keeps its plain text, which
-// is sent instead if Telegram can't parse the HTML.
-type piece struct {
-	text, plain string
-	html        bool
-}
-
-func (o outgoing) pieces() []piece {
-	if !o.markdown {
-		var out []piece
-		for _, c := range split(o.tag+o.text, 3900) {
-			out = append(out, piece{text: c, plain: c})
-		}
-		return out
-	}
-	var out []piece
-	for i, md := range splitMarkdown(o.text, 3500) { // HTML only grows what Telegram counts by a little
-		tag := ""
-		if i == 0 {
-			tag = o.tag
-		}
-		h := toTelegramHTML(md)
-		out = append(out, piece{text: esc(tag) + h, plain: tag + md, html: h != ""})
-		if h == "" {
-			out[len(out)-1].text = tag + md
-		}
-	}
-	return out
-}
-
-// sendIn sends o into forum topic topic (0 for General).
-func (r *Room) sendIn(ctx context.Context, agent string, topic int, o outgoing, buttons [][]Button, replyTo int) (int, error) {
-	b := r.bots[agent]
-	if b == nil {
-		b, agent = r.bots[r.cfg.Listener], r.cfg.Listener
-	}
-	chunks := o.pieces()
-	first := 0
-	for i, c := range chunks {
-		p := &bot.SendMessageParams{ChatID: r.cfg.ChatID, Text: c.text, MessageThreadID: topic}
-		if c.html {
-			p.ParseMode = models.ParseModeHTML
-		}
-		if i == 0 && replyTo != 0 {
-			p.ReplyParameters = &models.ReplyParameters{MessageID: replyTo, AllowSendingWithoutReply: true}
-		}
-		if i == len(chunks)-1 && len(buttons) > 0 {
-			p.ReplyMarkup = inlineKeyboard(buttons)
-		}
-		msg, err := b.SendMessage(ctx, p)
-		if err != nil && c.html && strings.Contains(err.Error(), "can't parse entities") {
-			log.Printf("send as %s: Telegram refused the HTML (%v); sending it as plain text", agent, err)
-			p.Text, p.ParseMode = c.plain, ""
-			msg, err = b.SendMessage(ctx, p)
-		}
-		if err != nil {
-			log.Printf("send as %s: %v", agent, err)
-			return 0, err
-		}
-		if i == 0 {
-			first = msg.ID
-		}
-		if topic != 0 {
-			r.noteTopic(msg.ID, topic)
-		}
-	}
-	return first, nil
-}
-
-// noteTopic remembers which forum topic a message is in, so a reply to it can go there.
-// Past 5000 messages it forgets them all and starts over.
-func (r *Room) noteTopic(msg, topic int) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.topic == nil || len(r.topic) >= 5000 {
-		r.topic = map[int]int{}
-	}
-	r.topic[msg] = topic
-}
-
-func (r *Room) typing(ctx context.Context, agent string, thread int) func() {
-	ctx, cancel := context.WithCancel(ctx)
-	go func() {
-		t := time.NewTicker(4 * time.Second)
-		defer t.Stop()
-		for {
-			_, _ = r.bots[agent].SendChatAction(ctx, &bot.SendChatActionParams{
-				ChatID: r.cfg.ChatID, MessageThreadID: thread, Action: models.ChatActionTyping})
-			select {
-			case <-ctx.Done():
-				return
-			case <-t.C:
-			}
-		}
-	}()
-	return cancel
+	return r.ui.Post(ctx, Post{As: agent, Text: text, Buttons: buttons, ReplyTo: replyTo})
 }
 
 var safeID = regexp.MustCompile(`^[A-Za-z0-9._-]{1,40}$`)
 
 // Button data is "approve:<project>:<order-id>" (the outbox watcher adds the project).
 // Telegram limits callback data to 64 bytes, so both parts are length-capped.
-// receiver is the bot the tap was delivered to; only it may answer the callback.
-func (r *Room) onButton(ctx context.Context, receiver *bot.Bot, q *models.CallbackQuery) {
-	if !r.cfg.Allowed(q.From.ID) {
-		_, _ = receiver.AnswerCallbackQuery(ctx, &bot.AnswerCallbackQueryParams{
-			CallbackQueryID: q.ID, Text: "You're not allowed to do that."})
-		return
-	}
-	parts := strings.SplitN(q.Data, ":", 3)
+func (r *Room) onButton(ctx context.Context, in Inbound) {
+	parts := strings.SplitN(in.Tap, ":", 3)
 	if len(parts) != 3 || !safeID.MatchString(parts[2]) {
 		return
 	}
 	action, project, id := parts[0], parts[1], parts[2]
 	if action == "run" {
-		r.onTap(ctx, receiver, q, project, id)
+		r.onTap(ctx, in, project, id)
 		return
 	}
 	dir, err := r.cfg.ProjectDir(project)
 	if err != nil {
 		return
 	}
-	who := "@" + q.From.Username
+	who := in.From
 	switch action {
 	case "doc":
-		r.onDocButton(ctx, receiver, q, project, id)
+		r.onDocButton(ctx, in, project, id)
 		return
 	case "plan-ok", "plan-no":
-		_, _ = receiver.AnswerCallbackQuery(ctx, &bot.AnswerCallbackQueryParams{CallbackQueryID: q.ID})
+		in.Answer("")
 		if r.onPlanButton(ctx, action, project, id, who) {
-			r.clearButtons(ctx, receiver, q)
+			in.Clear()
 		}
 		return
 	case "approve", "reject":
@@ -660,23 +492,22 @@ func (r *Room) onButton(ctx context.Context, receiver *bot.Bot, q *models.Callba
 	// The card was posted for a stage Noodle held for review. Once it isn't held any more
 	// (decided, by this card or another way), the card is stale: say so to the tapper only.
 	if !reviewPending(dir, id) {
-		_, _ = receiver.AnswerCallbackQuery(ctx, &bot.AnswerCallbackQueryParams{
-			CallbackQueryID: q.ID, Text: "Nothing of order " + id + " is waiting for review any more."})
-		r.clearButtons(ctx, receiver, q)
+		in.Answer("Nothing of order " + id + " is waiting for review any more.")
+		in.Clear()
 		return
 	}
-	_, _ = receiver.AnswerCallbackQuery(ctx, &bot.AnswerCallbackQueryParams{CallbackQueryID: q.ID})
+	in.Answer("")
 
 	noodleAction, done := "merge", "✅ "+id+" approved by "+who+". Noodle is merging it."
 	if action == "reject" {
 		noodleAction, done = "reject", "🗑 "+id+" rejected by "+who+"."
 	}
-	// The tap's own ID makes each decision unique, so a double tap can't merge twice:
+	// A fresh ID per tap makes each decision unique, so a double tap can't merge twice:
 	// the second one finds no pending review and says so.
 	r.runs.Add(1)
 	go func() { // waiting for Noodle's ack can take a while; don't hold up other taps
 		defer r.runs.Done()
-		err := r.loops.Review(ctx, project, noodleAction, id, "agentroom-"+q.ID)
+		err := r.loops.Review(ctx, project, noodleAction, id, "agentroom-"+strconv.FormatInt(time.Now().UnixNano(), 36))
 		switch {
 		case errors.Is(err, errNoAck):
 			r.Post(ctx, "qa", project, fmt.Sprintf("⚠️ Sent %s of %s to Noodle, but it hasn't confirmed after %v. Check `noodle status`.", action, id, ackTimeout), nil, 0)
@@ -684,21 +515,9 @@ func (r *Room) onButton(ctx context.Context, receiver *bot.Bot, q *models.Callba
 			r.Post(ctx, "qa", project, fmt.Sprintf("❌ %s of %s failed: %s", action, id, tail(err.Error(), 300)), nil, 0)
 		default:
 			r.Post(ctx, "qa", project, done, nil, 0)
-			r.clearButtons(ctx, receiver, q)
+			in.Clear()
 		}
 	}()
-}
-
-// clearButtons removes the buttons from the message q was tapped on, once its decision is made.
-// The message itself stays. Failing only leaves stale buttons, which explain themselves.
-func (r *Room) clearButtons(ctx context.Context, receiver *bot.Bot, q *models.CallbackQuery) {
-	if q.Message.Message == nil {
-		return
-	}
-	if _, err := receiver.EditMessageReplyMarkup(ctx, &bot.EditMessageReplyMarkupParams{
-		ChatID: q.Message.Message.Chat.ID, MessageID: q.Message.Message.ID}); err != nil {
-		log.Printf("clear buttons on message %d: %v", q.Message.Message.ID, err)
-	}
 }
 
 func orNone(s string) string {
@@ -706,20 +525,4 @@ func orNone(s string) string {
 		return "(none) · use /use <name>"
 	}
 	return s
-}
-
-func split(s string, n int) []string {
-	var out []string
-	for len(s) > n {
-		cut := strings.LastIndex(s[:n], "\n")
-		if cut < n/2 {
-			cut = n
-			for cut > 0 && !utf8.RuneStart(s[cut]) { // never cut inside a character
-				cut--
-			}
-		}
-		out = append(out, s[:cut])
-		s = strings.TrimLeft(s[cut:], "\n")
-	}
-	return append(out, s)
 }

@@ -17,7 +17,7 @@ func specHarness(t *testing.T) (*harness, string) {
 	h.room.cfg.AllowedUsers = []int64{7}
 	h.room.cfg.Agents[specAgent] = &AgentConfig{Name: specAgent, ID: 101, Username: "eng_bot",
 		PromptFile: filepath.Join(h.bin, "role.md")}
-	h.room.bots[specAgent] = h.room.bots["product"]
+	h.ui.bots[specAgent] = h.ui.bots["product"]
 	os.WriteFile(filepath.Join(h.bin, "reply."+specAgent), []byte("Spec written: one new column."), 0o644)
 	items := seedItems(t, h.room.cfg.WorkspaceRoot,
 		seed{title: "Built", kind: "feature", done: []string{"proj"}},
@@ -92,7 +92,7 @@ func TestANewPlanGetsItsTechSpecBeforeItsCard(t *testing.T) {
 	}
 
 	// Change: the revised plan gets its spec redone before its new card.
-	h.room.onButton(ctx, h.room.bots["product"], &models.CallbackQuery{ID: "c1",
+	h.ui.onButton(ctx, h.ui.bots["product"], &models.CallbackQuery{ID: "c1",
 		From: models.User{ID: 7, Username: "me"}, Data: "plan-no:proj:3"})
 	if readLines(h.room.specRequestedPath())["3"] {
 		t.Error("Change left plan 3's spec marked as requested")
@@ -103,7 +103,7 @@ func TestANewPlanGetsItsTechSpecBeforeItsCard(t *testing.T) {
 	if card := cardFor(h.tg.messages(), "3"); !strings.Contains(card, "⚠️ TRD ✓ · TSD ✗ · /spec 3") {
 		t.Errorf("card with only a TRD:\n%s", card)
 	}
-	h.room.onButton(ctx, h.room.bots["product"], &models.CallbackQuery{ID: "c2",
+	h.ui.onButton(ctx, h.ui.bots["product"], &models.CallbackQuery{ID: "c2",
 		From: models.User{ID: 7, Username: "me"}, Data: "plan-no:proj:3"})
 	writeSpec(t, dir, "# TRD: #3 Return IDs\n\n## Compatibility\nAdditive field.\n", "# TSD: #3 Return IDs\n\n## Design\nAdd `id`.\n")
 	h.room.announcePlans(ctx)
@@ -132,7 +132,7 @@ func TestSpecCommandAsksTheEngineerAndRepostsTheCard(t *testing.T) {
 	ctx := context.Background()
 	say := func(text string) []string {
 		before := len(h.tg.messages())
-		h.room.onMessage(ctx, &models.Message{ID: 1, Chat: models.Chat{ID: 1},
+		h.ui.onMessage(ctx, &models.Message{ID: 1, Chat: models.Chat{ID: 1},
 			From: &models.User{ID: 7, Username: "me"}, Text: text})
 		h.room.runs.Wait()
 		return h.tg.messages()[before:]

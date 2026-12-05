@@ -160,6 +160,7 @@ printf '{"result":"%s","session_id":"fresh-1","is_error":false}\n' "$answer"
 
 type harness struct {
 	room    *Room
+	ui      *telegram // the room's front end, talking to tg
 	tg      *fakeTelegram
 	project string
 	bin     string // folder holding the fake claude, its mode file and prompts.log
@@ -189,9 +190,11 @@ func newHarness(t *testing.T) *harness {
 	}
 	cfg := &Config{ChatID: 1, WorkspaceRoot: root, Listener: "product", ClaudeBin: filepath.Join(bin, "claude"),
 		TimeoutMin: 1, Agents: map[string]*AgentConfig{"product": {Name: "product", ID: 100, Username: "pm_bot", PromptFile: prompt}}}
-	room := &Room{cfg: cfg, state: LoadState(filepath.Join(bin, "state.json")), loops: NewLoops(cfg),
-		bots: map[string]*bot.Bot{"product": b}, locks: map[string]*sync.Mutex{}}
-	return &harness{room: room, tg: tg, project: "proj", bin: bin}
+	state := LoadState(filepath.Join(bin, "state.json"))
+	ui := &telegram{cfg: cfg, state: state, bots: map[string]*bot.Bot{"product": b}}
+	room := NewRoom(cfg, state, ui)
+	ui.in = room.onInbound
+	return &harness{room: room, ui: ui, tg: tg, project: "proj", bin: bin}
 }
 
 func (h *harness) setMode(m string) { os.WriteFile(filepath.Join(h.bin, "mode"), []byte(m), 0o644) }
@@ -210,7 +213,7 @@ func (h *harness) turns() []string {
 func (h *harness) addAgent(a *AgentConfig) {
 	a.PromptFile = h.room.cfg.Agents["product"].PromptFile
 	h.room.cfg.Agents[a.Name] = a
-	h.room.bots[a.Name] = h.room.bots["product"]
+	h.ui.bots[a.Name] = h.ui.bots["product"]
 }
 
 // replyAs makes the fake claude answer with text whenever it runs as agent.
@@ -494,13 +497,13 @@ func TestResetOnlyResetsTheNamedAgent(t *testing.T) {
 	h.room.cfg.AllowedUsers = []int64{7}
 	for _, name := range []string{"ops", "devops"} {
 		h.room.cfg.Agents[name] = &AgentConfig{Name: name}
-		h.room.bots[name] = h.room.bots["product"]
+		h.ui.bots[name] = h.ui.bots["product"]
 	}
 	h.room.state.SetActive(h.project)
 	h.room.state.SetSession("ops", h.project, "keep-me")
 	h.room.state.SetSession("devops", h.project, "reset-me")
 	say := func(text string) {
-		h.room.onMessage(context.Background(), &models.Message{ID: 1, Chat: models.Chat{ID: 1},
+		h.ui.onMessage(context.Background(), &models.Message{ID: 1, Chat: models.Chat{ID: 1},
 			From: &models.User{ID: 7, Username: "me"}, Text: text})
 	}
 
@@ -619,7 +622,7 @@ func TestApproveAndRejectButtonsReportNoodlesVerdict(t *testing.T) {
 		`{"order_id":"ord-ok","task_key":"execute","session_id":"s1"},` +
 		`{"order_id":"ord-gone","task_key":"execute","session_id":"s2"}]}`})
 	tap := func(id, data string, msg int) {
-		h.room.onButton(context.Background(), h.room.bots["product"],
+		h.ui.onButton(context.Background(), h.ui.bots["product"],
 			&models.CallbackQuery{ID: id, From: models.User{ID: 7, Username: "me"}, Data: data,
 				Message: models.MaybeInaccessibleMessage{Message: &models.Message{ID: msg, Chat: models.Chat{ID: 1}}}})
 	}
@@ -1077,7 +1080,7 @@ func TestPlanApprovalFlow(t *testing.T) {
 		return out
 	}
 	tap := func(data string) {
-		h.room.onButton(ctx, h.room.bots["product"], &models.CallbackQuery{ID: "cb", From: models.User{ID: 7, Username: "me"}, Data: data})
+		h.ui.onButton(ctx, h.ui.bots["product"], &models.CallbackQuery{ID: "cb", From: models.User{ID: 7, Username: "me"}, Data: data})
 	}
 	syncIDs := func() string {
 		var out strings.Builder
@@ -1341,7 +1344,7 @@ func TestStartupRegistersTheCommandMenu(t *testing.T) {
 		"silent":   {Name: "silent"}, // no command: not in the menu
 	}
 
-	h.room.RegisterCommands(context.Background())
+	h.ui.registerCommands(context.Background())
 
 	if len(h.tg.myCommands) != 1 {
 		t.Fatalf("setMyCommands calls = %d, want 1", len(h.tg.myCommands))
@@ -1383,7 +1386,7 @@ func TestStartupRegistersTheCommandMenu(t *testing.T) {
 func TestFailedCommandMenuDoesNotStopAgentroom(t *testing.T) {
 	h := newHarness(t)
 	h.tg.setFailing(true)
-	h.room.RegisterCommands(context.Background()) // must log and return, not panic or exit
+	h.ui.registerCommands(context.Background()) // must log and return, not panic or exit
 	h.tg.setFailing(false)
 	if _, err := h.room.Send(context.Background(), "product", "still here", nil, 0); err != nil {
 		t.Fatalf("room unusable after setMyCommands failed: %v", err)
@@ -1428,7 +1431,7 @@ func TestCommandBeatsMentionWhenRouting(t *testing.T) {
 	}
 	for _, c := range replies {
 		for i := 0; i < 200; i++ {
-			if got := h.room.route(c.text, c.reply); got != c.want {
+			if got := h.room.route(c.text, h.ui.quote(c.reply)); got != c.want {
 				t.Fatalf("route(%q) replying to %d = %q on try %d, want %q", c.text, c.reply.From.ID, got, i, c.want)
 			}
 		}
@@ -1442,7 +1445,7 @@ func TestTodosCommandShowsTheBacklog(t *testing.T) {
 	os.Mkdir(filepath.Join(ws, "other"), 0o755)
 	os.Mkdir(filepath.Join(ws, "third"), 0o755)
 	say := func(text string) string {
-		h.room.onMessage(context.Background(), &models.Message{ID: 1, Chat: models.Chat{ID: 1},
+		h.ui.onMessage(context.Background(), &models.Message{ID: 1, Chat: models.Chat{ID: 1},
 			From: &models.User{ID: 7, Username: "me"}, Text: text})
 		msgs := h.tg.messages()
 		if len(msgs) == 0 {
@@ -1503,7 +1506,7 @@ func TestReplyToAnAgentAddressesIt(t *testing.T) {
 	h.addAgent(&AgentConfig{Name: "engineer", ID: 200, Username: "eng_bot"})
 	h.room.state.SetActive(h.project)
 	say := func(text string, replyTo *models.Message) {
-		h.room.onMessage(context.Background(), &models.Message{ID: 2, Chat: models.Chat{ID: 1},
+		h.ui.onMessage(context.Background(), &models.Message{ID: 2, Chat: models.Chat{ID: 1},
 			From: &models.User{ID: 7, Username: "me"}, Text: text, ReplyToMessage: replyTo})
 		h.room.runs.Wait()
 	}
@@ -1537,7 +1540,7 @@ func TestTopicMessagesAreNotReplies(t *testing.T) {
 	topicStart := &models.Message{ID: 50, From: &models.User{ID: 8, Username: "bob"},
 		ForumTopicCreated: &models.ForumTopicCreated{Name: "cache"}}
 	say := func(text string, replyTo *models.Message) {
-		h.room.onMessage(context.Background(), &models.Message{ID: 60, Chat: models.Chat{ID: 1, IsForum: true},
+		h.ui.onMessage(context.Background(), &models.Message{ID: 60, Chat: models.Chat{ID: 1, IsForum: true},
 			From: &models.User{ID: 7, Username: "me"}, Text: text, MessageThreadID: 50, IsTopicMessage: true,
 			ReplyToMessage: replyTo})
 		h.room.runs.Wait()
@@ -1653,7 +1656,7 @@ func TestDuplicateHandoffIsDroppedWithinItsChain(t *testing.T) {
 	h.addAgent(&AgentConfig{Name: "engineer", ID: 200, Username: "eng_bot"})
 	h.replyAs("product", "@eng_bot is the cache stale?")
 	ask := func(id int) {
-		h.room.onMessage(context.Background(), &models.Message{ID: id, Chat: models.Chat{ID: 1},
+		h.ui.onMessage(context.Background(), &models.Message{ID: id, Chat: models.Chat{ID: 1},
 			From: &models.User{ID: 7, Username: "me"}, Text: "ask eng about the cache"})
 		h.room.runs.Wait()
 	}
@@ -2030,7 +2033,7 @@ func TestAnswersStayInTheTopicTheyWereAskedIn(t *testing.T) {
 	h.addAgent(&AgentConfig{Name: "engineer", ID: 200, Username: "eng_bot"})
 	h.replyAs("product", "@eng_bot is the cache stale?")
 
-	h.room.onMessage(context.Background(), &models.Message{ID: 60, Chat: models.Chat{ID: 1, IsForum: true},
+	h.ui.onMessage(context.Background(), &models.Message{ID: 60, Chat: models.Chat{ID: 1, IsForum: true},
 		From: &models.User{ID: 7, Username: "me"}, Text: "check the cache", MessageThreadID: 50, IsTopicMessage: true,
 		ReplyToMessage: &models.Message{ID: 50, From: &models.User{ID: 8, Username: "bob"}}})
 	h.room.runs.Wait()
