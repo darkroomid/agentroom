@@ -989,6 +989,7 @@ and Esc takes you back.
 | 1 … 9 | Tap a button of the message whose buttons are numbered: the newest one with buttons, unless you moved the numbers |
 | Tab, Shift+Tab | Move the numbers to an older or a newer message with buttons |
 | o | Open the room's newest doc file with `xdg-open` or `open` |
+| t, p, b, a, w, c | The `/menu` keys: send `/todos`, `/plans`, `/noodle`, `/projects`, `/where` or `/prd` into the open room |
 | / | Write a command. The line starts with `/` |
 | r | Read the project folders again and redraw the screen |
 | ? | Show the keys in the open room |
@@ -1002,7 +1003,6 @@ and Esc takes you back.
 
 | Key anywhere | Does |
 |---|---|
-| F1 … F6 | The `/menu` keys: Todos, Plans, Noodle, Projects, Where, PRDs |
 | PgUp, PgDn | Scroll the room |
 | Ctrl+C | Stop agentroom |
 
@@ -1040,7 +1040,8 @@ Some things differ from Telegram:
 
 ## 11. Using it from Telegram
 
-The commands work the same in the terminal UI (10.4), where F1 to F6 stand in for the `/menu` keys.
+The commands work the same in the terminal UI (10.4), where t, p, b, a, w and c in the room list
+stand in for the `/menu` keys.
 There, `/use` picks a private chat's or a group's project instead of the active project.
 
 ### Commands
@@ -1048,9 +1049,9 @@ There, `/use` picks a private chat's or a group's project instead of the active 
 | Command | Does |
 |---|---|
 | `/menu` | Put the command keys at the bottom of the chat (see Buttons below) |
-| `/projects` | List projects (▶ = active, shows which have Noodle running) |
+| `/projects` | List projects and which have Noodle running. ▶ marks the active project in Telegram and the room's project in the terminal UI |
 | `/use <name>` | Switch active project. Inside a topic: link that topic to `<name>` |
-| `/where` | Show active project |
+| `/where` | Show the active project in Telegram and the room's project in the terminal UI |
 | `/new <name>` | Create folder + `git init`, switch to it |
 | `/noodle start` · `/noodle stop [name]` | Run/stop the Noodle loop for a project |
 | `/todos [name]` | The workspace backlog, or one project's, grouped as awaiting approval, queued and done |
