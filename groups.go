@@ -52,8 +52,8 @@ func (s *State) SetMembers(group string, agents []string) {
 }
 
 // MoveGroup renames group from to to: its members, its project, its agents' sessions and read
-// marks, and its transcript lines. With to "", it deletes them all. A deleted line keeps its place, emptied, so
-// the read marks of other rooms still point at the right line.
+// marks, and its transcript lines. With to "", it deletes them all. A deleted line keeps its
+// place, emptied, so the read marks of other rooms still point at the right line.
 func (s *State) MoveGroup(from, to string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
