@@ -7,8 +7,9 @@ import (
 	"strings"
 )
 
-// A group is a named room of agents the person invited. Like a DM, it works in the workspace.
-// Only a front end with rooms besides projects' has groups: the terminal's.
+// A group is a named room of agents the person invited. Like a DM, it works in the workspace,
+// or in the project /use picked for it. Only a front end with rooms besides projects' has
+// groups: the terminal's.
 
 // rooms is a front end with DMs and groups.
 type rooms interface {
@@ -50,8 +51,8 @@ func (s *State) SetMembers(group string, agents []string) {
 	s.save()
 }
 
-// MoveGroup renames group from to to: its members, its agents' sessions and read marks, and its
-// transcript lines. With to "", it deletes them all. A deleted line keeps its place, emptied, so
+// MoveGroup renames group from to to: its members, its project, its agents' sessions and read
+// marks, and its transcript lines. With to "", it deletes them all. A deleted line keeps its place, emptied, so
 // the read marks of other rooms still point at the right line.
 func (s *State) MoveGroup(from, to string) {
 	s.mu.Lock()
@@ -62,6 +63,10 @@ func (s *State) MoveGroup(from, to string) {
 		s.Groups[to] = s.Groups[from]
 	}
 	delete(s.Groups, from)
+	if project, ok := s.Rooms[fromKey]; ok && to != "" {
+		s.Rooms[toKey] = project
+	}
+	delete(s.Rooms, fromKey)
 	rekey(s.Sessions, fromKey, toKey)
 	rekey(s.LastSeen, fromKey, toKey)
 	for i, e := range s.Log {
@@ -73,6 +78,33 @@ func (s *State) MoveGroup(from, to string) {
 			s.Log[i].Project = toKey
 		}
 	}
+	s.save()
+}
+
+// RoomProject is the project a DM's or a group's room works in, "" for the workspace.
+func (s *State) RoomProject(room string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.Rooms[room]
+}
+
+// SetRoomProject makes a DM's or a group's room work in project, "" for the workspace. When that
+// changes, the room's sessions go: Claude Code keeps a session per folder, so none would resume
+// in the new one. The transcript and read marks stay, so the next turn still reads what's new.
+func (s *State) SetRoomProject(room, project string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.Rooms[room] == project {
+		return
+	}
+	if s.Rooms == nil {
+		s.Rooms = map[string]string{}
+	}
+	s.Rooms[room] = project
+	if project == "" {
+		delete(s.Rooms, room)
+	}
+	rekey(s.Sessions, room, "")
 	s.save()
 }
 

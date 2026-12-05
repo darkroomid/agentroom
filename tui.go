@@ -203,15 +203,31 @@ func (t *tui) Typing(ctx context.Context, agent string, near int) func() {
 	}
 }
 
-// Place is the project of the pane msg is in, "" for a DM's or a group's. A project's pane is
-// its project already; none is linked.
+// Place is the project of the room msg is in. A project's room is its project, and can't be
+// linked to another. A DM or a group works in the project /use linked it to, "" for the workspace.
 func (t *tui) Place(msg int) (string, bool) {
+	pane := t.paneOf(msg)
+	if parseChat(pane).Kind == ProjectChat {
+		return pane, false
+	}
+	return t.state.RoomProject(pane), true
+}
+
+// Bind makes the DM or the group msg is in work in project, "" for the workspace.
+func (t *tui) Bind(msg int, project string) {
+	if pane := t.paneOf(msg); parseChat(pane).Kind != ProjectChat {
+		t.state.SetRoomProject(pane, project)
+	}
+}
+
+// paneOf is the room message msg is in, "" for an unknown message.
+func (t *tui) paneOf(msg int) string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if m := t.byID[msg]; m != nil && parseChat(m.pane).Kind == ProjectChat {
-		return m.pane, false
+	if m := t.byID[msg]; m != nil {
+		return m.pane
 	}
-	return "", false
+	return ""
 }
 
 // Move moves pane from's messages, and how many were seen, to pane to, which opens if from
@@ -249,8 +265,6 @@ func (t *tui) Move(from, to string) {
 	t.mu.Unlock()
 	t.notify()
 }
-
-func (t *tui) Bind(int, string) {}
 
 func (t *tui) Menu(ctx context.Context, replyTo int) {
 	var keys []string

@@ -18,9 +18,9 @@ type Entry struct {
 	Text    string    `json:"text"`
 }
 
-// State keeps the active project, per-(agent,room) Claude sessions, the groups, and a rolling
-// transcript so each agent is told what was said since its last turn in that room. A room is
-// named by its Chat.Key, which for a project's room is the project.
+// State keeps the active project, per-(agent,room) Claude sessions, the groups, the project each
+// DM and group works in, and a rolling transcript so each agent is told what was said since its
+// last turn in that room. A room is named by its Chat.Key, which for a project's room is the project.
 type State struct {
 	mu       sync.Mutex
 	path     string
@@ -31,6 +31,7 @@ type State struct {
 	Offset   int                 `json:"offset"`           // index of Log[0] in the full history
 	Topics   map[string]int      `json:"topics,omitempty"` // project -> its forum topic (thread ID)
 	Groups   map[string][]string `json:"groups,omitempty"` // group -> its agents, sorted
+	Rooms    map[string]string   `json:"rooms,omitempty"`  // a DM's or a group's room -> the project /use picked
 }
 
 const maxLog = 500

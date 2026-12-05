@@ -88,7 +88,7 @@ func (r *Room) onMessage(ctx context.Context, in Inbound) {
 	}
 
 	chat := in.Chat
-	if chat.Kind == ProjectChat { // a DM or a group works in the workspace, whatever the project
+	if chat.Kind == ProjectChat { // a DM or a group works in its own project; a #tag doesn't move it
 		chat.Name = r.projectHere(in.Msg)
 		if mt := projectTag.FindStringSubmatch(text); mt != nil {
 			if _, err := r.cfg.ProjectDir(mt[1]); err == nil {
@@ -186,7 +186,7 @@ func (r *Room) resetCmd(ctx context.Context, arg, text string, chat Chat, replyT
 			}
 		}
 		if room == "" {
-			r.say(ctx, "No active project. Use /use <name> first.", replyTo)
+			r.noProject(ctx, replyTo)
 			return
 		}
 		label = room
@@ -223,14 +223,19 @@ func splitCommand(text string) (cmd, arg string) {
 	return strings.ToLower(first), strings.TrimSpace(rest)
 }
 
+// listProjects answers /projects. ▶ marks the active project, or in a front end with rooms the
+// project of the room it was asked in.
 func (r *Room) listProjects(ctx context.Context, replyTo int) {
-	active := r.state.ActiveProject()
+	current := r.state.ActiveProject()
+	if !r.hasActive() {
+		current = r.projectHere(replyTo)
+	}
 	var b strings.Builder
 	b.WriteString("📁 Projects in " + r.cfg.WorkspaceRoot + ":\n")
 	for _, p := range r.cfg.Projects() {
 		dir, _ := r.cfg.ProjectDir(p)
 		mark := "  "
-		if p == active {
+		if p == current {
 			mark = "▶ "
 		}
 		flags := ""
@@ -252,13 +257,20 @@ func (r *Room) listProjects(ctx context.Context, replyTo int) {
 	r.sayWith(ctx, b.String(), tapRows(2, buttons...), replyTo)
 }
 
-// where answers /where: the project of the topic it was asked in, else the active project.
+// where answers /where: the project of the topic it was asked in, else the active project. In a
+// front end with rooms, the project of the room.
 func (r *Room) where(ctx context.Context, msg int) {
 	active := orNone(r.state.ActiveProject())
 	linked, linkable := r.ui.Place(msg)
 	here := r.projectHere(msg)
 	var text string
 	switch {
+	case !r.hasActive() && !linkable:
+		text = "📂 This room is " + here + "."
+	case !r.hasActive() && here == "":
+		text = "📂 This chat works in the workspace. /use <project> picks a project."
+	case !r.hasActive():
+		text = "📂 This chat works in " + here + ". A bare /use takes it back to the workspace."
 	case !linkable:
 		text = "📂 Active project: " + active
 	case linked == "":
@@ -279,8 +291,12 @@ func (r *Room) where(ctx context.Context, msg int) {
 }
 
 // useProject answers /use. In a topic it links that topic to the project; elsewhere it
-// switches the active project.
+// switches the active project. A front end with rooms has no active project: see useRoom.
 func (r *Room) useProject(ctx context.Context, name string, replyTo int) {
+	if !r.hasActive() {
+		r.useRoom(ctx, name, replyTo)
+		return
+	}
 	if name == "" {
 		r.say(ctx, "Usage: /use <project>", replyTo)
 		return
@@ -303,6 +319,24 @@ func (r *Room) useProject(ctx context.Context, name string, replyTo int) {
 	r.say(ctx, "📂 Now working on "+name+note, replyTo)
 }
 
+// useRoom answers /use in a front end with rooms. A DM or a group works in the project from then
+// on, or in the workspace again after a bare /use. A project's room is its project.
+func (r *Room) useRoom(ctx context.Context, name string, replyTo int) {
+	here, linkable := r.ui.Place(replyTo)
+	if !linkable {
+		r.say(ctx, "📂 This room is "+here+" already. /use picks the project of a DM or a group.", replyTo)
+		return
+	}
+	if name != "" {
+		if _, err := r.cfg.ProjectDir(name); err != nil {
+			r.say(ctx, "❌ "+err.Error(), replyTo)
+			return
+		}
+	}
+	r.ui.Bind(replyTo, name)
+	r.say(ctx, "📌 This chat works in "+cmp(name, "the workspace")+" now.", replyTo)
+}
+
 func (r *Room) newProject(ctx context.Context, name string, replyTo int) {
 	if _, err := r.cfg.CreateProject(name); err != nil {
 		r.say(ctx, "❌ "+err.Error(), replyTo)
@@ -319,7 +353,7 @@ func (r *Room) noodleCmd(ctx context.Context, arg string, replyTo int) {
 		name = r.projectHere(replyTo)
 	}
 	if name == "" {
-		r.say(ctx, "No active project. Use /use <name> first.", replyTo)
+		r.noProject(ctx, replyTo)
 		return
 	}
 	switch action {
@@ -399,25 +433,46 @@ func mentions(text string, a *AgentConfig) bool {
 }
 
 // projectHere is the project a message is about by where it was written: the project its
-// place (a forum topic) is linked to, else the active project.
+// place (a forum topic, a terminal room) is linked to, else the active project if the front end
+// has one.
 func (r *Room) projectHere(msg int) string {
 	if p, _ := r.ui.Place(msg); p != "" {
 		if _, err := r.cfg.ProjectDir(p); err == nil {
 			return p
 		}
 	}
+	if !r.hasActive() {
+		return ""
+	}
 	return r.state.ActiveProject()
 }
 
-// runAgent runs agent's turn in chat: in its project for a project's room, in the workspace for
-// a DM or a group.
+// hasActive reports whether places linked to no project fall back to the active project, as
+// Telegram's do. A front end with rooms has none: a project's room is its project, and a DM or
+// a group works in the project /use picked for it, else in the workspace.
+func (r *Room) hasActive() bool {
+	_, rooms := r.ui.(rooms)
+	return !rooms
+}
+
+// noProject answers a command that needs a project where there is none.
+func (r *Room) noProject(ctx context.Context, replyTo int) {
+	if r.hasActive() {
+		r.say(ctx, "No active project. Use /use <name> first.", replyTo)
+		return
+	}
+	r.say(ctx, "No project here. /use <name> picks one.", replyTo)
+}
+
+// runAgent runs agent's turn in chat: in its project for a project's room, and for a DM or a
+// group in the project /use picked for it, else in the workspace.
 func (r *Room) runAgent(ctx context.Context, agent string, chat Chat, replyTo int, by caller) {
 	room, project := chat.Key(), chat.Name
 	r.count(key(agent, room), 1)
 	defer r.count(key(agent, room), -1)
 	heading := "Project: " + project + "\nNew messages in the team chat about this project since your last turn:"
 	if chat.Kind != ProjectChat {
-		project, heading = "", "New messages in this chat since your last turn:"
+		project, heading = r.state.RoomProject(room), "New messages in this chat since your last turn:"
 	}
 	place := cmp(project, "workspace")
 	lock := r.lock(agent, room)

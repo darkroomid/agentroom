@@ -14,8 +14,8 @@ import (
 type Button struct{ Label, Data string }
 
 // Chat is a room people talk in. A project's room works in its project, like a Telegram topic.
-// A DM (one agent) and a group (the agents invited to it) work in the workspace. Telegram has
-// only projects' rooms.
+// A DM (one agent) and a group (the agents invited to it) work in the project /use picked for
+// them, else in the workspace. Telegram has only projects' rooms.
 type Chat struct {
 	Kind ChatKind
 	Name string // the project, the DM's agent, or the group
@@ -89,9 +89,11 @@ type Frontend interface {
 	// Typing shows that agent is working, near message near, until stop is called.
 	Typing(ctx context.Context, agent string, near int) (stop func())
 	// Place is the project the place message msg was written in is linked to ("" for none),
-	// and whether that place can be linked at all (a forum topic can, the group's General can't).
+	// and whether that place can be linked at all (a forum topic can, the group's General can't,
+	// and a terminal project's room is its project).
 	Place(msg int) (project string, linkable bool)
-	// Bind links the place message msg was written in to project.
+	// Bind links the place message msg was written in to project. A front end with rooms also
+	// takes "", which unlinks it.
 	Bind(msg int, project string)
 	// Menu puts the command keys within reach.
 	Menu(ctx context.Context, replyTo int)
