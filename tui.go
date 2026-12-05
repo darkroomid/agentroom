@@ -20,7 +20,6 @@ import (
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/glamour"
-	"github.com/charmbracelet/glamour/styles"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -78,7 +77,7 @@ func newTUI(cfg *Config, state *State, stop context.CancelFunc) *tui {
 		dirty: make(chan struct{}, 1), byID: map[int]*tuiMsg{}, turns: map[*tuiTurn]bool{}, open: state.ActiveProject()}
 	for _, e := range state.Transcript() {
 		if e.Project != "" {
-			t.add(&tuiMsg{pane: e.Project, from: e.Author, text: e.Text, md: !strings.HasPrefix(e.Author, "@"), at: e.At})
+			t.add(&tuiMsg{pane: e.Project, from: e.Author, text: e.Text, md: !isPerson(e.Author), at: e.At})
 		}
 	}
 	t.seen = t.counts() // the transcript was there before; only what comes now is new
@@ -305,12 +304,13 @@ func (t *tui) Menu(ctx context.Context, replyTo int) {
 		"r            refresh · ? these keys · q quit\n\n" +
 		"Keys in a room:\n" +
 		"Enter        write · Esc comes back\n" +
-		"Tab          choose a button: ← → pick · Enter taps · ↑ ↓ another message · Esc back\n" +
+		"Tab          choose a button: ← → pick · Enter taps\n" +
+		"             ↑ ↓ another message · Esc back\n" +
 		"o            open the newest file\n" +
 		"i            invite agents, in a group\n" +
 		"m            list the members, in a group\n" +
 		"↑ ↓ or j k   scroll\n" +
-		strings.Join(keys, " · ") + "\n" +
+		strings.Join(keys[:3], " · ") + "\n" + strings.Join(keys[3:], " · ") + "\n" +
 		"Esc          back to the room list · ? these keys · q quit\n\n" +
 		"While you write, @ suggests agents.",
 		ReplyTo: replyTo})
@@ -994,9 +994,12 @@ var (
 
 func fg(color string) lipgloss.Style { return lipgloss.NewStyle().Foreground(lipgloss.Color(color)) }
 
+// isPerson reports whether name is a person's, "@name", rather than an agent's or agentroom's.
+func isPerson(name string) bool { return strings.HasPrefix(name, "@") }
+
 // colorOf gives each author a steady colour; people are plain.
 func colorOf(name string) lipgloss.Style {
-	if strings.HasPrefix(name, "@") {
+	if isPerson(name) {
 		return bold
 	}
 	h := fnv.New32a()
@@ -1019,16 +1022,17 @@ func (m *tuiModel) content() string {
 	line := 0
 	if hidden := len(shown) - paneKeep; hidden > 0 {
 		shown = shown[hidden:]
-		b.WriteString(dim.Render(fmt.Sprintf("… %d older messages aren't shown", hidden)) + "\n\n")
-		line = 2
+		b.WriteString(dim.Render(fmt.Sprintf("… %d older messages aren't shown", hidden)) + "\n")
+		line = 1
 	}
 	m.spans = map[int][2]int{}
-	for _, msg := range shown {
+	for i, msg := range shown {
 		c := m.cache[msg.id]
 		if c == nil {
-			c = &tuiBlock{body: m.body(msg, w)}
+			c = &tuiBlock{body: m.body(msg, bubbleText(w))}
 			m.cache[msg.id] = c
 		}
+		cont := i > 0 && follows(shown[i-1], msg)
 		look := plainButtons
 		if m.mode == choosing {
 			look = dimButtons
@@ -1036,11 +1040,15 @@ func (m *tuiModel) content() string {
 				look = m.button.i
 			}
 		}
-		if c.full == "" || c.look != look || c.buttons != len(msg.buttons) {
-			c.full, c.look, c.buttons = drawMsg(msg, c.body, look, w), look, len(msg.buttons)
+		if c.full == "" || c.look != look || c.buttons != len(msg.buttons) || c.cont != cont {
+			c.full, c.look, c.buttons, c.cont = drawMsg(msg, c.body, look, cont, w), look, len(msg.buttons), cont
 			c.lines = strings.Count(c.full, "\n")
 		}
-		m.spans[msg.id] = [2]int{line, line + c.lines - 2} // a message ends in its buttons and a blank line
+		gap := 1
+		if cont {
+			gap = 0
+		}
+		m.spans[msg.id] = [2]int{line + gap, line + c.lines - 1} // a message ends in its buttons
 		line += c.lines
 		b.WriteString(c.full)
 	}
@@ -1051,10 +1059,13 @@ func (m *tuiModel) content() string {
 }
 
 // tuiBlock is a message as drawn, in lines lines. Its body is drawn once; the rest again when
-// how its buttons look or how many rows of them it has change.
+// how its buttons look, how many rows of them it has, or whether it follows its sender's
+// previous message change.
 type tuiBlock struct {
-	body, full    string
+	body          []string
+	full          string
 	look, buttons int
+	cont          bool
 	lines         int
 }
 
@@ -1064,15 +1075,71 @@ const (
 	dimButtons   = -2
 )
 
-func drawMsg(msg tuiMsg, body string, look int, w int) string {
-	s := colorOf(msg.from).Render("● "+msg.from) + " " + dim.Render(msg.at.Format("15:04")) + "\n" + body + "\n"
+// follows reports whether msg comes from prev's sender, about the same project, within a few
+// minutes: it draws without its own header, right under prev.
+func follows(prev, msg tuiMsg) bool {
+	return prev.from == msg.from && prev.tag == msg.tag && msg.at.Sub(prev.at) < 3*time.Minute
+}
+
+// bubbleText is how wide a message's text may be in a pane w wide: a bubble is at most three
+// quarters of the pane, its borders and a space each side included.
+func bubbleText(w int) int { return max(1, w*3/4-4) }
+
+// drawMsg draws msg in a pane w wide, after a blank line unless it follows its sender's
+// previous message (cont): its body and file in a rounded bubble shrink-wrapped to them, on
+// the right for a person's message and on the left for others'. The bubble's top border says
+// who sent it, about which project and when, unless cont. Its buttons, as look says, go under
+// it, and its border turns pink while one of them is highlighted.
+func drawMsg(msg tuiMsg, body []string, look int, cont bool, w int) string {
+	lines := body
 	if msg.file != "" {
-		s += dim.Render(wrapPath("📎 "+msg.file, w)) + "\n"
+		lines = slices.Clone(body)
+		for _, l := range strings.Split(wrapPath("📎 "+msg.file, bubbleText(w)), "\n") {
+			lines = append(lines, dim.Render(l))
+		}
 	}
+	head := ""
+	if !cont {
+		head = colorOf(msg.from).Render(msg.from) + " " + dim.Render(msg.tag+msg.at.Format("15:04"))
+	}
+	in := 0 // the text's width inside the bubble
+	for _, l := range lines {
+		in = max(in, lipgloss.Width(l))
+	}
+	if head != "" {
+		in = max(in, lipgloss.Width(head)+2)
+	}
+	in = min(in, bubbleText(w))
+	edge, indent := border, ""
+	if isPerson(msg.from) {
+		edge, indent = yours, strings.Repeat(" ", max(0, w-in-4))
+	}
+	if look >= 0 {
+		edge = focus
+	}
+	top := edge.Render("╭" + strings.Repeat("─", in+2) + "╮")
+	if head != "" {
+		head = ansi.Truncate(head, in-2, "…")
+		left, right := 1, in-lipgloss.Width(head)-1
+		if isPerson(msg.from) {
+			left, right = right, left
+		}
+		top = edge.Render("╭"+strings.Repeat("─", left)) + " " + head + " " + edge.Render(strings.Repeat("─", right)+"╮")
+	}
+	var b strings.Builder
+	if !cont {
+		b.WriteString("\n")
+	}
+	b.WriteString(indent + top + "\n")
+	for _, l := range lines {
+		l = ansi.Truncate(l, in, "…")
+		b.WriteString(indent + edge.Render("│") + " " + l + strings.Repeat(" ", in-lipgloss.Width(l)) + " " + edge.Render("│") + "\n")
+	}
+	b.WriteString(indent + edge.Render("╰"+strings.Repeat("─", in+2)+"╯") + "\n")
 	if len(msg.buttons) > 0 {
-		s += buttonLine(msg.buttons, look) + "\n"
+		b.WriteString(indent + " " + buttonLine(msg.buttons, look) + "\n")
 	}
-	return s + "\n"
+	return b.String()
 }
 
 // wrapPath breaks path after a "/" wherever it would pass w, so a file's name stays whole.
@@ -1086,22 +1153,6 @@ func wrapPath(path string, w int) string {
 		line += part
 	}
 	return strings.Join(append(lines, line), "\n")
-}
-
-func (m *tuiModel) body(msg tuiMsg, w int) string {
-	if msg.md {
-		if m.renderer == nil {
-			style, none := styles.DarkStyleConfig, uint(0)
-			style.Document.Margin = &none // the pane has its own; a tag must sit next to the text
-			m.renderer, _ = glamour.NewTermRenderer(glamour.WithStyles(style), glamour.WithWordWrap(w))
-		}
-		if m.renderer != nil {
-			if out, err := m.renderer.Render(msg.text); err == nil {
-				return msg.tag + strings.Trim(out, "\n")
-			}
-		}
-	}
-	return lipgloss.NewStyle().Width(w).Render(msg.tag + msg.text)
 }
 
 // buttonLine draws a message's buttons as look says.
@@ -1141,6 +1192,7 @@ func (m *tuiModel) View() string {
 var (
 	brand    = fg("212").Bold(true)
 	border   = fg("240")
+	yours    = fg("61") // a person's bubble
 	focus    = fg("212")
 	keyStyle = fg("250")
 )
