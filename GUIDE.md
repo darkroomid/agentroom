@@ -929,12 +929,22 @@ bottom. The list has three sections:
   handoffs. The member you mention answers. Otherwise `default_agent` answers if it is a
   member, else the first member.
 - **PROJECTS** holds a room per project. A project's room works like a topic in a group with
-  Topics on. A message you type there is about that project.
+  Topics on. A message you type there is about that project, and so is a command such as
+  `/todos` or `/noodle`. A `#project` tag moves one message to another project.
 
-A private chat or a group works in `workspace_root`, not in a project. Its agents run Claude
-there with no outbox, whatever the active project, and a `#project` tag doesn't move them.
+A private chat or a group works in `workspace_root` until you pick a project for it. Type
+`/use <project>` there, and its agents run Claude in that project's folder, with its outbox
+and its Claude account. Its commands then act on that project. A bare `/use` takes it back to
+`workspace_root`. A `#project` tag doesn't move it. When its project changes, its agents start
+fresh Claude sessions, because a session belongs to a folder. Its transcript stays.
+
 Each private chat and group keeps its own transcript and its own Claude session per agent.
 Nothing said there reaches a project's room, and nothing said in a project's room reaches it.
+
+The terminal UI has no active project. The header says where the open room works, such as
+`works in kebun` or `works in the workspace`. In a private chat or a group with no project, a
+command that needs one, such as `/noodle`, answers `No project here`. In a project's room,
+`/use` changes nothing.
 
 In a project's room, an answer appears next to the message it answers. Outside its project's
 room it starts with `[project]`. A post that answers nothing, such as a plan card or a QA
@@ -943,7 +953,7 @@ goes to the open room.
 
 The list marks each room:
 
-- ▶ marks the active project, and 🍜 a running Noodle loop.
+- 🍜 marks a running Noodle loop.
 - Moving dots follow a bot while its turn runs. They also follow the group or project room it
   answers in.
 - A number such as `(3)` counts the messages that came since you last opened the room. Your
@@ -1004,6 +1014,9 @@ Some things differ from Telegram:
 
 - To address an agent, mention it by name (`@engineer`) or use its command (`/eng`). You can't
   reply to a message.
+- `/use` picks the project of a private chat or a group, and `/where` says where the room
+  works. Neither touches an active project.
+- `/new <name>` opens the new project's room.
 - `/plans detail` writes the HTML files to `<workspace>/.agentroom/view/` and shows their paths.
 - A tap's short answer, such as "That section is gone", shows on the line above the input.
   So does the name of each agent at work.
@@ -1017,6 +1030,7 @@ Some things differ from Telegram:
 ## 11. Using it from Telegram
 
 The commands work the same in the terminal UI (10.4), where F1 to F6 stand in for the `/menu` keys.
+There, `/use` picks a private chat's or a group's project instead of the active project.
 
 ### Commands
 
