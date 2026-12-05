@@ -74,11 +74,12 @@ The screen starts in the room list, where single keys act:
 | i, e, d | In a group: invite agents, rename the group, delete it |
 | 1 … 9 | Tap a numbered button. Tab picks which message's |
 | o | Open the room's newest doc file |
+| t, p, b, a, w, c | Send `/todos`, `/plans`, `/noodle`, `/projects`, `/where`, `/prd` |
 | r | Refresh |
 | ? | Show the keys |
 | q | Stop agentroom. Noodle loops keep running |
 
-While you write, @ lists the agents, and Tab puts one in the line. F1 … F6 run the menu
-commands, PgUp and PgDn scroll, and Ctrl+C stops agentroom from anywhere.
+While you write, @ lists the agents, and Tab puts one in the line. PgUp and PgDn scroll, and
+Ctrl+C stops agentroom from anywhere.
 
 The log goes to `agentroom.log` next to `state_file`. GUIDE.md 10.4 has the details.
