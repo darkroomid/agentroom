@@ -64,7 +64,7 @@ func formatBacklog(project string, items []Item) string {
 }
 
 // commandProject picks a workspace command's project: a #project tag anywhere in the message,
-// else the argument, else the project of the topic it was sent in, else the active project.
+// else the argument, else the project where it was sent (see projectHere).
 // It answers the user itself when there is none.
 func (r *Room) commandProject(ctx context.Context, arg, text string, replyTo int) (name, dir string, ok bool) {
 	name, _, _ = strings.Cut(arg, " ")
@@ -75,7 +75,7 @@ func (r *Room) commandProject(ctx context.Context, arg, text string, replyTo int
 		name = r.projectHere(replyTo)
 	}
 	if name == "" {
-		r.say(ctx, "No active project. Use /use <name> first.", replyTo)
+		r.noProject(ctx, replyTo)
 		return "", "", false
 	}
 	dir, err := r.cfg.ProjectDir(name)

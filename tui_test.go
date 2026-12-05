@@ -118,14 +118,11 @@ func TestTUIADigitTapsTheNewestButtons(t *testing.T) {
 	h.typeLine("/projects")
 	h.waitFor(t, "[1 ▶️ other]")
 	h.press(letter('1'))
-	if s := h.screen(); strings.Contains(s, "Now working on other") {
+	if s := h.screen(); strings.Contains(s, "This chat works in other now") {
 		t.Fatalf("1 tapped while writing:\n%s", s)
 	}
 	h.press(escape, letter('1'))
-	h.waitFor(t, "Now working on other")
-	if got := h.room.state.ActiveProject(); got != "other" {
-		t.Errorf("active project = %q after 1 on ▶️ other", got)
-	}
+	h.waitFor(t, "This chat works in other now")
 }
 
 func TestTUITabMovesWhichMessagesButtonsDigitsTap(t *testing.T) {
@@ -142,7 +139,7 @@ func TestTUITabMovesWhichMessagesButtonsDigitsTap(t *testing.T) {
 		t.Fatalf("Tab didn't move the numbers to the older message:\n%s", s)
 	}
 	h.press(letter('1'))
-	h.waitFor(t, "Now working on other")
+	h.waitFor(t, "This chat works in other now")
 }
 
 func TestTUIAnAgentAnswersInThePaneItWasAskedIn(t *testing.T) {
@@ -735,5 +732,106 @@ func TestResetInADMResetsTheDM(t *testing.T) {
 	}
 	if got := h.room.state.Session("product", "proj"); got != "sess-proj" {
 		t.Errorf("the project's session became %q, want sess-proj", got)
+	}
+}
+
+// ask types text into pane and waits for the agent turn it starts to end.
+func (h *tuiHarness) ask(t *testing.T, pane, text string) {
+	t.Helper()
+	n := len(h.turns())
+	h.ui.say(pane, text)
+	waitFor(t, "a turn for "+text, func() bool { return len(h.turns()) == n+1 && h.room.working(pane) == "" })
+}
+
+// lastResume is the session the latest turn resumed, "" for a fresh one.
+func (h *tuiHarness) lastResume() string {
+	resumes := strings.Split(h.file("resumes"), "\n")
+	return resumes[len(resumes)-2]
+}
+
+func TestADMWorksInTheProjectUsePicks(t *testing.T) {
+	h := newTUIHarness(t)
+	root := h.room.cfg.WorkspaceRoot
+	h.room.state.SetActive("other")
+	h.ask(t, "dm:product", "first")
+	if cwd := strings.TrimSpace(h.file("cwd")); cwd != root || h.file("env") != "AGENTROOM_AGENT=product\nAGENTROOM_PROJECT=\n" {
+		t.Fatalf("before /use the DM's turn ran in %s, told:\n%s", cwd, h.file("env"))
+	}
+
+	h.sayAndWait(t, "dm:product", "/use nope", "❌")
+	h.sayAndWait(t, "dm:product", "/use proj", "product: 📌 This chat works in proj now.")
+	h.ask(t, "dm:product", "second")
+	env := h.file("env")
+	if cwd := strings.TrimSpace(h.file("cwd")); cwd != filepath.Join(root, "proj") ||
+		!strings.Contains(env, "AGENTROOM_PROJECT=proj\n") || !strings.Contains(env, "AGENTROOM_OUTBOX=") {
+		t.Errorf("after /use proj the DM's turn ran in %s, told:\n%s", cwd, env)
+	}
+	if !strings.Contains(h.file("system.txt"), "(project name: proj)") || !strings.Contains(h.turns()[1], "second") {
+		t.Errorf("after /use proj the turn's system prompt:\n%s\nprompt:\n%s", h.file("system.txt"), h.turns()[1])
+	}
+	if got := h.lastResume(); got != "" {
+		t.Errorf("the turn in proj resumed %q, a session from the workspace", got)
+	}
+	h.ask(t, "dm:product", "third")
+	if got := h.lastResume(); got != "fresh-1" {
+		t.Errorf("the next turn in proj resumed %q, want its own session fresh-1", got)
+	}
+	h.sayAndWait(t, "dm:product", "/noodle", "Noodle for proj: stopped")
+
+	h.sayAndWait(t, "dm:product", "/use", "product: 📌 This chat works in the workspace now.")
+	h.ask(t, "dm:product", "fourth")
+	if cwd := strings.TrimSpace(h.file("cwd")); cwd != root || !strings.Contains(h.file("env"), "AGENTROOM_PROJECT=\n") {
+		t.Errorf("after a bare /use the DM's turn ran in %s, told:\n%s", cwd, h.file("env"))
+	}
+	if got := h.lastResume(); got != "" {
+		t.Errorf("back in the workspace the turn resumed %q, a session from proj", got)
+	}
+	if got := h.room.state.ActiveProject(); got != "other" {
+		t.Errorf("/use in a DM moved the active project to %q", got)
+	}
+}
+
+func TestADMWithNoProjectNeverFallsBackToTheActiveOne(t *testing.T) {
+	h := newTUIHarness(t)
+	h.room.state.SetActive("proj")
+	h.sayAndWait(t, "dm:product", "/noodle", "product: No project here. /use <name> picks one.")
+	h.sayAndWait(t, "dm:product", "/where", "This chat works in the workspace. /use <project> picks a project.")
+}
+
+func TestAProjectsRoomIsItsProject(t *testing.T) {
+	h := newTUIHarness(t)
+	h.room.state.SetActive("proj")
+	h.sayAndWait(t, "other", "/noodle", "Noodle for other: stopped")
+	h.sayAndWait(t, "other", "/use proj", "product: 📂 This room is other already. /use picks the project of a DM or a group.")
+	h.sayAndWait(t, "other", "/where", "📂 This room is other.")
+	h.ask(t, "other", "@pm_bot hi")
+	if cwd := strings.TrimSpace(h.file("cwd")); cwd != filepath.Join(h.room.cfg.WorkspaceRoot, "other") {
+		t.Errorf("a turn in other's room after /use proj ran in %s", cwd)
+	}
+	if got := h.room.state.ActiveProject(); got != "proj" {
+		t.Errorf("/use in a project's room moved the active project to %q", got)
+	}
+}
+
+func TestAGroupKeepsItsProjectWhenRenamedAndLosesItWhenDeleted(t *testing.T) {
+	h := newTUIHarness(t)
+	root := h.room.cfg.WorkspaceRoot
+	h.addAgent(&AgentConfig{Name: "engineer"})
+	h.ui.say("proj", "/group core engineer")
+	h.waitIn(t, "group:core", "core: engineer.")
+	h.sayAndWait(t, "group:core", "/use other", "This chat works in other now.")
+	h.ui.say("group:core", "/rename core crew")
+	h.waitIn(t, "group:crew", "core is crew now")
+	h.ask(t, "group:crew", "after the rename")
+	if cwd := strings.TrimSpace(h.file("cwd")); cwd != filepath.Join(root, "other") {
+		t.Errorf("the renamed group's turn ran in %s, want other", cwd)
+	}
+
+	h.sayAndWait(t, "proj", "/ungroup crew", "Deleted the group crew")
+	h.ui.say("proj", "/group crew engineer")
+	h.waitIn(t, "group:crew", "crew: engineer.")
+	h.ask(t, "group:crew", "a new crew")
+	if cwd := strings.TrimSpace(h.file("cwd")); cwd != root {
+		t.Errorf("a new group by a deleted one's name ran in %s, want the workspace", cwd)
 	}
 }
