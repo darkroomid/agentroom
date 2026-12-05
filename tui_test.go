@@ -442,7 +442,6 @@ func TestTUIMenuLettersSendTheirCommandsInARoom(t *testing.T) {
 	}{
 		{'t', "/todos", "The proj backlog has no items"},
 		{'p', "/plans", "No plan in proj waits for approval"},
-		{'b', "/noodle", "Noodle for proj: stopped"},
 		{'a', "/projects", "Projects in"},
 		{'w', "/where", "This room is proj."},
 		{'c', "/prd", "No PRDs yet"},
@@ -1426,6 +1425,51 @@ func TestTUINoodleAnswersWithANotice(t *testing.T) {
 	h.sayAndNotice(t, "proj", "/noodle stop", "❌ noodle is not running for proj")
 	if said := h.said("proj"); said != "" {
 		t.Errorf("proj holds:\n%s", said)
+	}
+}
+
+// b asks in the status line, as d does for a group: y starts Noodle for the room's project, or
+// stops it while it runs, and any other key cancels. Its answer is a notice, as typed /noodle's.
+func TestTUIBAsksBeforeItStartsOrStopsNoodle(t *testing.T) {
+	h := newTUIHarness(t)
+	h.fakeNoodle(t)
+	h.goTo(t, "proj")
+	h.press(enter, letter('b'))
+	if got := h.status(); got != "Start Noodle for proj? y/n" || !strings.Contains(h.screen(), "y start • any other key cancels") {
+		t.Fatalf("b in proj asks %q:\n%s", got, h.screen())
+	}
+	h.press(letter('n'))
+	time.Sleep(200 * time.Millisecond)
+	if s := h.screen(); h.room.loops.Running("proj") || strings.Contains(s, "Noodle for proj?") || !strings.Contains(s, "enter type • esc back") {
+		t.Fatalf("n started Noodle, or still asks:\n%s", s)
+	}
+	h.press(letter('b'), letter('y'))
+	waitFor(t, "the loop to start", func() bool { return h.room.loops.Running("proj") })
+	waitFor(t, "its notice", func() bool { return strings.HasPrefix(h.notice(), "🍜 Noodle started for proj") })
+	h.press(letter('b'))
+	if got := h.status(); got != "Stop Noodle for proj? y/n" {
+		t.Fatalf("b while Noodle runs asks %q", got)
+	}
+	h.press(letter('y'))
+	waitFor(t, "the loop to stop", func() bool { return !h.room.loops.Running("proj") })
+	if got := h.notice(); got != "🛑 Stopping Noodle for proj." {
+		t.Errorf("the notice after stopping: %q", got)
+	}
+	if said := h.said("proj"); said != "" {
+		t.Errorf("b left messages in proj:\n%s", said)
+	}
+
+	h.goTo(t, "dm:product")
+	h.press(enter, letter('b'))
+	waitFor(t, "the no-project notice", func() bool { return h.notice() == "No project here. /use <name> picks one." })
+	h.sayAndNotice(t, "dm:product", "/use proj", "📌 This chat works in proj now.")
+	h.press(letter('b'))
+	if got := h.status(); got != "Start Noodle for proj? y/n" {
+		t.Errorf("b in a DM that works in proj asks %q", got)
+	}
+	h.press(escape)
+	if h.said("dm:product") != "" || h.m.mode != inRoom {
+		t.Errorf("Esc should only cancel the question; the DM holds:\n%s", h.said("dm:product"))
 	}
 }
 
