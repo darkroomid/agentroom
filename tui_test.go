@@ -48,10 +48,10 @@ func (h *tuiHarness) press(keys ...tea.KeyMsg) {
 	}
 }
 
-// typeLine sends s from the input line: Enter gets there from the room list, and does nothing
-// on an empty line.
+// typeLine sends s from the input line. From the room list, Enter goes into the room and Enter
+// again gets to the line; on an empty line Enter does nothing.
 func (h *tuiHarness) typeLine(s string) {
-	h.press(enter, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)}, enter)
+	h.press(enter, enter, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)}, enter)
 }
 
 var (
@@ -61,9 +61,10 @@ var (
 
 func letter(r rune) tea.KeyMsg { return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}} }
 
-// goTo moves down the room list, from its top, until room is open.
+// goTo goes back to the room list and moves down it, from its top, until room is open.
 func (h *tuiHarness) goTo(t *testing.T, room string) {
 	t.Helper()
+	h.press(escape, escape)
 	for range 50 {
 		h.press(letter('k'))
 	}
@@ -182,8 +183,8 @@ func TestTUITabThenRightThenEnterTapsTheSecondButton(t *testing.T) {
 	h.press(escape, letter('1'), letter('2'))
 	h.press(tab, arrow(tea.KeyRight), enter)
 	h.waitFor(t, "This chat works in proj now")
-	if s := h.screen(); strings.Contains(s, "works in other") || !strings.Contains(s, "q quit") {
-		t.Errorf("a digit tapped, or the tap didn't go back to the room list:\n%s", s)
+	if s := h.screen(); strings.Contains(s, "works in other") || !strings.Contains(s, "enter type • esc back") {
+		t.Errorf("a digit tapped, or the tap didn't go back to the room:\n%s", s)
 	}
 }
 
@@ -198,7 +199,7 @@ func TestTUIUpChoosesTheOlderMessagesButtonsAndScrollsToThem(t *testing.T) {
 	if s := h.screen(); strings.Contains(s, "[Old]") {
 		t.Fatalf("the older message should start off screen:\n%s", s)
 	}
-	h.press(tab, arrow(tea.KeyUp))
+	h.press(enter, tab, arrow(tea.KeyUp))
 	if s := h.screen(); !strings.Contains(s, "[Old]") {
 		t.Fatalf("↑ didn't scroll to the older message's buttons:\n%s", s)
 	}
@@ -212,7 +213,7 @@ func TestTUIChoosingHighlightsOneButtonAndDimsOtherMessages(t *testing.T) {
 	ctx := context.Background()
 	h.ui.Post(ctx, Post{Text: "older", Buttons: [][]Button{{{Label: "Old", Data: "x:proj:1"}}}})
 	h.ui.Post(ctx, Post{Text: "newer", Buttons: [][]Button{{{Label: "Go", Data: "x:proj:2"}}, {{Label: "Stop", Data: "x:proj:3"}}}})
-	h.press(tab, arrow(tea.KeyRight))
+	h.press(enter, tab, arrow(tea.KeyRight))
 	h.m.refresh()
 	v := h.m.View()
 	for _, want := range []string{highlight.Render("[Stop]"), lipgloss.NewStyle().Render("[Go]"), dim.Render("[Old]")} {
@@ -229,26 +230,30 @@ func TestTUIEscLeavesTheButtonsWithoutTapping(t *testing.T) {
 	h := newTUIHarness(t)
 	h.typeLine("/projects")
 	h.waitFor(t, "[▶️ other]")
-	h.press(escape, tab, escape)
+	h.press(escape, tab)
+	if s := h.screen(); !strings.Contains(s, "←/→ choose") {
+		t.Fatalf("Tab in the room didn't choose a button:\n%s", s)
+	}
+	h.press(escape)
 	time.Sleep(200 * time.Millisecond)
-	if s := h.screen(); strings.Contains(s, "works in other") || !strings.Contains(s, "q quit") {
-		t.Errorf("Esc tapped, or didn't go back to the room list:\n%s", s)
+	if s := h.screen(); strings.Contains(s, "works in other") || !strings.Contains(s, "enter type • esc back") {
+		t.Errorf("Esc tapped, or didn't go back to the room:\n%s", s)
 	}
 }
 
 func TestTUITabWithNoButtonsSaysSo(t *testing.T) {
 	h := newTUIHarness(t)
 	h.goTo(t, "proj")
-	h.press(tab)
-	if s := h.waitFor(t, "No buttons here"); !strings.Contains(s, "q quit") || strings.Contains(s, "tab buttons") {
-		t.Errorf("Tab with no buttons should stay in the room list:\n%s", s)
+	h.press(enter, tab)
+	if s := h.waitFor(t, "No buttons here"); !strings.Contains(s, "enter type • esc back") || strings.Contains(s, "tab buttons") {
+		t.Errorf("Tab with no buttons should stay in the room:\n%s", s)
 	}
 }
 
 func TestTUIQDoesntQuitWhileChoosingButCtrlCDoes(t *testing.T) {
 	h := newTUIHarness(t)
 	h.ui.Post(context.Background(), Post{Text: "pick", Buttons: [][]Button{{{Label: "A", Data: "x:proj:1"}}}})
-	h.press(tab, letter('q'))
+	h.press(enter, tab, letter('q'))
 	if h.stopped.Load() || !strings.Contains(h.screen(), "esc back") {
 		t.Fatalf("q while choosing quit, or left the buttons:\n%s", h.screen())
 	}
@@ -343,7 +348,7 @@ func TestTUIFilesAreWrittenAndShown(t *testing.T) {
 	}
 }
 
-func TestTUIMenuLettersSendTheirCommandsFromTheRoomList(t *testing.T) {
+func TestTUIMenuLettersSendTheirCommandsInARoom(t *testing.T) {
 	for _, c := range []struct {
 		key         rune
 		cmd, answer string
@@ -358,7 +363,7 @@ func TestTUIMenuLettersSendTheirCommandsFromTheRoomList(t *testing.T) {
 		t.Run(string(c.key), func(t *testing.T) {
 			h := newTUIHarness(t)
 			h.goTo(t, "proj")
-			h.press(letter(c.key))
+			h.press(enter, letter(c.key))
 			s := h.waitFor(t, c.answer)
 			if !strings.Contains(s, c.cmd+" ") {
 				t.Errorf("%c didn't send %s into the room:\n%s", c.key, c.cmd, s)
@@ -367,13 +372,89 @@ func TestTUIMenuLettersSendTheirCommandsFromTheRoomList(t *testing.T) {
 	}
 }
 
-func TestTUIHelpListsTheMenuLetters(t *testing.T) {
+func TestTUIRoomKeysInTheRoomListSendNothingAndSayToGoIn(t *testing.T) {
+	keys := map[string]tea.KeyMsg{"tab": tab, "o": letter('o'), "/": letter('/')}
+	for _, k := range tuiMenu {
+		keys[string(k.key)] = letter(k.key)
+	}
+	for name, key := range keys {
+		t.Run(name, func(t *testing.T) {
+			h := newTUIHarness(t)
+			h.ui.Post(context.Background(), Post{Project: "proj", Text: "pick", Buttons: [][]Button{{{Label: "A", Data: "x:proj:1"}}}})
+			h.goTo(t, "proj")
+			before := h.said("proj")
+			h.press(key)
+			s := h.waitFor(t, "Press Enter to go into the room first.")
+			if h.said("proj") != before || !strings.Contains(s, "↑↓ move • enter room") || h.m.input.Value() != "" {
+				t.Errorf("%s in the room list acted; proj holds:\n%s\nthe screen:\n%s", name, h.said("proj"), s)
+			}
+		})
+	}
+}
+
+func TestTUIEscGoesBackOneStepAtATime(t *testing.T) {
+	h := newTUIHarness(t)
+	h.goTo(t, "other")
+	h.press(enter, letter('w'))
+	h.waitIn(t, "other", "This room is other.")
+	h.press(enter)
+	if s := h.screen(); !strings.Contains(s, "enter send") {
+		t.Fatalf("Enter in the room didn't go to the input line:\n%s", s)
+	}
+	h.press(escape, letter('w'))
+	waitFor(t, "a second /where", func() bool { return strings.Count(h.said("other"), "/where") == 2 })
+	h.press(escape, letter('w'))
+	if s := h.waitFor(t, "Press Enter to go into the room first."); strings.Count(h.said("other"), "/where") != 2 {
+		t.Errorf("w in the room list sent /where:\n%s", s)
+	}
+	if h.said("proj") != "" {
+		t.Errorf("w sent into another room:\n%s", h.said("proj"))
+	}
+}
+
+func TestTUIUpInARoomScrollsItLineByLine(t *testing.T) {
+	h := newTUIHarness(t)
+	h.goTo(t, "proj")
+	for i := range 50 {
+		h.ui.add(&tuiMsg{pane: "proj", from: "qa", text: fmt.Sprintf("note %d", i)})
+	}
+	h.press(enter)
+	before := h.screen()
+	h.press(arrow(tea.KeyUp))
+	after := h.screen()
+	if after == before || !strings.Contains(after, "note 49") {
+		t.Fatalf("one ↑ should scroll the room one line, not a page:\n%s", after)
+	}
+	h.press(arrow(tea.KeyUp), letter('k'), letter('k'), letter('k'), letter('k'))
+	if s := h.screen(); strings.Contains(s, "note 49") || h.m.pane != "proj" || !strings.Contains(s, "enter type • esc back") {
+		t.Errorf("↑ and k in the room should scroll it and stay in it:\n%s", s)
+	}
+	h.press(arrow(tea.KeyDown), letter('j'), letter('j'), letter('j'), letter('j'), letter('j'))
+	if s := h.screen(); !strings.Contains(s, "note 49") {
+		t.Errorf("↓ and j should scroll back down:\n%s", s)
+	}
+}
+
+func TestTUIRoomListKeysInARoomSayToGoBack(t *testing.T) {
+	h := newTUIHarness(t)
+	h.goTo(t, "proj")
+	h.press(enter, letter('n'))
+	if s := h.waitFor(t, "Press Esc to go back to the room list first."); h.m.input.Value() != "" || !strings.Contains(s, "enter type • esc back") {
+		t.Errorf("n in a room acted:\n%s", s)
+	}
+}
+
+func TestTUIHelpListsTheMenuLettersUnderARoomsKeys(t *testing.T) {
 	h := newTUIHarness(t)
 	h.press(letter('?'))
 	s := h.waitFor(t, "Keys in the room list")
+	room := strings.Index(s, "Keys in a room")
+	if room < strings.Index(s, "Keys in the room list") {
+		t.Fatalf("the help doesn't list a room's keys after the room list's:\n%s", s)
+	}
 	for _, k := range []string{"t /todos", "p /plans", "b /noodle", "a /projects", "w /where", "c /prd"} {
-		if !strings.Contains(s, k) {
-			t.Errorf("the help doesn't list %q:\n%s", k, s)
+		if i := strings.Index(s, k); i < room {
+			t.Errorf("the help doesn't list %q under a room's keys:\n%s", k, s)
 		}
 	}
 	if strings.Contains(strings.ToLower(s), "f1") {
@@ -384,7 +465,7 @@ func TestTUIHelpListsTheMenuLetters(t *testing.T) {
 func TestTUIMenuLettersTypeWhileWriting(t *testing.T) {
 	h := newTUIHarness(t)
 	h.goTo(t, "proj")
-	h.press(enter, letter('t'))
+	h.press(enter, enter, letter('t'))
 	if v := h.m.input.Value(); v != "t" {
 		t.Errorf("t while writing: the line holds %q", v)
 	}
@@ -398,9 +479,11 @@ func TestTUIFKeysDoNothing(t *testing.T) {
 	h.goTo(t, "proj")
 	fkeys := []tea.KeyMsg{{Type: tea.KeyF1}, {Type: tea.KeyF2}, {Type: tea.KeyF3}, {Type: tea.KeyF4},
 		{Type: tea.KeyF5}, {Type: tea.KeyF6}}
-	h.press(fkeys...)
+	h.press(fkeys...) // in the room list
 	h.press(enter)
-	h.press(fkeys...)
+	h.press(fkeys...) // in the room
+	h.press(enter)
+	h.press(fkeys...) // on the input line
 	time.Sleep(200 * time.Millisecond)
 	s := h.screen()
 	for _, k := range tuiMenu {
@@ -415,26 +498,35 @@ func TestTUIFKeysDoNothing(t *testing.T) {
 
 func TestTUICtrlCStopsWhileWriting(t *testing.T) {
 	h := newTUIHarness(t)
-	h.press(enter)
+	h.press(enter, enter)
 	_, cmd := h.m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
 	if !h.stopped.Load() || cmd == nil {
 		t.Errorf("Ctrl+C while writing: stopped %v, quit command %v", h.stopped.Load(), cmd != nil)
 	}
 }
 
-func TestTUIQQuitsOnlyFromTheRoomList(t *testing.T) {
-	h := newTUIHarness(t)
-	h.press(enter, letter('q'))
-	if h.stopped.Load() || h.m.input.Value() != "q" {
-		t.Fatalf("q while writing: stopped %v, the line holds %q", h.stopped.Load(), h.m.input.Value())
-	}
-	h.press(escape)
-	if s := h.screen(); !strings.Contains(s, "q quit") {
-		t.Errorf("Esc didn't go back to the room list:\n%s", s)
-	}
-	_, cmd := h.m.Update(letter('q'))
-	if !h.stopped.Load() || cmd == nil {
-		t.Errorf("q in the room list: stopped %v, quit command %v", h.stopped.Load(), cmd != nil)
+func TestTUIQQuitsFromTheListAndARoomButNotWhileWriting(t *testing.T) {
+	for _, c := range []struct {
+		where string
+		keys  []tea.KeyMsg
+		quits bool
+	}{
+		{"the room list", nil, true},
+		{"a room", []tea.KeyMsg{enter}, true},
+		{"the input line", []tea.KeyMsg{enter, enter}, false},
+		{"the input line and back", []tea.KeyMsg{enter, enter, escape}, true},
+	} {
+		t.Run(c.where, func(t *testing.T) {
+			h := newTUIHarness(t)
+			h.press(c.keys...)
+			_, cmd := h.m.Update(letter('q'))
+			if h.stopped.Load() != c.quits || (c.quits && cmd == nil) {
+				t.Errorf("q in %s: stopped %v, quit command %v; want stopped %v", c.where, h.stopped.Load(), cmd != nil, c.quits)
+			}
+			if !c.quits && h.m.input.Value() != "q" {
+				t.Errorf("q in %s: the line holds %q", c.where, h.m.input.Value())
+			}
+		})
 	}
 }
 
@@ -467,11 +559,15 @@ func TestTUIShowsTheThreeSections(t *testing.T) {
 	if strings.Contains(s, "▶") {
 		t.Errorf("the room list marks an active project:\n%s", s)
 	}
-	if !strings.Contains(s, "↑↓ move • enter type • n new group") {
+	if !strings.Contains(s, "↑↓ move • enter room • n new group") {
 		t.Errorf("the room list's keys:\n%s", s)
 	}
 	h.press(enter)
-	if s := h.screen(); !strings.Contains(s, "enter send • @ an agent • esc room list") {
+	if s := h.screen(); !strings.Contains(s, "enter type • esc back") {
+		t.Errorf("a room's keys:\n%s", s)
+	}
+	h.press(enter)
+	if s := h.screen(); !strings.Contains(s, "enter send • @ an agent • esc back") {
 		t.Errorf("the input line's keys:\n%s", s)
 	}
 }
@@ -730,7 +826,7 @@ func TestTUIMakesAGroupAndInvitesToIt(t *testing.T) {
 	if s := h.screen(); !h.listed("core") || strings.Contains(s, "n: new group") {
 		t.Errorf("the new group in the list:\n%s", s)
 	}
-	h.press(letter('i'))
+	h.press(escape, letter('i'))
 	if v := h.m.input.Value(); v != "/invite " {
 		t.Fatalf("i starts the line with %q", v)
 	}
@@ -751,7 +847,7 @@ func TestTUIDeletesAGroupOnlyWhenYouSayYes(t *testing.T) {
 	h.goTo(t, "group:core")
 	h.typeLine("an old word")
 	h.waitFor(t, "on it") // its answer
-	h.press(escape, letter('d'))
+	h.press(escape, escape, letter('d'))
 	if s := h.screen(); !strings.Contains(s, "Delete group core? y/n") {
 		t.Fatalf("d on core:\n%s", s)
 	}
@@ -784,7 +880,7 @@ func TestTUIRenamesAGroupWithE(t *testing.T) {
 	h.waitHeader(t, "core · group: engineer")
 	h.typeLine("kept across the rename")
 	h.waitFor(t, "on it")
-	h.press(escape, letter('e'))
+	h.press(escape, escape, letter('e'))
 	if v := h.m.input.Value(); v != "/rename core " {
 		t.Fatalf("e starts the line with %q", v)
 	}
@@ -821,7 +917,7 @@ func TestTUIAtSuggestsAgentsAndEnterCompletes(t *testing.T) {
 	h := newTUIHarness(t)
 	h.addAgent(&AgentConfig{Name: "engineer"})
 	h.goTo(t, "proj")
-	h.press(enter)
+	h.press(enter, enter)
 	h.write("ask @p")
 	if s := h.screen(); !strings.Contains(s, "@pm_bot") || strings.Contains(s, "@engineer") {
 		t.Fatalf("@p should list pm_bot alone:\n%s", s)
@@ -862,8 +958,8 @@ func TestTUIAtListsAGroupsMembersFirstAndEscClosesIt(t *testing.T) {
 		t.Fatalf("the first Esc should close the list and keep the line:\n%s", s)
 	}
 	h.press(escape)
-	if h.m.input.Focused() {
-		t.Errorf("the second Esc should go back to the room list")
+	if s := h.screen(); h.m.input.Focused() || !strings.Contains(s, "enter type • esc back") {
+		t.Errorf("the second Esc should go back to the room:\n%s", s)
 	}
 }
 
@@ -1102,7 +1198,7 @@ func TestTUIARowsGlyphSaysWhatTheRoomIsDoing(t *testing.T) {
 	h.ui.Post(ctx, Post{As: "qa", Project: "other", Text: "merge it?", Buttons: [][]Button{{{Label: "Later", Data: "later:other:7"}}}})
 	looks("other", "?", "208")
 	h.goTo(t, "other")
-	h.press(tab, enter)
+	h.press(enter, tab, enter)
 	h.goTo(t, "proj")
 	looks("other", "○", "244")
 
@@ -1191,22 +1287,29 @@ func TestTUIKeyBarDropsTheLeastUsefulKeysWhenNarrow(t *testing.T) {
 	bar := func(w int) string {
 		h.m.Update(tea.WindowSizeMsg{Width: w, Height: 30})
 		lines := strings.Split(h.screen(), "\n")
-		return lines[len(lines)-1]
+		bar := lines[len(lines)-1]
+		if lipgloss.Width(bar) > w || strings.HasSuffix(bar, "…") {
+			t.Errorf("the key bar doesn't fit %d columns whole: %q", w, bar)
+		}
+		return bar
 	}
-	all := []string{"↑↓ move", "enter type", "tab buttons", "o open file", "n new group", "r refresh",
-		"pgup/pgdn scroll", "t todos", "p plans", "b noodle", "a projects", "w where", "c PRDs", "? help", "q quit"}
-	shown := func(dropped ...string) string {
+	shown := func(all []string, dropped ...string) string {
 		return strings.Join(slices.DeleteFunc(slices.Clone(all), func(k string) bool { return slices.Contains(dropped, k) }), " • ")
 	}
-	if wide := bar(160); wide != shown("r refresh", "pgup/pgdn scroll") {
-		t.Errorf("the key bar at 160 columns: %q", wide)
+	list := []string{"↑↓ move", "enter room", "n new group", "r refresh", "pgup/pgdn scroll", "? help", "q quit"}
+	for _, w := range []int{160, 100} {
+		if got := bar(w); got != shown(list) {
+			t.Errorf("the room list's key bar at %d columns:\n got %q\nwant %q", w, got, shown(list))
+		}
 	}
-	narrow := bar(100)
-	if want := shown("r refresh", "pgup/pgdn scroll", "c PRDs", "w where", "a projects", "b noodle"); narrow != want {
-		t.Errorf("the key bar at 100 columns:\n got %q\nwant %q", narrow, want)
+	h.press(enter)
+	room := []string{"enter type", "esc back", "tab buttons", "o open file", "t todos", "p plans", "b noodle",
+		"a projects", "w where", "c PRDs", "↑↓ scroll", "pgup/pgdn scroll", "? help", "q quit"}
+	if got, want := bar(160), shown(room, "pgup/pgdn scroll"); got != want {
+		t.Errorf("a room's key bar at 160 columns:\n got %q\nwant %q", got, want)
 	}
-	if lipgloss.Width(narrow) > 100 || strings.HasSuffix(narrow, "…") {
-		t.Errorf("the key bar doesn't fit 100 columns whole: %q", narrow)
+	if got, want := bar(100), shown(room, "pgup/pgdn scroll", "↑↓ scroll", "c PRDs", "w where", "a projects"); got != want {
+		t.Errorf("a room's key bar at 100 columns:\n got %q\nwant %q", got, want)
 	}
 }
 
