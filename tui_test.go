@@ -44,11 +44,32 @@ func (h *tuiHarness) press(keys ...tea.KeyMsg) {
 	}
 }
 
+// typeLine sends s from the input line: Enter gets there from the room list, and does nothing
+// on an empty line.
 func (h *tuiHarness) typeLine(s string) {
-	h.press(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)}, tea.KeyMsg{Type: tea.KeyEnter})
+	h.press(enter, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)}, enter)
 }
 
-func alt(r rune) tea.KeyMsg { return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}, Alt: true} }
+var (
+	enter  = tea.KeyMsg{Type: tea.KeyEnter}
+	escape = tea.KeyMsg{Type: tea.KeyEsc}
+)
+
+func letter(r rune) tea.KeyMsg { return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}} }
+
+// goTo moves down the room list, from its top, until room is open.
+func (h *tuiHarness) goTo(t *testing.T, room string) {
+	t.Helper()
+	for range 50 {
+		h.press(letter('k'))
+	}
+	for i := 0; h.m.pane != room; i++ {
+		if i == 50 {
+			t.Fatalf("no room %s in the list:\n%s", room, h.screen())
+		}
+		h.press(letter('j'))
+	}
+}
 
 func (h *tuiHarness) screen() string {
 	h.m.refresh()
@@ -79,7 +100,7 @@ func TestTUITypingACommandAnswersInThePane(t *testing.T) {
 		t.Errorf("the typed line isn't on screen:\n%s", s)
 	}
 	if !strings.Contains(s, "[1 ▶️ other]") || !strings.Contains(s, "[2 ▶️ proj]") {
-		t.Errorf("the answer's buttons aren't numbered for Alt:\n%s", s)
+		t.Errorf("the answer's buttons aren't numbered:\n%s", s)
 	}
 	lines := strings.Split(h.m.View(), "\n")
 	for _, l := range lines {
@@ -92,14 +113,18 @@ func TestTUITypingACommandAnswersInThePane(t *testing.T) {
 	}
 }
 
-func TestTUIAltDigitTapsTheNewestButtons(t *testing.T) {
+func TestTUIADigitTapsTheNewestButtons(t *testing.T) {
 	h := newTUIHarness(t)
 	h.typeLine("/projects")
 	h.waitFor(t, "[1 ▶️ other]")
-	h.press(alt('1'))
+	h.press(letter('1'))
+	if s := h.screen(); strings.Contains(s, "Now working on other") {
+		t.Fatalf("1 tapped while writing:\n%s", s)
+	}
+	h.press(escape, letter('1'))
 	h.waitFor(t, "Now working on other")
 	if got := h.room.state.ActiveProject(); got != "other" {
-		t.Errorf("active project = %q after Alt+1 on ▶️ other", got)
+		t.Errorf("active project = %q after 1 on ▶️ other", got)
 	}
 }
 
@@ -116,14 +141,14 @@ func TestTUITabMovesWhichMessagesButtonsAltTaps(t *testing.T) {
 	if s := h.screen(); !strings.Contains(s, "[1 Old]") || !strings.Contains(s, "[New]") {
 		t.Fatalf("Tab didn't move the numbers to the older message:\n%s", s)
 	}
-	h.press(alt('1'))
+	h.press(letter('1'))
 	h.waitFor(t, "Now working on other")
 }
 
 func TestTUIAnAgentAnswersInThePaneItWasAskedIn(t *testing.T) {
 	h := newTUIHarness(t)
 	h.replyAs("product", "on it, **bold** plan")
-	h.press(tea.KeyMsg{Type: tea.KeyCtrlN}, tea.KeyMsg{Type: tea.KeyCtrlN}) // workspace -> other -> proj
+	h.goTo(t, "proj")
 	h.typeLine("@pm_bot add a health endpoint")
 	s := h.waitFor(t, "on it, bold plan")
 	if strings.Contains(s, "**bold**") || strings.Contains(s, "[proj]") {
@@ -134,29 +159,46 @@ func TestTUIAnAgentAnswersInThePaneItWasAskedIn(t *testing.T) {
 	}
 }
 
-func TestTUIMarksPanesWithNewMessages(t *testing.T) {
+func TestTUICountsNewMessagesInEachRoom(t *testing.T) {
 	h := newTUIHarness(t)
-	h.ui.Post(context.Background(), Post{As: "qa", Project: "other", Text: "PASS", Markdown: true})
-	if s := h.screen(); !strings.Contains(s, "other ●") || strings.Contains(s, "PASS") {
-		t.Fatalf("a post in other, seen from the workspace pane:\n%s", s)
+	ctx := context.Background()
+	h.goTo(t, "proj")
+	h.ui.Post(ctx, Post{As: "qa", Project: "other", Text: "PASS", Markdown: true})
+	h.ui.Post(ctx, Post{As: "product", Project: "dm:product", Text: "one", Markdown: true})
+	h.ui.Post(ctx, Post{As: "product", Project: "dm:product", Text: "two", Markdown: true})
+	h.ui.Post(ctx, Post{As: "product", Project: "proj", Text: "seen here", Markdown: true})
+	s := h.screen()
+	if !strings.Contains(s, "  product (2)") || !strings.Contains(s, "  other (1)") || strings.Contains(s, "proj (") ||
+		strings.Contains(s, "PASS") {
+		t.Fatalf("posts in other and in product's DM, seen from proj:\n%s", s)
 	}
-	h.press(tea.KeyMsg{Type: tea.KeyCtrlN})
-	if s := h.screen(); strings.Contains(s, "other ●") || !strings.Contains(s, "PASS") {
-		t.Errorf("after switching to other:\n%s", s)
+	h.goTo(t, "dm:product")
+	h.ui.Post(ctx, Post{As: "qa", Project: "proj", Text: "later", Markdown: true})
+	if s := h.screen(); strings.Contains(s, "product (") || !strings.Contains(s, "two") || !strings.Contains(s, "proj (1)") {
+		t.Errorf("after opening product's DM:\n%s", s)
+	}
+	h.typeLine("mine")
+	h.press(escape)
+	h.goTo(t, "proj")
+	if s := h.screen(); strings.Contains(s, "product (") {
+		t.Errorf("the person's own line counts as new:\n%s", s)
 	}
 }
 
 func TestTUIRepliesStayNextToWhatTheyAnswer(t *testing.T) {
 	h := newTUIHarness(t)
 	ctx := context.Background()
-	asked := h.ui.add(&tuiMsg{pane: "", from: "@me", text: "question"})
+	h.goTo(t, "other")
+	asked := h.ui.add(&tuiMsg{pane: "other", from: "@me", text: "question"})
 	h.ui.Post(ctx, Post{As: "product", Project: "proj", Text: "answer", Markdown: true, ReplyTo: asked})
 	h.ui.Post(ctx, Post{As: "qa", Project: "proj", Text: "card", Markdown: true})
-	if s := h.screen(); !strings.Contains(s, "[proj] answer") || strings.Contains(s, "card") {
-		t.Errorf("workspace pane:\n%s", s)
+	h.ui.Post(ctx, Post{Text: "nowhere in particular"})
+	if s := h.screen(); !strings.Contains(s, "[proj] answer") || strings.Contains(s, "card") ||
+		!strings.Contains(s, "nowhere in particular") {
+		t.Errorf("other's pane:\n%s", s)
 	}
-	if p, linkable := h.ui.Place(asked); p != "" || linkable {
-		t.Errorf("Place of a workspace message = %q, %v", p, linkable)
+	if p, linkable := h.ui.Place(asked); p != "other" || linkable {
+		t.Errorf("Place of a message in other = %q, %v", p, linkable)
 	}
 }
 
@@ -193,9 +235,57 @@ func TestTUIFKeysRunTheMenuCommandsAndCtrlCStops(t *testing.T) {
 	h := newTUIHarness(t)
 	h.press(tea.KeyMsg{Type: tea.KeyF4})
 	h.waitFor(t, "Projects in")
+	h.press(enter)
 	_, cmd := h.m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
 	if !h.stopped.Load() || cmd == nil {
-		t.Errorf("Ctrl+C: stopped %v, quit command %v", h.stopped.Load(), cmd != nil)
+		t.Errorf("Ctrl+C while writing: stopped %v, quit command %v", h.stopped.Load(), cmd != nil)
+	}
+}
+
+func TestTUIQQuitsOnlyFromTheRoomList(t *testing.T) {
+	h := newTUIHarness(t)
+	h.press(enter, letter('q'))
+	if h.stopped.Load() || h.m.input.Value() != "q" {
+		t.Fatalf("q while writing: stopped %v, the line holds %q", h.stopped.Load(), h.m.input.Value())
+	}
+	h.press(escape)
+	if s := h.screen(); !strings.Contains(s, "q quit") {
+		t.Errorf("Esc didn't go back to the room list:\n%s", s)
+	}
+	_, cmd := h.m.Update(letter('q'))
+	if !h.stopped.Load() || cmd == nil {
+		t.Errorf("q in the room list: stopped %v, quit command %v", h.stopped.Load(), cmd != nil)
+	}
+}
+
+func TestTUIRefreshFindsNewProjects(t *testing.T) {
+	h := newTUIHarness(t)
+	os.Mkdir(filepath.Join(h.room.cfg.WorkspaceRoot, "fresh"), 0o755)
+	if s := ansi.Strip(h.m.View()); strings.Contains(s, "\n  fresh ") {
+		t.Fatalf("the list shows fresh before r:\n%s", s)
+	}
+	h.press(letter('r'))
+	if s := ansi.Strip(h.m.View()); !strings.Contains(s, "\n  fresh ") {
+		t.Errorf("after r:\n%s", s)
+	}
+}
+
+func TestTUIShowsTheThreeSections(t *testing.T) {
+	h := newTUIHarness(t)
+	h.room.state.SetActive("proj")
+	h.addAgent(&AgentConfig{Name: "engineer"})
+	s := h.screen()
+	for _, want := range []string{"BOTS", "  engineer", "  product", "GROUPS", "n: new group", "PROJECTS", "  other", "▶ proj"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("the room list has no %q:\n%s", want, s)
+		}
+	}
+	if !strings.Contains(s, "↑↓ move · enter type · n new group") {
+		t.Errorf("the room list's keys:\n%s", s)
+	}
+	h.press(enter)
+	if s := h.screen(); !strings.Contains(s, "enter send · esc room list") {
+		t.Errorf("the input line's keys:\n%s", s)
 	}
 }
 
@@ -203,12 +293,12 @@ func TestTUIStartsWithTheTranscript(t *testing.T) {
 	h := newTUIHarness(t)
 	h.room.state.Append("proj", "@me", "earlier ask")
 	h.room.state.Append("proj", "product", "earlier _answer_")
+	h.room.state.SetActive("proj")
 	ui := newTUI(h.room.cfg, h.room.state, func() {})
 	m := newTUIModel(ui)
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
-	m.pane = "proj"
-	m.refresh()
-	if s := ansi.Strip(m.View()); !strings.Contains(s, "earlier ask") || !strings.Contains(s, "earlier answer") {
+	s := ansi.Strip(m.View())
+	if !strings.Contains(s, "earlier ask") || !strings.Contains(s, "earlier answer") || strings.Contains(s, "proj (") {
 		t.Errorf("proj's pane after a restart:\n%s", s)
 	}
 }
@@ -235,7 +325,7 @@ func BenchmarkTUIRedraw(b *testing.B) {
 func TestTUIAPaneDrawsItsNewestMessages(t *testing.T) {
 	h := newTUIHarness(t)
 	for i := 0; i < paneKeep+3; i++ {
-		h.ui.add(&tuiMsg{from: "qa", text: "note " + strconv.Itoa(i)})
+		h.ui.add(&tuiMsg{pane: h.m.pane, from: "qa", text: "note " + strconv.Itoa(i)})
 	}
 	h.screen()
 	lines := map[string]bool{}
@@ -418,4 +508,121 @@ func TestAGroupStaysWhileAnAgentWorksInIt(t *testing.T) {
 	if _, ok := h.room.state.Members("core"); !ok {
 		t.Errorf("core is gone")
 	}
+}
+
+func TestTUIADMReachesOnlyItsAgent(t *testing.T) {
+	h := newTUIHarness(t)
+	h.addAgent(&AgentConfig{Name: "engineer"})
+	h.replyAs("engineer", "eng in the workspace")
+	h.goTo(t, "dm:engineer")
+	h.typeLine("@pm_bot are you there?")
+	s := h.waitFor(t, "eng in the workspace")
+	if !strings.Contains(s, "engineer  · private chat · works in the workspace") {
+		t.Errorf("the DM's header:\n%s", s)
+	}
+	if n := len(h.turns()); n != 1 || !strings.Contains(h.file("env"), "AGENTROOM_AGENT=engineer") {
+		t.Errorf("%d turns, the last by:\n%s", n, h.file("env"))
+	}
+}
+
+func TestTUIMakesAGroupAndInvitesToIt(t *testing.T) {
+	h := newTUIHarness(t)
+	h.addAgent(&AgentConfig{Name: "engineer"})
+	h.replyAs("engineer", "engineer here")
+	h.press(letter('i'))
+	if s := h.screen(); !strings.Contains(s, "i invites agents into a group. Open one, or press n") {
+		t.Errorf("i outside a group:\n%s", s)
+	}
+	h.press(letter('n'))
+	if v := h.m.input.Value(); v != "/group " {
+		t.Fatalf("n starts the line with %q", v)
+	}
+	h.press(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("core")}, enter, escape)
+	h.waitFor(t, "core  · group: nobody yet · works in the workspace")
+	if s := h.screen(); !strings.Contains(s, "  core") || strings.Contains(s, "n: new group") {
+		t.Errorf("the new group in the list:\n%s", s)
+	}
+	h.press(letter('i'))
+	if v := h.m.input.Value(); v != "/invite " {
+		t.Fatalf("i starts the line with %q", v)
+	}
+	h.press(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("engineer")}, enter)
+	h.waitFor(t, "group: engineer · works in the workspace")
+	h.typeLine("hello team")
+	h.waitFor(t, "engineer here")
+}
+
+func TestTUIDeletesAGroupOnlyWhenYouSayYes(t *testing.T) {
+	h := newTUIHarness(t)
+	h.addAgent(&AgentConfig{Name: "engineer"})
+	h.typeLine("/group core engineer")
+	h.typeLine("/group crew engineer")
+	h.waitFor(t, "crew  · group: engineer")
+	h.press(escape)
+	h.goTo(t, "group:core")
+	h.typeLine("an old word")
+	h.waitFor(t, "on it") // its answer
+	h.press(escape, letter('d'))
+	if s := h.screen(); !strings.Contains(s, "Delete group core? y/n") {
+		t.Fatalf("d on core:\n%s", s)
+	}
+	h.press(letter('n'))
+	if s := h.screen(); strings.Contains(s, "Delete group") || !strings.Contains(s, "  core") {
+		t.Fatalf("after n:\n%s", s)
+	}
+	h.press(letter('d'), letter('y'))
+	waitFor(t, "core to go", func() bool { _, ok := h.room.state.Members("core"); return !ok })
+	s := h.waitFor(t, "Deleted the group core")
+	if strings.Contains(s, "  core") || !strings.Contains(s, "crew  · group: engineer") {
+		t.Errorf("after y, the next group down should be open:\n%s", s)
+	}
+	h.typeLine("/group core engineer")
+	if s := h.waitFor(t, "core  · group: engineer"); strings.Contains(s, "an old word") {
+		t.Errorf("the new core shows the old one's messages:\n%s", s)
+	}
+	h.press(escape)
+	h.goTo(t, "proj")
+	h.press(letter('d'))
+	if s := h.screen(); !strings.Contains(s, "d deletes a group") || strings.Contains(s, "Delete group") {
+		t.Errorf("d on a project:\n%s", s)
+	}
+}
+
+func TestTUIRenamesAGroupWithE(t *testing.T) {
+	h := newTUIHarness(t)
+	h.addAgent(&AgentConfig{Name: "engineer"})
+	h.typeLine("/group core engineer")
+	h.waitFor(t, "core  · group: engineer")
+	h.typeLine("kept across the rename")
+	h.waitFor(t, "on it")
+	h.press(escape, letter('e'))
+	if v := h.m.input.Value(); v != "/rename core " {
+		t.Fatalf("e starts the line with %q", v)
+	}
+	h.press(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("crew")}, enter)
+	s := h.waitFor(t, "core is crew now")
+	if !strings.Contains(s, "crew  · group: engineer") || !strings.Contains(s, "kept across the rename") || strings.Contains(s, "  core") {
+		t.Errorf("after the rename:\n%s", s)
+	}
+}
+
+func TestTUIDotsShowWhileAnAgentWorks(t *testing.T) {
+	h := newTUIHarness(t)
+	h.typeLine("/group core product")
+	h.waitFor(t, "core  · group: product")
+	h.setMode("wait")
+	h.typeLine("take your time")
+	waitFor(t, "the turn to start", func() bool { return h.file("cwd") != "" })
+	s := h.screen()
+	for _, row := range []string{"  product ·", "  core ·"} {
+		if !strings.Contains(s, row) {
+			t.Errorf("no dots on %q:\n%s", row, s)
+		}
+	}
+	os.WriteFile(filepath.Join(h.bin, "go"), nil, 0o644)
+	h.waitFor(t, "on it")
+	waitFor(t, "the dots to go", func() bool {
+		s := h.screen()
+		return !strings.Contains(s, "  product ·") && !strings.Contains(s, "  core ·")
+	})
 }
