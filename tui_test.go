@@ -224,6 +224,12 @@ func TestTUIChoosingHighlightsOneButtonAndDimsOtherMessages(t *testing.T) {
 	if s := h.screen(); !strings.Contains(s, "←/→ choose • enter tap • ↑/↓ other message • esc back") {
 		t.Errorf("the key bar while choosing:\n%s", s)
 	}
+	lines := strings.Split(v, "\n")
+	i := slices.IndexFunc(lines, func(l string) bool { return strings.Contains(l, highlight.Render("[Stop]")) })
+	if middle := sidebarWidth + (h.m.w-sidebarWidth)/2; i < 1 || !strings.Contains(lines[i-1], strings.TrimSuffix(focus.Render("╰"), "\x1b[0m")) ||
+		column(ansi.Strip(lines[i]), "[Go]") > middle {
+		t.Errorf("the buttons should sit under their message's bubble, on the left, its border pink:\n%s", ansi.Strip(v))
+	}
 }
 
 func TestTUIEscLeavesTheButtonsWithoutTapping(t *testing.T) {
@@ -310,9 +316,13 @@ func TestTUIRepliesStayNextToWhatTheyAnswer(t *testing.T) {
 	h.ui.Post(ctx, Post{As: "product", Project: "proj", Text: "answer", Markdown: true, ReplyTo: asked})
 	h.ui.Post(ctx, Post{As: "qa", Project: "proj", Text: "card", Markdown: true})
 	h.ui.Post(ctx, Post{Text: "nowhere in particular"})
-	if s := h.screen(); !strings.Contains(s, "[proj] answer") || strings.Contains(s, "card") ||
-		!strings.Contains(s, "nowhere in particular") {
+	s := h.screen()
+	if strings.Contains(s, "card") || !strings.Contains(s, "nowhere in particular") {
 		t.Errorf("other's pane:\n%s", s)
+	}
+	lines := strings.Split(s, "\n")
+	if i := slices.IndexFunc(lines, func(l string) bool { return strings.Contains(l, "product [proj]") }); i < 0 || !strings.Contains(lines[i+1], "answer") {
+		t.Errorf("the answer's bubble doesn't say it's about proj:\n%s", s)
 	}
 	if p, linkable := h.ui.Place(asked); p != "other" || linkable {
 		t.Errorf("Place of a message in other = %q, %v", p, linkable)
@@ -617,7 +627,7 @@ func TestTUIAPaneDrawsItsNewestMessages(t *testing.T) {
 	h.screen()
 	lines := map[string]bool{}
 	for _, l := range strings.Split(ansi.Strip(h.m.shown), "\n") {
-		lines[strings.TrimSpace(l)] = true
+		lines[strings.Trim(l, " │")] = true
 	}
 	if !lines["… 3 older messages aren't shown"] || lines["note 2"] || !lines["note 3"] || !lines["note "+strconv.Itoa(paneKeep+2)] {
 		t.Errorf("the pane's top:\n%s", ansi.Strip(h.m.shown[:300]))
@@ -1491,7 +1501,7 @@ func TestTUIFitsTheTerminal(t *testing.T) {
 			}
 			os.Mkdir(filepath.Join(h.room.cfg.WorkspaceRoot, "a-project-whose-name-runs-past-the-column"), 0o755)
 			h.typeLine("/group core engineer qa a-bot-whose-name-runs-past-the-column")
-			h.waitFor(t, "core: @a-bot-whose-name-runs-past-the-column, @engineer, @qa.")
+			h.waitIn(t, "group:core", "core: @a-bot-whose-name-runs-past-the-column, @engineer, @qa.")
 			h.ui.Post(ctx, Post{As: "engineer", Project: "group:core", Markdown: true,
 				Text: "A plan:\n\n| step | what |\n|---|---|\n| 1 | " + strings.Repeat("a long cell ", 20) + "|\n\n`" + strings.Repeat("x", 300) + "`"})
 			h.ui.Post(ctx, Post{As: "qa", Project: "group:core", Text: "Merge?", Buttons: [][]Button{{{Label: "✅ Approve", Data: "x:proj:1"}, {Label: "❌ Reject", Data: "x:proj:2"}}}})
@@ -1597,3 +1607,41 @@ func TestTUIDrawsEmojiSymbolsInOneCell(t *testing.T) {
 }
 
 func (h *tuiHarness) answerStatus(text string) { h.ui.answer(text) }
+
+// column is the cell s starts in on line, -1 when line doesn't hold s.
+func column(line, s string) int {
+	i := strings.Index(line, s)
+	if i < 0 {
+		return -1
+	}
+	return lipgloss.Width(line[:i])
+}
+
+// lineWith is the index of the first of lines that holds s, -1 for none.
+func lineWith(lines []string, s string) int {
+	return slices.IndexFunc(lines, func(l string) bool { return strings.Contains(l, s) })
+}
+
+func TestTUIYourMessagesSitOnTheRightAndAgentsOnTheLeft(t *testing.T) {
+	h := newTUIHarness(t)
+	h.goTo(t, "proj")
+	h.ui.add(&tuiMsg{pane: "proj", from: h.ui.user, text: "mine, short"})
+	h.ui.Post(context.Background(), Post{As: "product", Project: "proj", Text: "theirs, short", Markdown: true})
+	h.ui.add(&tuiMsg{pane: "proj", from: h.ui.user, text: "mine, and long: " + strings.Repeat("words go on ", 12)})
+	lines := strings.Split(h.screen(), "\n")
+	middle := sidebarWidth + (h.m.w-sidebarWidth)/2
+	mine, theirs := lines[lineWith(lines, "mine, short")], lines[lineWith(lines, "theirs, short")]
+	if column(mine, "mine, short") <= middle || column(theirs, "theirs, short")+len("theirs, short") >= middle {
+		t.Errorf("yours should sit right of the middle (column %d), theirs left of it:\n%s", middle, strings.Join(lines, "\n"))
+	}
+	right := func(l string) int {
+		return lipgloss.Width(strings.TrimRight(ansi.Cut(l, sidebarWidth+1, h.m.w-1), " "))
+	}
+	for _, text := range []string{"mine, short", "words go on"} {
+		for _, l := range lines {
+			if strings.Contains(l, text) && right(l) != 1+h.m.view.Width {
+				t.Errorf("your message should end at the room's right edge, %d: %q", 1+h.m.view.Width, l)
+			}
+		}
+	}
+}
