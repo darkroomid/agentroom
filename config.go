@@ -102,6 +102,9 @@ func LoadConfig(path string) (*Config, error) {
 	for name, a := range cfg.Agents {
 		a.Name = name
 		a.Username = strings.TrimPrefix(a.Username, "@")
+		if !tg {
+			a.Username = "" // a Telegram bot's; in the TUI an agent is @<its name>
+		}
 		a.Command = strings.ToLower(strings.TrimPrefix(a.Command, "/"))
 		if a.PromptFile != "" {
 			a.PromptFile = expandHome(a.PromptFile)
