@@ -268,8 +268,8 @@ func (t *tui) Move(from, to string) {
 	t.notify()
 }
 
-// tuiMenu are the room list's keys for the /menu commands: key, its name in the key bar, and
-// the command it sends.
+// tuiMenu are a room's keys for the /menu commands: key, its name in the key bar, and the
+// command it sends.
 var tuiMenu = []struct {
 	key        rune
 	label, cmd string
@@ -283,14 +283,18 @@ func (t *tui) Menu(ctx context.Context, replyTo int) {
 	for _, k := range tuiMenu {
 		keys = append(keys, fmt.Sprintf("%c %s", k.key, k.cmd))
 	}
-	t.Post(ctx, Post{Text: "⌨️ Keys in the room list (Esc gets you there):\n" +
+	t.Post(ctx, Post{Text: "⌨️ Keys in the room list:\n" +
 		"↑ ↓ or j k   move between rooms\n" +
-		"Enter        write in the open room\n" +
+		"Enter        go into the room\n" +
+		"n            new group · i invite to it · e rename it · d delete it\n" +
+		"r            refresh · ? these keys · q quit\n\n" +
+		"Keys in a room:\n" +
+		"Enter        write · Esc comes back\n" +
 		"Tab          choose a button: ← → pick · Enter taps · ↑ ↓ another message · Esc back\n" +
 		"o            open the newest file\n" +
-		"n            new group · i invite to it · e rename it · d delete it\n" +
-		"r            refresh · ? these keys · q quit\n" +
+		"↑ ↓ or j k   scroll\n" +
 		strings.Join(keys, " · ") + "\n" +
+		"Esc          back to the room list · ? these keys · q quit\n\n" +
 		"While you write, @ suggests agents.",
 		ReplyTo: replyTo})
 }
@@ -396,7 +400,6 @@ func (t *tui) look(pane string, n int) {
 const (
 	sidebarWidth = 30  // the room list's boxes, borders included
 	paneKeep     = 500 // a pane draws its newest this many messages, as the transcript keeps 500 lines
-	navHint      = "Enter to write here, ? for keys"
 )
 
 type (
@@ -404,20 +407,31 @@ type (
 	tuiTick  struct{}
 )
 
-// tuiMode is what keys do: act on the room list, write on the input line, or pick a button.
+// tuiMode is what keys do: act on the room list's rooms, act in the open room, write on the
+// input line, or pick a button.
 type tuiMode int
 
 const (
 	navigating tuiMode = iota
+	inRoom
 	typing
 	choosing
 )
 
+// placeholders are what the empty input line says in each mode.
+var placeholders = [...]string{
+	navigating: "Enter to go into the room, ? for keys",
+	inRoom:     "Enter to write here, ? for keys",
+	typing:     "Message, /command or @agent …",
+	choosing:   "Enter taps the button, Esc goes back",
+}
+
 // tuiButton is a message's button: the message's ID and the button's index across its rows.
 type tuiButton struct{ msg, i int }
 
-// tuiModel is the screen. It starts in the room list, where single keys act. Enter moves to the
-// input line and Tab to the room's buttons, and Esc comes back from either.
+// tuiModel is the screen. It starts in the room list, where single keys act on its rooms. Enter
+// goes into the open room, where single keys act in it: Enter moves to the input line and Tab to
+// the room's buttons. Esc goes back one step.
 type tuiModel struct {
 	t        *tui
 	mode     tuiMode
@@ -440,7 +454,6 @@ type tuiModel struct {
 
 func newTUIModel(t *tui) *tuiModel {
 	in := textinput.New()
-	in.Placeholder = navHint
 	in.Prompt = "› "
 	m := &tuiModel{t: t, view: viewport.New(80, 20), input: in, cache: map[int]*tuiBlock{}}
 	m.refresh()
@@ -501,25 +514,17 @@ func (m *tuiModel) key(k tea.KeyMsg) (tea.Cmd, bool) {
 	if m.mode != typing && k.Type == tea.KeyRunes { // keys typed fast come as one
 		var cmds []tea.Cmd
 		for i, r := range k.Runes {
-			switch m.mode {
-			case typing: // the rest is written
+			if m.mode == typing { // the rest is written
 				var cmd tea.Cmd
 				m.input, cmd = m.input.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: k.Runes[i:]})
 				return tea.Batch(append(cmds, cmd)...), true
-			case choosing:
-				m.buttonKey(string(r))
-			default:
-				cmds = append(cmds, m.navKey(string(r)))
 			}
+			cmds = append(cmds, m.act(string(r)))
 		}
 		return tea.Batch(cmds...), true
 	}
-	switch m.mode {
-	case navigating:
-		return m.navKey(s), true
-	case choosing:
-		m.buttonKey(s)
-		return nil, true
+	if m.mode != typing {
+		return m.act(s), true
 	}
 	if at, handles, _ := m.mention(); len(handles) > 0 {
 		switch s {
@@ -537,9 +542,8 @@ func (m *tuiModel) key(k tea.KeyMsg) (tea.Cmd, bool) {
 	m.pick = 0
 	switch s {
 	case "esc":
-		m.mode = navigating
+		m.mode = inRoom
 		m.input.Blur()
-		m.input.Placeholder = navHint
 		return nil, true
 	case "enter":
 		if text := strings.TrimSpace(m.input.Value()); text != "" {
@@ -552,7 +556,20 @@ func (m *tuiModel) key(k tea.KeyMsg) (tea.Cmd, bool) {
 	return nil, false
 }
 
-// navKey handles a key in the room list.
+// act handles a key in a mode where single keys act: the room list, a room, or its buttons.
+func (m *tuiModel) act(s string) tea.Cmd {
+	switch m.mode {
+	case navigating:
+		return m.navKey(s)
+	case inRoom:
+		return m.roomKey(s)
+	}
+	m.buttonKey(s)
+	return nil
+}
+
+// navKey handles a key in the room list, where keys act on its rooms. A key that acts in a room
+// says to go into it.
 func (m *tuiModel) navKey(s string) tea.Cmd {
 	if group := m.deleting; group != "" {
 		m.deleting = ""
@@ -567,7 +584,7 @@ func (m *tuiModel) navKey(s string) tea.Cmd {
 	case "down", "j":
 		m.move(1)
 	case "enter":
-		return m.write("")
+		m.mode = inRoom
 	case "q":
 		return m.quit()
 	case "r":
@@ -575,14 +592,8 @@ func (m *tuiModel) navKey(s string) tea.Cmd {
 		return tea.ClearScreen
 	case "n":
 		return m.write("/group ")
-	case "/":
-		return m.write("/")
 	case "?":
 		m.t.Menu(m.t.ctx, 0)
-	case "o":
-		m.openFile()
-	case "tab":
-		m.choose()
 	case "i":
 		if m.inGroup("i invites agents into a group") {
 			return m.write("/invite ")
@@ -596,13 +607,53 @@ func (m *tuiModel) navKey(s string) tea.Cmd {
 			m.deleting = parseChat(m.pane).Name
 		}
 	default:
-		for _, k := range tuiMenu {
-			if s == string(k.key) {
-				m.t.say(m.pane, k.cmd)
-			}
+		if s == "tab" || s == "o" || s == "/" || menuCmd(s) != "" {
+			m.t.answer("Press Enter to go into the room first.")
 		}
 	}
 	return nil
+}
+
+// roomKey handles a key in the open room, where keys act in it. A key that acts on the room
+// list says to go back to it.
+func (m *tuiModel) roomKey(s string) tea.Cmd {
+	switch s {
+	case "up", "k":
+		m.view.ScrollUp(1)
+	case "down", "j":
+		m.view.ScrollDown(1)
+	case "enter":
+		return m.write("")
+	case "/":
+		return m.write("/")
+	case "esc":
+		m.mode = navigating
+	case "q":
+		return m.quit()
+	case "?":
+		m.t.Menu(m.t.ctx, 0)
+	case "o":
+		m.openFile()
+	case "tab":
+		m.choose()
+	case "n", "i", "e", "d", "r":
+		m.t.answer("Press Esc to go back to the room list first.")
+	default:
+		if cmd := menuCmd(s); cmd != "" {
+			m.t.say(m.pane, cmd)
+		}
+	}
+	return nil
+}
+
+// menuCmd is the /menu command key s sends in a room, "" for none.
+func menuCmd(s string) string {
+	for _, k := range tuiMenu {
+		if s == string(k.key) {
+			return k.cmd
+		}
+	}
+	return ""
 }
 
 // mention is the @handle being written at the cursor: where its @ is, the handles of the agents
@@ -664,7 +715,6 @@ func (m *tuiModel) write(text string) tea.Cmd {
 		m.input.CursorEnd()
 	}
 	m.mode = typing
-	m.input.Placeholder = "Message, /command or @agent …"
 	return m.input.Focus()
 }
 
@@ -730,11 +780,11 @@ func (m *tuiModel) buttonKey(s string) {
 			m.button = tuiButton{ids[at+d], 0}
 		}
 	case "enter":
-		m.mode = navigating
+		m.mode = inRoom
 		m.t.tap(m.button.msg, m.button.i+1)
 		m.view.GotoBottom() // where its answer comes
 	case "esc":
-		m.mode = navigating
+		m.mode = inRoom
 	}
 	m.refresh()
 	m.reveal()
@@ -838,7 +888,7 @@ func (m *tuiModel) refresh() {
 	if m.mode == choosing {
 		n := m.buttonCount(m.button.msg)
 		if m.pane != was || n == 0 {
-			m.mode = navigating
+			m.mode = inRoom
 		}
 		m.button.i = min(m.button.i, n-1)
 	}
@@ -913,7 +963,7 @@ func (m *tuiModel) content() string {
 		b.WriteString(c.full)
 	}
 	if b.Len() == 0 {
-		return dim.Render("Nothing here yet. Press Enter to write, or ? for the keys.")
+		return dim.Render("Nothing here yet. Press ? for the keys.")
 	}
 	return b.String()
 }
@@ -1255,29 +1305,33 @@ func (m *tuiModel) keys() []tuiKey {
 	case m.mode == typing && len(handles) > 0:
 		return []tuiKey{{"tab/enter", "pick", 0}, {"↑↓", "choose", 0}, {"esc", "close the list", 0}}
 	case m.mode == typing:
-		return []tuiKey{{"enter", "send", 0}, {"@", "an agent", 1}, {"esc", "room list", 0},
+		return []tuiKey{{"enter", "send", 0}, {"@", "an agent", 1}, {"esc", "back", 0},
 			{"pgup/pgdn", "scroll", 2}, {"ctrl+c", "quit", 1}}
 	case m.mode == choosing:
 		return []tuiKey{{"←/→", "choose", 0}, {"enter", "tap", 0}, {"↑/↓", "other message", 1}, {"esc", "back", 0}}
+	case m.mode == inRoom:
+		keys := []tuiKey{{"enter", "type", 0}, {"esc", "back", 0}}
+		if len(m.withButtons()) > 0 {
+			keys = append(keys, tuiKey{"tab", "buttons", 1})
+		}
+		if m.newestFile() != "" {
+			keys = append(keys, tuiKey{"o", "open file", 2})
+		}
+		for _, k := range tuiMenu {
+			keys = append(keys, tuiKey{string(k.key), k.label, 2})
+		}
+		return append(keys, tuiKey{"↑↓", "scroll", 3}, tuiKey{"pgup/pgdn", "scroll", 4},
+			tuiKey{"?", "help", 1}, tuiKey{"q", "quit", 1})
 	case m.deleting != "":
 		return []tuiKey{{"y", "delete", 0}, {"any other key", "keeps it", 0}}
 	}
-	keys := []tuiKey{{"↑↓", "move", 0}, {"enter", "type", 0}}
-	if len(m.withButtons()) > 0 {
-		keys = append(keys, tuiKey{"tab", "buttons", 1})
-	}
-	if m.newestFile() != "" {
-		keys = append(keys, tuiKey{"o", "open file", 2})
-	}
+	keys := []tuiKey{{"↑↓", "move", 0}, {"enter", "room", 0}}
 	if parseChat(m.pane).Kind == GroupChat {
 		keys = append(keys, tuiKey{"i", "invite", 2}, tuiKey{"e", "rename", 3}, tuiKey{"d", "delete", 3})
 	} else {
 		keys = append(keys, tuiKey{"n", "new group", 3}, tuiKey{"r", "refresh", 5})
 	}
 	keys = append(keys, tuiKey{"pgup/pgdn", "scroll", 4})
-	for _, k := range tuiMenu {
-		keys = append(keys, tuiKey{string(k.key), k.label, 3})
-	}
 	return append(keys, tuiKey{"?", "help", 1}, tuiKey{"q", "quit", 1})
 }
 
@@ -1336,6 +1390,7 @@ func (m *tuiModel) main(w, h int) []string {
 	if m.mode == typing {
 		edge = focus
 	}
+	m.input.Placeholder = placeholders[m.mode]
 	out = append(out, ansi.Truncate(" "+status, w, "")+strings.Repeat(" ", max(0, w-1-lipgloss.Width(status))))
 	return append(out, box("", []string{" " + m.input.View()}, w, 3, edge)...)
 }
