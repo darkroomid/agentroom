@@ -302,7 +302,9 @@ func (t *tui) tap(id, n int) {
 	t.mu.Lock()
 	m := t.byID[id]
 	var flat []Button
+	pane := ""
 	if m != nil {
+		pane = m.pane
 		for _, row := range m.buttons {
 			flat = append(flat, row...)
 		}
@@ -311,7 +313,7 @@ func (t *tui) tap(id, n int) {
 	if n < 1 || n > len(flat) {
 		return
 	}
-	go t.in(t.ctx, Inbound{Msg: id, From: t.user, Tap: flat[n-1].Data,
+	go t.in(t.ctx, Inbound{Msg: id, From: t.user, Tap: flat[n-1].Data, Chat: parseChat(pane),
 		Answer: t.answer, Clear: func() { t.clear(id) }})
 }
 

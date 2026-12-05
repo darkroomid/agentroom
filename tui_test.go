@@ -854,3 +854,21 @@ func TestTUIHeaderSaysWhereTheRoomWorks(t *testing.T) {
 	h.typeLine("/use")
 	h.waitFor(t, "product  · private chat · works in the workspace")
 }
+
+func TestTUIAResetButtonInADMResetsTheDM(t *testing.T) {
+	h := newTUIHarness(t)
+	h.goTo(t, "dm:product")
+	h.typeLine("/use proj")
+	h.waitFor(t, "This chat works in proj now")
+	h.room.state.SetSession("product", "dm:product", "sess-dm")
+	h.room.state.SetSession("product", "proj", "sess-proj")
+	h.typeLine("/where")
+	h.waitFor(t, "[1 🧹 Reset product]")
+	h.press(escape, letter('1'))
+	h.waitFor(t, "Give product a fresh session?")
+	h.press(letter('1'))
+	h.waitFor(t, "Fresh session for this chat")
+	if dm, proj := h.room.state.Session("product", "dm:product"), h.room.state.Session("product", "proj"); dm != "" || proj != "sess-proj" {
+		t.Errorf("after the tap the DM's session is %q and proj's %q, want \"\" and sess-proj", dm, proj)
+	}
+}
