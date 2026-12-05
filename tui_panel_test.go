@@ -78,6 +78,7 @@ func TestTUIListCommandsShowInThePanel(t *testing.T) {
 		{"/plans 1", "plan #1", "📋 Plan for #1 Return IDs (.backlog/items/0001-return-ids/plan.md)\n1. Add id to both responses."},
 		{"/plans detail 1", "plan #1 docs", "Add id to both responses.\n\n---\n\n📐 **TRD** · .backlog/items/0001-return-ids/trd.md\n\n# TRD: #1 Return IDs"},
 		{"/plans 9", "plans", "📋 No item 9 in the backlog."},
+		{"/where", "where · proj", "📂 This room is proj."},
 		{"/projects", "projects", "📁 Projects in"},
 	} {
 		h.sayAndShow(t, "proj", c.text, c.title, c.want)
@@ -103,7 +104,7 @@ func TestTUIListCommandsShowInThePanel(t *testing.T) {
 	}
 }
 
-// t, p and a show their lists in the panel; w and c still answer in the room.
+// t, p, a and w show in the panel; c still answers in the room.
 func TestTUIMenuLettersSendTheirCommandsInARoom(t *testing.T) {
 	for _, c := range []struct {
 		key                rune
@@ -112,7 +113,7 @@ func TestTUIMenuLettersSendTheirCommandsInARoom(t *testing.T) {
 		{'t', "/todos", "todos · proj", "The proj backlog has no items"},
 		{'p', "/plans", "plans · proj", "No plan in proj waits for approval"},
 		{'a', "/projects", "projects", "Projects in"},
-		{'w', "/where", "", "This room is proj."},
+		{'w', "/where", "where · proj", "This room is proj."},
 		{'c', "/prd", "", "No PRDs yet"},
 	} {
 		t.Run(string(c.key), func(t *testing.T) {
