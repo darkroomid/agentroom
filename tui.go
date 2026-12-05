@@ -161,14 +161,35 @@ func (t *tui) Typing(ctx context.Context, agent string, near int) func() {
 	}
 }
 
-// Place is the project of the pane msg is in. A pane is its project already; none is linked.
+// Place is the project of the pane msg is in, "" for a DM's or a group's. A project's pane is
+// its project already; none is linked.
 func (t *tui) Place(msg int) (string, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if m := t.byID[msg]; m != nil {
+	if m := t.byID[msg]; m != nil && parseChat(m.pane).Kind == ProjectChat {
 		return m.pane, false
 	}
 	return "", false
+}
+
+// Move moves pane from's messages to pane to, or drops them when to is "".
+func (t *tui) Move(from, to string) {
+	t.mu.Lock()
+	kept := t.msgs[:0]
+	for _, m := range t.msgs {
+		switch {
+		case m.pane != from:
+		case to == "":
+			delete(t.byID, m.id)
+			continue
+		default:
+			m.pane = to
+		}
+		kept = append(kept, m)
+	}
+	t.msgs = kept
+	t.mu.Unlock()
+	t.notify()
 }
 
 func (t *tui) Bind(int, string) {}
@@ -194,7 +215,7 @@ func menuCommands() [][2]string {
 // say sends text as typed by the person in pane.
 func (t *tui) say(pane, text string) {
 	id := t.add(&tuiMsg{pane: pane, from: t.user, text: text})
-	go t.in(t.ctx, Inbound{Msg: id, From: t.user, Text: text})
+	go t.in(t.ctx, Inbound{Msg: id, From: t.user, Text: text, Chat: parseChat(pane)})
 }
 
 // tap taps button n (from 1, across rows) of message id.

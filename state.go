@@ -15,27 +15,29 @@ import (
 // Entry is one line of the shared group transcript (humans and agents).
 type Entry struct {
 	At      time.Time `json:"at"`
-	Project string    `json:"project"`
-	Author  string    `json:"author"` // "@alice" or "product"
+	Project string    `json:"project"` // the room it was said in (Chat.Key)
+	Author  string    `json:"author"`  // "@alice" or "product"
 	Text    string    `json:"text"`
 }
 
-// State keeps the active project, per-(agent,project) Claude sessions, and a rolling
-// transcript so each agent is told what was said since its last turn in that project.
+// State keeps the active project, per-(agent,room) Claude sessions, the groups, and a rolling
+// transcript so each agent is told what was said since its last turn in that room. A room is
+// named by its Chat.Key, which for a project's room is the project.
 type State struct {
 	mu       sync.Mutex
 	path     string
-	Active   string            `json:"active"`    // project the team is working on now
-	Sessions map[string]string `json:"sessions"`  // "agent@project" -> claude session_id
-	LastSeen map[string]int    `json:"last_seen"` // "agent@project" -> transcript index
-	Log      []Entry           `json:"log"`
-	Offset   int               `json:"offset"`           // index of Log[0] in the full history
-	Topics   map[string]int    `json:"topics,omitempty"` // project -> its forum topic (thread ID)
+	Active   string              `json:"active"`    // project the team is working on now
+	Sessions map[string]string   `json:"sessions"`  // "agent@room" -> claude session_id
+	LastSeen map[string]int      `json:"last_seen"` // "agent@room" -> transcript index
+	Log      []Entry             `json:"log"`
+	Offset   int                 `json:"offset"`           // index of Log[0] in the full history
+	Topics   map[string]int      `json:"topics,omitempty"` // project -> its forum topic (thread ID)
+	Groups   map[string][]string `json:"groups,omitempty"` // group -> its agents, sorted
 }
 
 const maxLog = 500
 
-func key(agent, project string) string { return agent + "@" + project }
+func key(agent, room string) string { return agent + "@" + room }
 
 func LoadState(path string) *State {
 	s := &State{Sessions: map[string]string{}, LastSeen: map[string]int{}}
@@ -71,10 +73,10 @@ func (s *State) SetActive(p string) {
 	s.save()
 }
 
-func (s *State) Append(project, author, text string) {
+func (s *State) Append(room, author, text string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.Log = append(s.Log, Entry{At: time.Now(), Project: project, Author: author, Text: text})
+	s.Log = append(s.Log, Entry{At: time.Now(), Project: room, Author: author, Text: text})
 	if len(s.Log) > maxLog {
 		drop := len(s.Log) - maxLog
 		s.Log = s.Log[drop:]
@@ -83,34 +85,34 @@ func (s *State) Append(project, author, text string) {
 	s.save()
 }
 
-// Pending returns this project's transcript lines the agent hasn't seen yet, plus the
+// Pending returns this room's transcript lines the agent hasn't seen yet, plus the
 // position to pass to MarkSeen once the agent has actually answered them. Nothing is
 // marked here, so a failed run shows the same lines again next turn.
-func (s *State) Pending(agent, project string) (string, int) {
+func (s *State) Pending(agent, room string) (string, int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	start := s.LastSeen[key(agent, project)] - s.Offset
+	start := s.LastSeen[key(agent, room)] - s.Offset
 	if start < 0 {
 		start = 0
 	}
 	out := ""
 	for _, e := range s.Log[start:] {
-		if e.Project == project {
+		if e.Project == room {
 			out += fmt.Sprintf("[%s] %s: %s\n", e.At.Format("15:04"), e.Author, e.Text)
 		}
 	}
 	return out, s.Offset + len(s.Log)
 }
 
-// Seen is the last n lines of this project's transcript the agent has already seen: what a
+// Seen is the last n lines of this room's transcript the agent has already seen: what a
 // fresh session starts from, so it doesn't lose the thread.
-func (s *State) Seen(agent, project string, n int) string {
+func (s *State) Seen(agent, room string, n int) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	end := min(s.LastSeen[key(agent, project)]-s.Offset, len(s.Log))
+	end := min(s.LastSeen[key(agent, room)]-s.Offset, len(s.Log))
 	var lines []string
 	for i := end - 1; i >= 0 && len(lines) < n; i-- {
-		if e := s.Log[i]; e.Project == project {
+		if e := s.Log[i]; e.Project == room {
 			lines = append(lines, fmt.Sprintf("[%s] %s: %s\n", e.At.Format("Jan 2 15:04"), e.Author, e.Text))
 		}
 	}
@@ -118,29 +120,29 @@ func (s *State) Seen(agent, project string, n int) string {
 	return strings.Join(lines, "")
 }
 
-func (s *State) MarkSeen(agent, project string, upto int) {
+func (s *State) MarkSeen(agent, room string, upto int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	k := key(agent, project)
+	k := key(agent, room)
 	if upto > s.LastSeen[k] {
 		s.LastSeen[k] = upto
 		s.save()
 	}
 }
 
-func (s *State) Session(agent, project string) string {
+func (s *State) Session(agent, room string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.Sessions[key(agent, project)]
+	return s.Sessions[key(agent, room)]
 }
 
-func (s *State) SetSession(agent, project, id string) {
+func (s *State) SetSession(agent, room, id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if id == "" {
-		delete(s.Sessions, key(agent, project))
+		delete(s.Sessions, key(agent, room))
 	} else {
-		s.Sessions[key(agent, project)] = id
+		s.Sessions[key(agent, room)] = id
 	}
 	s.save()
 }

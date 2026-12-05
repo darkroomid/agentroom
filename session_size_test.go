@@ -16,7 +16,7 @@ func TestABigSessionStartsFreshWithTheRecentMessages(t *testing.T) {
 	ctx := context.Background()
 	turn := func(msg string) {
 		h.room.state.Append(h.project, "@me", msg)
-		h.room.runAgent(ctx, "product", h.project, 0, caller{})
+		h.room.runAgent(ctx, "product", Chat{Name: h.project}, 0, caller{})
 	}
 
 	turn("plan the refund flow")

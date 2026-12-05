@@ -134,10 +134,11 @@ func (f *fakeTelegram) messages() []string {
 
 // fakeClaude stands in for the claude binary. It reads its behaviour from a "mode" file:
 // "fail" exits with an error; "result" fails as Claude Code does, printing "failure.json"; "slow" leaves a "started" file and answers a second later;
-// otherwise a --resume of session "dead" fails the way
+// "wait" answers once a "go" file exists; otherwise a --resume of session "dead" fails the way
 // Claude Code does, and anything else logs the prompt, the --setting-sources value ("unset"
 // without the flag) and the tool flags, and answers with the agent's "reply.<agent>" file,
-// or "on it" when there is none.
+// or "on it" when there is none. Each run leaves its folder in "cwd", its AGENTROOM_ variables
+// in "env", and adds the session it resumed ("" for none) to "resumes".
 const fakeClaude = `#!/bin/sh
 dir=$(dirname "$0")
 printf '%s' "${CLAUDE_CONFIG_DIR:-unset}" > "$dir/account"
@@ -148,10 +149,12 @@ while [ $# -gt 0 ]; do
     --setting-sources) settings="$2"; shift;; --settings) printf '%s' "$2" > "$dir/settings.json"; shift;; esac
   shift
 done
+pwd -P > "$dir/cwd"; env | grep '^AGENTROOM_' | sort > "$dir/env"; printf '%s\n' "$resume" >> "$dir/resumes"
 if [ "$(cat "$dir/mode")" = fail ]; then echo "boom" >&2; exit 1; fi
 if [ "$(cat "$dir/mode")" = result ]; then echo "[claude-code:api_error] {}" >&2; cat "$dir/failure.json"; exit 1; fi
 if [ "$(cat "$dir/mode")" = hang ]; then sleep 300 & echo $! > "$dir/child.pid"; wait; fi
 if [ "$(cat "$dir/mode")" = slow ]; then touch "$dir/started"; sleep 1; fi
+if [ "$(cat "$dir/mode")" = wait ]; then while [ ! -f "$dir/go" ]; do sleep 0.05; done; fi
 if [ "$resume" = dead ]; then echo "No conversation found with session ID: dead" >&2; exit 1; fi
 printf '%s\nsettings: %s\nallowed: %s\ndisallowed: %s\n----\n' "$prompt" "$settings" "$allowed" "$disallowed" >> "$dir/prompts.log"
 answer="on it"
@@ -229,9 +232,9 @@ func TestFailedRunShowsMessagesAgainNextTurn(t *testing.T) {
 	h.room.state.Append(h.project, "@me", "add presigned PUT")
 
 	h.setMode("fail")
-	h.room.runAgent(ctx, "product", h.project, 0, caller{})
+	h.room.runAgent(ctx, "product", Chat{Name: h.project}, 0, caller{})
 	h.setMode("ok")
-	h.room.runAgent(ctx, "product", h.project, 0, caller{})
+	h.room.runAgent(ctx, "product", Chat{Name: h.project}, 0, caller{})
 
 	if !strings.Contains(h.prompts(), "add presigned PUT") {
 		t.Fatalf("message lost after a failed run; prompt was:\n%s", h.prompts())
@@ -242,9 +245,9 @@ func TestAnsweredMessagesAreNotRepeated(t *testing.T) {
 	h := newHarness(t)
 	ctx := context.Background()
 	h.room.state.Append(h.project, "@me", "first ask")
-	h.room.runAgent(ctx, "product", h.project, 0, caller{})
+	h.room.runAgent(ctx, "product", Chat{Name: h.project}, 0, caller{})
 	h.room.state.Append(h.project, "@me", "second ask")
-	h.room.runAgent(ctx, "product", h.project, 0, caller{})
+	h.room.runAgent(ctx, "product", Chat{Name: h.project}, 0, caller{})
 
 	turns := strings.Split(h.prompts(), "----")
 	if strings.Contains(turns[1], "first ask") || !strings.Contains(turns[1], "second ask") {
@@ -257,7 +260,7 @@ func TestDeadSessionFallsBackToFreshSession(t *testing.T) {
 	h.room.state.SetSession("product", h.project, "dead")
 	h.room.state.Append(h.project, "@me", "status?")
 
-	h.room.runAgent(context.Background(), "product", h.project, 0, caller{})
+	h.room.runAgent(context.Background(), "product", Chat{Name: h.project}, 0, caller{})
 
 	if got := h.room.state.Session("product", h.project); got != "fresh-1" {
 		t.Errorf("session = %q, want fresh-1", got)
@@ -396,7 +399,7 @@ func TestRejectedReplyIsQueuedForRetry(t *testing.T) {
 	h.room.state.Append(h.project, "@me", "status?")
 
 	h.tg.setFailing(true)
-	h.room.runAgent(ctx, "product", h.project, 0, caller{})
+	h.room.runAgent(ctx, "product", Chat{Name: h.project}, 0, caller{})
 	dir, _ := h.room.cfg.OutboxDir(h.project)
 	queued, _ := filepath.Glob(filepath.Join(dir, "*.json"))
 	if len(queued) != 1 {
@@ -439,7 +442,7 @@ func TestClaudeTimeoutKillsItsToolProcesses(t *testing.T) {
 	defer cancel()
 
 	start := time.Now()
-	_, err := AskClaude(ctx, h.room.cfg, h.room.cfg.Agents["product"], h.project, "", "hi")
+	_, err := AskClaude(ctx, h.room.cfg, h.room.cfg.Agents["product"], Chat{Name: h.project}, "", "hi")
 	if err == nil {
 		t.Fatal("want an error from a timed-out run")
 	}
@@ -670,7 +673,7 @@ func TestEachProjectRunsOnItsOwnClaudeAccount(t *testing.T) {
 	ctx := context.Background()
 	account := func() string {
 		h.room.state.Append(h.project, "@me", "hi")
-		h.room.runAgent(ctx, "product", h.project, 0, caller{})
+		h.room.runAgent(ctx, "product", Chat{Name: h.project}, 0, caller{})
 		raw, _ := os.ReadFile(filepath.Join(h.bin, "account"))
 		return string(raw)
 	}
@@ -1090,7 +1093,7 @@ func TestPlanApprovalFlow(t *testing.T) {
 		return out.String()
 	}
 
-	h.room.runAgent(ctx, "product", h.project, 0, caller{}) // Product's run wrote the plan
+	h.room.runAgent(ctx, "product", Chat{Name: h.project}, 0, caller{}) // Product's run wrote the plan
 	posted := plansPosted()
 	if len(posted) != 1 || !strings.Contains(posted[0], "Export CSV (.backlog/items/0003-export-csv/plan.md)") ||
 		!strings.Contains(posted[0], "1. CSV endpoint with tests\n2. Download button") {
@@ -1106,13 +1109,13 @@ func TestPlanApprovalFlow(t *testing.T) {
 		t.Error("Noodle can see the item before its plan is approved")
 	}
 
-	h.room.runAgent(ctx, "product", h.project, 0, caller{})
+	h.room.runAgent(ctx, "product", Chat{Name: h.project}, 0, caller{})
 	if n := len(plansPosted()); n != 1 {
 		t.Errorf("plan announced %d times; want once", n)
 	}
 
 	tap("plan-no:proj:3") // Change: Product revises, and the next run re-announces it
-	h.room.runAgent(ctx, "product", h.project, 0, caller{})
+	h.room.runAgent(ctx, "product", Chat{Name: h.project}, 0, caller{})
 	if n := len(plansPosted()); n != 2 {
 		t.Errorf("after Change, plan announced %d times in total; want 2", n)
 	}
@@ -1413,7 +1416,7 @@ func TestCommandBeatsMentionWhenRouting(t *testing.T) {
 	}
 	for text, want := range cases {
 		for i := 0; i < 200; i++ {
-			if got := h.room.route(text, nil); got != want {
+			if got := h.room.route(text, nil, Chat{}); got != want {
 				t.Fatalf("route(%q) = %q on try %d, want %q", text, got, i, want)
 			}
 		}
@@ -1433,7 +1436,7 @@ func TestCommandBeatsMentionWhenRouting(t *testing.T) {
 	}
 	for _, c := range replies {
 		for i := 0; i < 200; i++ {
-			if got := h.room.route(c.text, h.ui.quote(c.reply)); got != c.want {
+			if got := h.room.route(c.text, h.ui.quote(c.reply), Chat{}); got != c.want {
 				t.Fatalf("route(%q) replying to %d = %q on try %d, want %q", c.text, c.reply.From.ID, got, i, c.want)
 			}
 		}
@@ -1573,7 +1576,7 @@ func TestMentionedAgentAnswersReadOnly(t *testing.T) {
 	h.replyAs("product", "@eng_bot is the cache stale?")
 	h.room.state.Append(h.project, "@me", "/pm ask eng about the cache")
 
-	h.room.runAgent(context.Background(), "product", h.project, 0, caller{})
+	h.room.runAgent(context.Background(), "product", Chat{Name: h.project}, 0, caller{})
 	h.room.runs.Wait()
 
 	turns := h.turns()
@@ -1615,7 +1618,7 @@ func TestAgentMentioningItselfHandsOffNothing(t *testing.T) {
 	h := newHarness(t)
 	h.replyAs("product", "@pm_bot note to self: check the cache")
 
-	h.room.runAgent(context.Background(), "product", h.project, 0, caller{})
+	h.room.runAgent(context.Background(), "product", Chat{Name: h.project}, 0, caller{})
 	h.room.runs.Wait()
 
 	if n := len(h.turns()); n != 1 {
@@ -1631,7 +1634,7 @@ func TestHandoffChainStopsAfterMaxHops(t *testing.T) {
 	h.replyAs("engineer", "@qa_bot over to you")
 	h.replyAs("qa", "@pm_bot over to you")
 
-	h.room.runAgent(context.Background(), "product", h.project, 0, caller{})
+	h.room.runAgent(context.Background(), "product", Chat{Name: h.project}, 0, caller{})
 	h.room.runs.Wait()
 
 	var ran []string
@@ -1707,7 +1710,7 @@ func TestQueuedReplyKeepsItsHandoffDepth(t *testing.T) {
 	h.replyAs("engineer", "@qa_bot over to you")
 
 	h.tg.setFailing(true)
-	h.room.runAgent(ctx, "engineer", h.project, 0, caller{agent: "product", hops: maxHops})
+	h.room.runAgent(ctx, "engineer", Chat{Name: h.project}, 0, caller{agent: "product", hops: maxHops})
 	h.tg.setFailing(false)
 	dir, _ := h.room.cfg.OutboxDir(h.project)
 	queued, _ := filepath.Glob(filepath.Join(dir, "*.json"))
@@ -1795,7 +1798,7 @@ func TestReadOnlyTurnKeepsPluginsAndDeniesButNoAllows(t *testing.T) {
 	os.WriteFile(filepath.Join(proj, ".claude", "settings.local.json"), []byte(`{"permissions":{"deny":["Bash(kill:*)"]}}`), 0o644)
 	h.room.state.Append(h.project, "engineer", "@pm_bot status?")
 
-	h.room.runAgent(context.Background(), "product", h.project, 0, caller{agent: "engineer", hops: 1})
+	h.room.runAgent(context.Background(), "product", Chat{Name: h.project}, 0, caller{agent: "engineer", hops: 1})
 
 	raw, err := os.ReadFile(filepath.Join(h.bin, "settings.json"))
 	if err != nil {
@@ -1825,14 +1828,14 @@ func TestReadOnlyTurnStillGetsTheProjectsClaudeMd(t *testing.T) {
 	os.WriteFile(filepath.Join(proj, ".claude", "CLAUDE.md"), []byte("project rule: never touch vendor/"), 0o644)
 	system := func() string { raw, _ := os.ReadFile(filepath.Join(h.bin, "system.txt")); return string(raw) }
 
-	h.room.runAgent(context.Background(), "product", h.project, 0, caller{agent: "engineer", hops: 1})
+	h.room.runAgent(context.Background(), "product", Chat{Name: h.project}, 0, caller{agent: "engineer", hops: 1})
 	for _, want := range []string{"project rule: run make check", "project rule: never touch vendor/"} {
 		if !strings.Contains(system(), want) {
 			t.Errorf("read-only turn's system prompt lacks %q:\n%s", want, system())
 		}
 	}
 
-	h.room.runAgent(context.Background(), "product", h.project, 0, caller{})
+	h.room.runAgent(context.Background(), "product", Chat{Name: h.project}, 0, caller{})
 	if strings.Contains(system(), "project rule") {
 		t.Errorf("a human's turn loads CLAUDE.md itself; agentroom shouldn't add it twice:\n%s", system())
 	}
@@ -1844,7 +1847,7 @@ func TestBusyAgentDoesNotAnnounceAHandoffItQueues(t *testing.T) {
 	lock.Lock()
 	done := make(chan struct{})
 	go func() {
-		h.room.runAgent(context.Background(), "product", h.project, 0, caller{agent: "engineer", hops: 1})
+		h.room.runAgent(context.Background(), "product", Chat{Name: h.project}, 0, caller{agent: "engineer", hops: 1})
 		close(done)
 	}()
 	time.Sleep(100 * time.Millisecond) // let the handoff find the agent busy
@@ -1867,7 +1870,7 @@ func TestHandedOffAnswerRepliesToThePostThatAskedIt(t *testing.T) {
 	h.replyAs("product", "@eng_bot is the cache stale?")
 	h.room.state.Append(h.project, "@me", "/pm check the cache")
 
-	h.room.runAgent(context.Background(), "product", h.project, 77, caller{})
+	h.room.runAgent(context.Background(), "product", Chat{Name: h.project}, 77, caller{})
 	h.room.runs.Wait()
 
 	h.tg.mu.Lock()
@@ -1896,7 +1899,7 @@ func sameJSON(raw []byte, want string) bool {
 // readOnlyTurn runs product as handed off by engineer and returns the --setting-sources value,
 // the --settings JSON and the system prompt that the fake claude received.
 func (h *harness) readOnlyTurn() (sources string, settings []byte, system string) {
-	h.room.runAgent(context.Background(), "product", h.project, 0, caller{agent: "engineer", hops: 1})
+	h.room.runAgent(context.Background(), "product", Chat{Name: h.project}, 0, caller{agent: "engineer", hops: 1})
 	turns := h.turns()
 	_, sources, _ = strings.Cut(turns[len(turns)-1], "\nsettings: ")
 	sources, _, _ = strings.Cut(sources, "\n")
@@ -2138,7 +2141,7 @@ func TestTheTUIFrontEndNeedsNoTelegramSettings(t *testing.T) {
 		t.Fatalf("a TUI config with no chat_id, allowed_users, tokens or listener: %v", err)
 	}
 	room := &Room{cfg: cfg}
-	if got := room.route("@engineer why is it red?", nil); got != "engineer" {
+	if got := room.route("@engineer why is it red?", nil, Chat{}); got != "engineer" {
 		t.Errorf("@engineer routed to %q, want engineer (its bot's username means nothing in the TUI)", got)
 	}
 

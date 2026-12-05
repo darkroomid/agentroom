@@ -246,3 +246,176 @@ func TestTUIAPaneDrawsItsNewestMessages(t *testing.T) {
 		t.Errorf("the pane's top:\n%s", ansi.Strip(h.m.shown[:300]))
 	}
 }
+
+// said is what pane holds, one "from: text" line per message.
+func (h *tuiHarness) said(pane string) string {
+	h.ui.mu.Lock()
+	defer h.ui.mu.Unlock()
+	var b strings.Builder
+	for _, m := range h.ui.msgs {
+		if m.pane == pane {
+			b.WriteString(m.from + ": " + m.text + "\n")
+		}
+	}
+	return b.String()
+}
+
+// sayAndWait types text into pane and waits until pane shows want.
+func (h *tuiHarness) sayAndWait(t *testing.T, pane, text, want string) {
+	t.Helper()
+	h.ui.say(pane, text)
+	h.waitIn(t, pane, want)
+}
+
+func (h *tuiHarness) waitIn(t *testing.T, pane, want string) {
+	t.Helper()
+	waitFor(t, pane+" shows "+want, func() bool { return strings.Contains(h.said(pane), want) })
+}
+
+func (h *tuiHarness) file(name string) string {
+	raw, _ := os.ReadFile(filepath.Join(h.bin, name))
+	return string(raw)
+}
+
+func TestADMTurnRunsInTheWorkspaceWithItsOwnTranscript(t *testing.T) {
+	h := newTUIHarness(t)
+	h.addAgent(&AgentConfig{Name: "engineer"})
+	h.replyAs("engineer", "eng here")
+	h.room.state.SetActive("other")
+	h.sayAndWait(t, "proj", "@pm_bot project question", "product: on it")
+	h.sayAndWait(t, "dm:engineer", "private note for @pm_bot", "engineer: eng here")
+
+	turns := h.turns()
+	if len(turns) != 2 || !strings.HasPrefix(turns[1], "New messages in this chat") ||
+		!strings.Contains(turns[1], "private note") || strings.Contains(turns[1], "project question") {
+		t.Fatalf("the DM's turn, the second of:\n%s", strings.Join(turns, "----\n"))
+	}
+	if cwd := strings.TrimSpace(h.file("cwd")); cwd != h.room.cfg.WorkspaceRoot {
+		t.Errorf("the DM's turn ran in %s, not the workspace %s", cwd, h.room.cfg.WorkspaceRoot)
+	}
+	if env := h.file("env"); env != "AGENTROOM_AGENT=engineer\nAGENTROOM_PROJECT=\n" {
+		t.Errorf("the DM's turn was told:\n%s", env)
+	}
+	if !strings.Contains(h.file("system.txt"), "workspace folder "+h.room.cfg.WorkspaceRoot) {
+		t.Errorf("the DM's system prompt: %s", h.file("system.txt"))
+	}
+	if h.room.state.Session("engineer", "dm:engineer") != "fresh-1" || h.room.state.Session("engineer", "other") != "" {
+		t.Errorf("sessions: %v", h.room.state.Sessions)
+	}
+
+	h.sayAndWait(t, "proj", "@pm_bot and now?", "product: on it\n@")
+	waitFor(t, "a third turn", func() bool { return len(h.turns()) == 3 })
+	if last := h.turns()[2]; strings.Contains(last, "private note") || strings.Contains(last, "eng here") {
+		t.Errorf("the DM leaked into proj's room:\n%s", last)
+	}
+}
+
+func TestAGroupAnswersFromItsMembersOnly(t *testing.T) {
+	h := newTUIHarness(t)
+	h.addAgent(&AgentConfig{Name: "engineer"})
+	h.addAgent(&AgentConfig{Name: "qa"})
+	h.replyAs("engineer", "@qa can you check?")
+	h.sayAndWait(t, "proj", "/invite qa", "Usage: /invite <agent> … in a group")
+	h.ui.say("proj", "/group core")
+	h.waitIn(t, "group:core", "core has nobody yet")
+	h.sayAndWait(t, "group:core", "anyone?", "Nobody is in this group yet")
+	h.sayAndWait(t, "group:core", "/invite engineer nobody", "No agent nobody")
+	h.sayAndWait(t, "group:core", "/invite engineer", "core: engineer.")
+
+	h.sayAndWait(t, "group:core", "@pm_bot are you there?", "engineer: @qa can you check?")
+	if env := h.file("env"); !strings.Contains(env, "AGENTROOM_AGENT=engineer") {
+		t.Errorf("a mention of a non-member went to:\n%s", env)
+	}
+	time.Sleep(300 * time.Millisecond) // a handoff to qa, who isn't a member, would have started
+	if n := len(h.turns()); n != 1 {
+		t.Errorf("%d turns; only the engineer is in the group", n)
+	}
+
+	h.sayAndWait(t, "group:core", "/invite qa", "core: engineer, qa.")
+	h.replyAs("engineer", "ok")
+	h.sayAndWait(t, "group:core", "@qa your turn", "qa: on it")
+	if members, _ := h.room.state.Members("core"); strings.Join(members, ",") != "engineer,qa" {
+		t.Errorf("members: %v", members)
+	}
+}
+
+func TestTelegramHasNoGroups(t *testing.T) {
+	h := newHarness(t)
+	h.room.onInbound(context.Background(), Inbound{Msg: 1, From: "@me", Text: "/group core product"})
+	h.room.runs.Wait()
+	if names := h.room.state.GroupNames(); len(names) != 0 {
+		t.Errorf("groups made from Telegram: %v", names)
+	}
+}
+
+func TestRenamingAGroupKeepsItsConversation(t *testing.T) {
+	h := newTUIHarness(t)
+	h.addAgent(&AgentConfig{Name: "engineer"})
+	h.ui.say("proj", "/group core engineer")
+	h.waitIn(t, "group:core", "core: engineer.")
+	h.ui.say("proj", "/group crowd")
+	h.waitIn(t, "group:crowd", "crowd has nobody")
+	h.room.state.SetSession("engineer", "group:core", "sess-core")
+	h.room.state.Append("group:core", "@me", "said before the rename")
+
+	h.sayAndWait(t, "group:core", "/rename core crowd", "There is a group crowd already")
+	h.sayAndWait(t, "group:core", "/rename core no/slash", "Usage: /rename")
+	h.sayAndWait(t, "group:core", "/rename nope crew", "No group nope")
+	h.ui.say("group:core", "/rename core crew")
+	h.waitIn(t, "group:crew", "core is crew now")
+	if h.said("group:core") != "" || !strings.Contains(h.said("group:crew"), "/rename core crowd") {
+		t.Errorf("the room's messages didn't move:\ncore:\n%s\ncrew:\n%s", h.said("group:core"), h.said("group:crew"))
+	}
+	if _, ok := h.room.state.Members("core"); ok {
+		t.Errorf("core is still a group: %v", h.room.state.GroupNames())
+	}
+
+	h.sayAndWait(t, "group:crew", "carry on", "engineer: on it")
+	resumes := strings.Fields(h.file("resumes"))
+	if len(resumes) != 1 || resumes[0] != "sess-core" || !strings.Contains(h.turns()[0], "said before the rename") {
+		t.Errorf("the turn after the rename resumed %v with:\n%s", resumes, h.turns()[0])
+	}
+}
+
+func TestDeletingAGroupForgetsIt(t *testing.T) {
+	h := newTUIHarness(t)
+	h.addAgent(&AgentConfig{Name: "engineer"})
+	h.ui.say("proj", "/group core engineer")
+	h.waitIn(t, "group:core", "core: engineer.")
+	h.sayAndWait(t, "group:core", "remember the cache", "engineer: on it")
+	h.sayAndWait(t, "proj", "/ungroup core", "Deleted the group core")
+	if _, ok := h.room.state.Members("core"); ok || h.said("group:core") != "" ||
+		h.room.state.Session("engineer", "group:core") != "" {
+		t.Fatalf("core after /ungroup: groups %v, sessions %v, pane:\n%s", h.room.state.GroupNames(),
+			h.room.state.Sessions, h.said("group:core"))
+	}
+	for _, e := range h.room.state.Transcript() {
+		if strings.Contains(e.Text, "remember the cache") {
+			t.Errorf("the transcript kept %+v", e)
+		}
+	}
+
+	h.ui.say("proj", "/group core engineer")
+	h.waitIn(t, "group:core", "core: engineer.")
+	h.sayAndWait(t, "group:core", "fresh start", "engineer: on it")
+	if turns := h.turns(); strings.Contains(turns[len(turns)-1], "remember the cache") {
+		t.Errorf("the new core remembers the old one:\n%s", turns[len(turns)-1])
+	}
+}
+
+func TestAGroupStaysWhileAnAgentWorksInIt(t *testing.T) {
+	h := newTUIHarness(t)
+	h.addAgent(&AgentConfig{Name: "engineer"})
+	h.ui.say("proj", "/group core engineer")
+	h.waitIn(t, "group:core", "core: engineer.")
+	h.setMode("wait")
+	h.ui.say("group:core", "a long job")
+	waitFor(t, "the turn to start", func() bool { return h.file("cwd") != "" })
+	h.sayAndWait(t, "proj", "/ungroup core", "engineer is still working in core, try again when it's done")
+	h.sayAndWait(t, "proj", "/rename core crew", "engineer is still working in core")
+	os.WriteFile(filepath.Join(h.bin, "go"), nil, 0o644)
+	waitFor(t, "the reply", func() bool { return strings.Contains(h.said("group:core"), "engineer: on it") })
+	if _, ok := h.room.state.Members("core"); !ok {
+		t.Errorf("core is gone")
+	}
+}
