@@ -4,6 +4,9 @@ A Telegram group where three AI agents — **Product**, **Engineer** and **QA** 
 any repo in a workspace folder on your VM. You talk to them in the group; Noodle does the coding
 in the background using pstack playbooks; QA reports back, and each stage Noodle holds for review gets an Approve/Reject card.
 
+To work in a terminal instead of a Telegram group, skip steps 2 and 3 and see
+[10.4](#104-in-the-terminal-instead-of-telegram).
+
 ---
 
 ## Contents
@@ -659,6 +662,10 @@ agentroom refuses to start if `listener` or `default_agent` isn't an agent, or i
 share a `command` or `username` (case-insensitive), or a command clashes with a workspace
 command (`/projects`, `/use`, `/where`, `/new`, `/noodle`, `/reset`).
 
+With `frontend: tui` (10.4), agentroom doesn't need `chat_id`, `allowed_users`, `listener`, or
+any agent's `token_env`. It ignores each agent's `username`, so you mention an agent by its
+name.
+
 ### 8.4 Role prompts
 
 `prompts/product.md`, `prompts/engineer.md`, `prompts/qa.md` ship with the code. Each is appended
@@ -900,9 +907,62 @@ Noodle loops keep running across agentroom restarts with the account they starte
 switching a project's account, `/noodle stop` and `/noodle start` it. Chat sessions belong to
 an account, so each agent starts a fresh session there on its next message.
 
+### 10.4 In the terminal instead of Telegram
+
+agentroom can show the team chat as a terminal UI. The agents, the commands in section 11,
+Noodle loops and review cards work the same way.
+
+1. Skip steps 2 and 3. You need no bots, tokens or group.
+2. In `config.yaml`, set `frontend: tui`.
+3. Start agentroom in a terminal at least 100 columns wide:
+
+   ```sh
+   go run . config.yaml
+   ```
+
+You see the workspace pane, a list of panes on the left, and an input line at the bottom.
+
+The list holds **workspace** and one pane per project. A pane works like a topic in a group
+with Topics on:
+
+- A message you type in a project's pane is about that project.
+- In the workspace pane, the active project applies, as in General. `/use <name>` switches it.
+- An answer appears next to the message it answers. Outside its project's pane it starts
+  with `[project]`.
+- A post that answers nothing, such as a plan card or a QA verdict, goes to its project's pane.
+- ▶ marks the active project, 🍜 a running Noodle loop, and ● a pane with messages you haven't seen.
+
+Each pane starts with its project's transcript, so a restart keeps the conversation. A pane
+shows its newest 500 messages.
+
+| Key | Does |
+|---|---|
+| Enter | Send the line |
+| Ctrl+N, Ctrl+P | Next or previous pane (Ctrl+Down and Ctrl+Up also work) |
+| Alt+1 … Alt+9 | Tap a button of the message whose buttons are numbered: the newest one with buttons, unless you moved the numbers |
+| Tab, Shift+Tab | Move the numbers to an older or a newer message with buttons |
+| F1 … F6 | The `/menu` keys: Todos, Plans, Noodle, Projects, Where, PRDs |
+| Ctrl+O | Open the pane's newest doc file with `xdg-open` or `open` |
+| PgUp, PgDn | Scroll the pane |
+| Ctrl+C | Stop agentroom |
+
+Some things differ from Telegram:
+
+- To address an agent, mention it by name (`@engineer`) or use its command (`/eng`). You can't
+  reply to a message.
+- `/plans detail` writes the HTML files to `<workspace>/.agentroom/view/` and shows their paths.
+- A tap's short answer, such as "That section is gone", shows on the line above the input.
+  So does the name of each agent at work.
+- The log goes to `agentroom.log` next to `state_file`, so it doesn't draw over the screen.
+- agentroom runs only while the terminal UI is open. Ctrl+C stops running agent turns, then
+  exits. Noodle loops keep running. Their posts wait in each project's outbox and appear the
+  next time you start agentroom.
+
 ---
 
 ## 11. Using it from Telegram
+
+The commands work the same in the terminal UI (10.4), where F1 to F6 stand in for the `/menu` keys.
 
 ### Commands
 
@@ -1147,7 +1207,9 @@ Recommendation: stay on `process` until your VM is the bottleneck.
 | `env TG_… doesn't hold a bot token` | Copy the whole token from BotFather, `<bot id>:<secret>` |
 | A handed-off turn fails with a sandbox error | Install `bubblewrap` and `socat` (step 1) |
 | `workspace_root: no such file` | Create it or fix the path |
-| `chat_id and workspace_root are required` | Fill in `chat_id` (step 3); `setup-workspace.sh` leaves it at 0 |
+| `workspace_root is required` | Set `workspace_root` to the workspace folder |
+| `chat_id is required for Telegram` | Fill in `chat_id` (step 3); `setup-workspace.sh` leaves it at 0. For the terminal UI, set `frontend: tui` (10.4) |
+| `frontend "…": use telegram or tui` | Fix `frontend` in `config.yaml`, or remove it for Telegram |
 | `allowed_users is empty` | Add your numeric Telegram user ID (step 3) |
 | `listener "product" is not an agent` | `listener` must match a key under `agents:` |
 | `default_agent "…" is not an agent` | Fix the name or set `default_agent: ""` |
@@ -1209,6 +1271,15 @@ file Noodle's web UI writes) and waits up to 60 s for Noodle's answer in
   something else holds those ports, `noodle.log` says `no available port` and the loop runs
   without a UI. Set `[server] enabled = false` or a fixed `port`.
 - Running out of usage → lower `max_concurrency`, `/noodle stop` idle projects.
+
+### The terminal UI
+
+| Symptom | Fix |
+|---|---|
+| Alt+1 types `1` or does nothing | The terminal doesn't send Option or Alt as Esc. In iTerm2, set the Option key to **Esc+**. In macOS Terminal, turn on **Use Option as Meta key** |
+| The first keys you type vanish | At start, agentroom asks the terminal for its background colour. A terminal that never answers, such as some serial consoles, takes the first keys as the answer. Use a terminal emulator, or type again |
+| Lines wrap and the screen breaks up | Widen the terminal to at least 100 columns |
+| Nothing shows in the screen when something fails | Read `agentroom.log` next to `state_file` |
 
 ---
 

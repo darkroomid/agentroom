@@ -190,4 +190,4 @@ if command -v noodle >/dev/null 2>&1; then
 		warn "noodle rejects this config:"; printf '%s\n' "$skills" | sed 's/^/      /' >&2
 	fi
 fi
-echo "next: in Telegram, /use $name then /noodle start"
+echo "next: in the chat (Telegram or the terminal UI), /use $name then /noodle start"

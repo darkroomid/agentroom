@@ -212,6 +212,14 @@ As built:
 - [ ] Verify: a fresh reader can start the TUI from the README alone. Check it by following
       the README in a clean shell.
 
+As built: README "Run in the terminal", GUIDE 10.4 (how-to and keys), a pointer from the
+GUIDE's intro and section 11, the start-up errors from PR3 in 13, and a TUI table in 13.
+The scripts' hints name the TUI too. Verified in a clone with an empty HOME: the README's
+commands, then the real binary in a pseudo-terminal showed the panes and keys, listed the
+new project for /projects, and exited 0 on Ctrl+C. A fix landed first, in its own commit:
+with frontend: tui the config drops the agents' bot usernames, so a config made from
+config.example.yaml mentions agents by name.
+
 ## Open questions (product calls, not settled by running anything)
 
 1. Should the TUI ever run alongside Telegram, for example a TUI on the laptop while the
