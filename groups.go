@@ -138,8 +138,36 @@ func (r *Room) inChat(chat Chat, agent string) bool {
 	return true
 }
 
+// agentNamed is the agent tok names: its name or its handle, with or without an @, in any case.
+func (r *Room) agentNamed(tok string) (string, bool) {
+	tok = strings.TrimPrefix(tok, "@")
+	if r.cfg.Agents[tok] != nil {
+		return tok, true
+	}
+	for _, name := range r.agentNames() {
+		if strings.EqualFold(name, tok) || strings.EqualFold(r.cfg.Agents[name].Handle(), tok) {
+			return name, true
+		}
+	}
+	return "", false
+}
+
+// handle is how the chat names agent: an @ and its handle.
+func (r *Room) handle(agent string) string { return "@" + r.cfg.Agents[agent].Handle() }
+
+// handles are agents as the chat names them, joined by ", ".
+func (r *Room) handles(agents []string) string {
+	named := make([]string, len(agents))
+	for i, a := range agents {
+		named[i] = r.handle(a)
+	}
+	return strings.Join(named, ", ")
+}
+
 // groupCmd answers /group <name> [agent …], which makes a group or adds to one and opens it;
-// /invite and /remove <agent …> in a group; /rename <group> <name>; and /ungroup <group>.
+// /invite and /remove <agent …> in a group; /rename <group> <name>; and /ungroup <group>. An
+// agent is its name or its @handle. Only a group's own room hears who its members are: from
+// elsewhere, /group with an existing group's name changes nothing.
 func (r *Room) groupCmd(ctx context.Context, ui rooms, cmd, arg string, here Chat, replyTo int) {
 	args := strings.Fields(arg)
 	switch cmd {
@@ -151,27 +179,35 @@ func (r *Room) groupCmd(ctx context.Context, ui rooms, cmd, arg string, here Cha
 			r.say(ctx, "Usage: /group <name> [agent …]. A name is letters, digits, '.', '_' and '-'.", replyTo)
 			return
 		}
-		here, args = Chat{GroupChat, args[0]}, args[1:]
+		group := Chat{GroupChat, args[0]}
+		if _, exists := r.state.Members(group.Name); exists && group != here {
+			r.say(ctx, "There is a group "+group.Name+" already. Open it to invite agents.", replyTo)
+			return
+		}
+		here, args = group, args[1:]
 	default:
 		if here.Kind != GroupChat || len(args) == 0 {
 			r.say(ctx, "Usage: "+cmd+" <agent> … in a group. /group <name> makes one.", replyTo)
 			return
 		}
 	}
-	for _, name := range args {
-		if r.cfg.Agents[name] == nil {
-			r.say(ctx, "❌ No agent "+name+". Agents: "+strings.Join(r.agentNames(), ", "), replyTo)
+	var agents []string
+	for _, tok := range args {
+		name, ok := r.agentNamed(tok)
+		if !ok {
+			r.say(ctx, "❌ No agent "+tok+". Agents: "+r.handles(r.agentNames()), replyTo)
 			return
 		}
+		agents = append(agents, name)
 	}
 	members, _ := r.state.Members(here.Name)
 	if cmd == "/remove" {
-		members = slices.DeleteFunc(members, func(m string) bool { return slices.Contains(args, m) })
+		members = slices.DeleteFunc(members, func(m string) bool { return slices.Contains(agents, m) })
 	} else {
-		members = append(members, args...)
+		members = append(members, agents...)
 	}
 	r.state.SetMembers(here.Name, members)
-	text := "👥 " + here.Name + ": " + strings.Join(r.members(here.Name), ", ") + ". @name picks one; else the default agent answers, or the first."
+	text := "👥 " + here.Name + ": " + r.handles(r.members(here.Name)) + ". @name picks one; else the default agent answers, or the first."
 	if len(r.members(here.Name)) == 0 {
 		text = "👥 " + here.Name + " has nobody yet. /invite <agent> … adds agents."
 	}
@@ -193,7 +229,7 @@ func (r *Room) moveGroup(ctx context.Context, ui rooms, cmd string, args []strin
 	}
 	_, exists := r.state.Members(from.Name)
 	_, taken := r.state.Members(to.Name)
-	busy := r.working(from.Key())
+	busy := r.working(from.Key()) != ""
 	switch {
 	case from.Name == "":
 		r.say(ctx, usage, replyTo)
@@ -201,8 +237,8 @@ func (r *Room) moveGroup(ctx context.Context, ui rooms, cmd string, args []strin
 		r.say(ctx, "❌ No group "+from.Name+".", replyTo)
 	case taken:
 		r.say(ctx, "❌ There is a group "+to.Name+" already.", replyTo)
-	case busy != "":
-		r.say(ctx, busy+" is still working in "+from.Name+", try again when it's done.", replyTo)
+	case busy: // it may be typed outside the group, so it names no member
+		r.say(ctx, "An agent is still working in "+from.Name+", try again when it's done.", replyTo)
 	case to.Name == "":
 		ui.Move(from.Key(), "")
 		r.state.MoveGroup(from.Name, "")
