@@ -184,7 +184,7 @@ func (r *Room) groupCmd(ctx context.Context, ui rooms, ans answer, cmd, arg stri
 		r.moveGroup(ctx, ui, ans, cmd, args, replyTo)
 		return
 	case "/members":
-		r.listMembers(ctx, here, replyTo)
+		r.listMembers(ctx, ans, here, replyTo)
 		return
 	case "/group":
 		if len(args) == 0 || !projectName.MatchString(args[0]) {
@@ -233,9 +233,9 @@ func (r *Room) groupCmd(ctx context.Context, ui rooms, ans answer, cmd, arg stri
 // they differ, marked while its turn runs there, then where the group works, with a button per
 // member that removes it. It lists only the group it's typed in, so it takes no name, and
 // anywhere else it names no group or agent.
-func (r *Room) listMembers(ctx context.Context, here Chat, replyTo int) {
+func (r *Room) listMembers(ctx context.Context, ans answer, here Chat, replyTo int) {
 	if here.Kind != GroupChat {
-		r.say(ctx, "/members works in a group room.", replyTo)
+		ans.as(asNotice).say(ctx, "/members works in a group room.", replyTo)
 		return
 	}
 	lines := []string{"👥 " + here.Name + ":"}
@@ -257,7 +257,7 @@ func (r *Room) listMembers(ctx context.Context, here Chat, replyTo int) {
 		lines = append(lines, "Nobody yet. /invite <agent> … adds agents.")
 	}
 	lines = append(lines, "Works in "+cmp(r.state.RoomProject(here.Key()), "the workspace")+".")
-	r.sayWith(ctx, strings.Join(lines, "\n"), tapRows(3, buttons...), replyTo)
+	ans.about("members · "+here.Name, true).sayWith(ctx, strings.Join(lines, "\n"), tapRows(3, buttons...), replyTo)
 }
 
 // moveGroup answers /rename <group> <name> and /ungroup <group>. Neither runs while an agent works

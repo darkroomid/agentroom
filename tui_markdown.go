@@ -226,16 +226,18 @@ func plainLines(s string, w int) []string {
 // prose draws Markdown w wide through glamour. A single newline breaks the line, as in a chat;
 // a word wider than w breaks where it passes it.
 func (m *tuiModel) prose(md string, w int) []string {
-	if m.renderer == nil {
+	r := m.renderers[w]
+	if r == nil {
 		style, none := styles.DarkStyleConfig, uint(0)
 		style.Document.Margin = &none // the bubble has its own
 		// glamour lets a line end one past its width when the last word ends in "," or ".".
-		m.renderer, _ = glamour.NewTermRenderer(glamour.WithStyles(style), glamour.WithWordWrap(w-1), glamour.WithPreservedNewLines())
+		r, _ = glamour.NewTermRenderer(glamour.WithStyles(style), glamour.WithWordWrap(w-1), glamour.WithPreservedNewLines())
+		m.renderers[w] = r
 	}
-	if m.renderer == nil {
+	if r == nil {
 		return plainLines(md, w)
 	}
-	out, err := m.renderer.Render(md)
+	out, err := r.Render(md)
 	if err != nil {
 		return plainLines(md, w)
 	}

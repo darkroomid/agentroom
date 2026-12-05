@@ -87,31 +87,42 @@ var sure = map[string]struct{ question, yes string }{
 	"remove": {"Remove %s from this group?", "➖ Yes, remove"},
 }
 
+// question is what a tap of data asks before it acts, and the button that answers yes: "" for
+// a tap that acts at once, a yes among them. yes has no data when it wouldn't fit.
+func question(data string) (string, Button) {
+	parts := strings.SplitN(data, ":", 3)
+	if len(parts) != 3 || parts[0] != "run" || strings.HasSuffix(parts[2], ".yes") {
+		return "", Button{}
+	}
+	project, token := parts[1], parts[2]
+	verb, arg, _ := strings.Cut(token, ".")
+	s, ok := sure[verb]
+	if !ok {
+		return "", Button{}
+	}
+	yes, ok := tap(s.yes, project, token+".yes")
+	if !ok {
+		yes = Button{}
+	}
+	return fmt.Sprintf(s.question, cmp(arg, project)), yes
+}
+
 // onTap runs the command a tapped answer button stands for, as a reply to the tapped message.
 func (r *Room) onTap(ctx context.Context, in Inbound, project, token string) {
 	answer, replyTo := in.Answer, in.Msg
 	confirmed := strings.HasSuffix(token, ".yes")
-	token = strings.TrimSuffix(token, ".yes")
-	cmd := tapCommand(project, token)
+	cmd := tapCommand(project, strings.TrimSuffix(token, ".yes"))
 	if cmd == "" {
 		answer("This button doesn't do anything any more.")
 		return
 	}
-	verb, arg, _ := strings.Cut(token, ".")
-	if s, ok := sure[verb]; ok && !confirmed {
-		answer("")
-		what := project
-		if arg != "" {
-			what = arg
+	answer("")
+	if q, yes := question(in.Tap); q != "" {
+		if yes.Data != "" {
+			r.sayWith(ctx, "⚠️ "+q, [][]Button{{yes}}, replyTo)
 		}
-		yes, ok := tap(s.yes, project, token+".yes")
-		if !ok {
-			return
-		}
-		r.sayWith(ctx, "⚠️ "+fmt.Sprintf(s.question, what), [][]Button{{yes}}, replyTo)
 		return
 	}
-	answer("")
 	if confirmed {
 		in.Clear()
 	}
@@ -144,16 +155,17 @@ func (r *Room) planTaps(project string, p itemPlan) [][]Button {
 }
 
 // waitingPlans answers /plans without an item: the plans waiting for approval, each with its
-// buttons.
-func (r *Room) waitingPlans(ctx context.Context, project string, replyTo int) {
+// buttons. A project's are the room's own; the workspace's aren't.
+func (r *Room) waitingPlans(ctx context.Context, ans answer, project string, replyTo int) {
 	plans := r.pendingPlans(project)
 	where, scope := project, project
 	if project == "" {
 		where, scope = "the workspace", "-"
 	}
+	ans = ans.about("plans · "+cmp(project, "workspace"), project != "")
 	if len(plans) == 0 {
 		b, _ := tap("📋 Todos", scope, "todos")
-		r.sayWith(ctx, "🗂 No plan in "+where+" waits for approval.", [][]Button{{b}}, replyTo)
+		ans.sayWith(ctx, "🗂 No plan in "+where+" waits for approval.", [][]Button{{b}}, replyTo)
 		return
 	}
 	var text strings.Builder
@@ -176,5 +188,5 @@ func (r *Room) waitingPlans(ctx context.Context, project string, replyTo int) {
 		}
 	}
 	text.WriteString("\n\nTap Plan for its steps and Approve, Docs for the plan, TRD and TSD.")
-	r.sayWith(ctx, text.String(), kb, replyTo)
+	ans.sayWith(ctx, text.String(), kb, replyTo)
 }

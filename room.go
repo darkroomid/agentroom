@@ -134,14 +134,17 @@ type answerKind uint8
 const (
 	inChat   answerKind = iota // in the room, as conversation
 	asNotice                   // outside the conversation: the terminal's status line
+	inPanel                    // beside the conversation: the terminal's panel, until the next replaces it
 )
 
 // answerKinds are the commands that don't answer in the chat. One that changes a setting, or
-// starts or stops Noodle, answers with notices. The terminal doesn't show their typed line
+// starts or stops Noodle, answers with notices. One that shows the backlog, the plans, the
+// projects or a group's members answers in a panel. The terminal doesn't show their typed line
 // either. Telegram answers every kind in the chat.
 var answerKinds = map[string]answerKind{
 	"/group": asNotice, "/invite": asNotice, "/remove": asNotice, "/rename": asNotice, "/ungroup": asNotice,
 	"/use": asNotice, "/reset": asNotice, "/new": asNotice, "/noodle": asNotice,
+	"/todos": inPanel, "/plans": inPanel, "/projects": inPanel, "/members": inPanel,
 }
 
 // kindOf is where the answers to text show: in the chat, unless it's a command listed above.
@@ -150,14 +153,38 @@ func kindOf(text string) answerKind {
 	return answerKinds[cmd]
 }
 
-// answer sends a command's answers where its kind says.
+// answer sends a command's answers where its kind says. A panel shows them under title, and
+// shows them again as things stand by running cmd, the command that asked. own says they're the
+// room's own: its members, its project's backlog.
 type answer struct {
-	r    *Room
-	kind answerKind
+	r          *Room
+	kind       answerKind
+	title, cmd string
+	own        bool
 }
 
-// answerTo is how the command text answers.
-func (r *Room) answerTo(text string) answer { return answer{r: r, kind: kindOf(text)} }
+// answerTo is how the command text answers. A front end without a panel, as Telegram, shows a
+// panel's answers in the chat.
+func (r *Room) answerTo(text string) answer {
+	cmd, _ := splitCommand(text)
+	a := answer{r: r, kind: kindOf(text), title: strings.TrimPrefix(cmd, "/"), cmd: text}
+	if _, ok := r.ui.(panel); a.kind == inPanel && !ok {
+		a.kind = inChat
+	}
+	return a
+}
+
+// about is a with its panel titled title, and own saying whether that's the room's own.
+func (a answer) about(title string, own bool) answer {
+	a.title, a.own = title, own
+	return a
+}
+
+// as is a answering as kind instead.
+func (a answer) as(kind answerKind) answer {
+	a.kind = kind
+	return a
+}
 
 // say answers text, as agentroom.
 func (a answer) say(ctx context.Context, text string, replyTo int) {
@@ -170,12 +197,15 @@ func (a answer) sayWith(ctx context.Context, text string, buttons [][]Button, re
 }
 
 // post answers p.
-func (a answer) post(ctx context.Context, p Post) (int, error) {
-	if a.kind == asNotice {
+func (a answer) post(ctx context.Context, p Post) {
+	switch ui, hasPanel := a.r.ui.(panel); {
+	case a.kind == asNotice:
 		a.r.ui.Notice(ctx, p)
-		return 0, nil
+	case a.kind == inPanel && hasPanel:
+		ui.Show(ctx, view{Post: p, title: a.title, cmd: a.cmd, own: a.own})
+	default:
+		a.r.ui.Post(ctx, p)
 	}
-	return a.r.ui.Post(ctx, p)
 }
 
 // command runs text if it's a workspace command, answered by agentroom directly (no Claude
@@ -192,7 +222,7 @@ func (r *Room) command(ctx context.Context, text string, chat Chat, replyTo int)
 		}
 		r.groupCmd(ctx, ui, ans, cmd, arg, chat, replyTo)
 	case "/projects":
-		r.listProjects(ctx, replyTo)
+		r.listProjects(ctx, ans, replyTo)
 	case "/use":
 		r.useProject(ctx, ans, arg, replyTo)
 	case "/where":
@@ -202,9 +232,9 @@ func (r *Room) command(ctx context.Context, text string, chat Chat, replyTo int)
 	case "/noodle":
 		r.noodleCmd(ctx, ans, arg, replyTo)
 	case "/todos":
-		r.todosCmd(ctx, arg, text, replyTo)
+		r.todosCmd(ctx, ans, arg, text, replyTo)
 	case "/plans":
-		r.plansCmd(ctx, arg, replyTo)
+		r.plansCmd(ctx, ans, arg, replyTo)
 	case "/prd":
 		r.prdCmd(ctx, arg, replyTo)
 	case "/spec":
@@ -277,7 +307,7 @@ func splitCommand(text string) (cmd, arg string) {
 
 // listProjects answers /projects. ▶ marks the active project, or in a front end with rooms the
 // project of the room it was asked in.
-func (r *Room) listProjects(ctx context.Context, replyTo int) {
+func (r *Room) listProjects(ctx context.Context, ans answer, replyTo int) {
 	current := r.state.ActiveProject()
 	if !r.hasActive() {
 		current = r.projectHere(replyTo)
@@ -306,7 +336,7 @@ func (r *Room) listProjects(ctx context.Context, replyTo int) {
 			buttons = append(buttons, t)
 		}
 	}
-	r.sayWith(ctx, b.String(), tapRows(2, buttons...), replyTo)
+	ans.sayWith(ctx, b.String(), tapRows(2, buttons...), replyTo)
 }
 
 // where answers /where: the project of the topic it was asked in, else the active project. In a

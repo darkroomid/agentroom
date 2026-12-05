@@ -45,8 +45,18 @@ type tui struct {
 	turns  map[*tuiTurn]bool // agent turns in flight
 	open   string            // the pane on screen; a post that names none lands here
 	seen   map[string]int    // pane -> its messages from others when it was last on screen
+	panel  *tuiPanel         // what a command shows beside the rooms; nil while there's none
 	status string            // a tap's answer or a notice, shown until `until`
 	until  time.Time
+}
+
+// tuiPanel is a command's answer beside the rooms, until another replaces it or x closes it. Its
+// message is in no pane, but it's filed under its ID in the room it was asked in, so its buttons
+// tap there and their answers land there. cmd, run there, shows it again. A panel of a room's
+// own has that room, and closes when another room opens.
+type tuiPanel struct {
+	title, cmd, room string
+	msg              *tuiMsg
 }
 
 // tuiTurn is an agent's turn in flight, and the pane it answers in ("" for none).
@@ -135,8 +145,20 @@ var oneCell = strings.NewReplacer("\uFE0F", "")
 
 // add files m and returns its ID.
 func (t *tui) add(m *tuiMsg) int {
+	tidy(m)
+	t.mu.Lock()
+	id := t.number(m)
+	t.msgs = append(t.msgs, m)
+	t.mu.Unlock()
+	t.notify()
+	return id
+}
+
+// tidy takes U+FE0F out of m's text and its buttons' labels (see oneCell). The room's own rows
+// stay as they are.
+func tidy(m *tuiMsg) {
 	m.text = oneCell.Replace(m.text)
-	kb := make([][]Button, len(m.buttons)) // the room's own rows stay as they are
+	kb := make([][]Button, len(m.buttons))
 	for r, row := range m.buttons {
 		kb[r] = make([]Button, len(row))
 		for i, b := range row {
@@ -144,12 +166,6 @@ func (t *tui) add(m *tuiMsg) int {
 		}
 	}
 	m.buttons = kb
-	t.mu.Lock()
-	id := t.number(m)
-	t.msgs = append(t.msgs, m)
-	t.mu.Unlock()
-	t.notify()
-	return id
 }
 
 // file gives m an ID without showing it, so the room can still ask where it was written.
@@ -193,6 +209,43 @@ func (t *tui) message(p Post) *tuiMsg {
 }
 
 func (t *tui) Post(ctx context.Context, p Post) (int, error) { return t.add(t.message(p)), nil }
+
+// Show shows v in the panel, in place of what it showed. A view of a room's own that comes once
+// the person has left that room isn't shown.
+func (t *tui) Show(ctx context.Context, v view) (int, error) {
+	m := t.message(v.Post)
+	tidy(m)
+	t.mu.Lock()
+	id := t.number(m)
+	p := &tuiPanel{title: oneCell.Replace(v.title), cmd: v.cmd, msg: m}
+	if v.own {
+		p.room = m.pane
+	}
+	if p.room == "" || p.room == t.open {
+		t.panel = p
+	}
+	t.mu.Unlock()
+	t.notify()
+	return id, nil
+}
+
+// closePanel closes the panel. It reports whether one was open.
+func (t *tui) closePanel() bool {
+	t.mu.Lock()
+	open := t.panel != nil
+	t.panel = nil
+	t.mu.Unlock()
+	t.notify()
+	return open
+}
+
+// setOpen opens pane. A panel of another room's own closes. mu is held.
+func (t *tui) setOpen(pane string) {
+	t.open = pane
+	if t.panel != nil && t.panel.room != "" && t.panel.room != pane {
+		t.panel = nil
+	}
+}
 
 // Notice shows p's text in the status line, its lines joined into one: 6 seconds for a change
 // made, 10 for an error, a usage line or a refusal, which take longer to act on.
@@ -289,13 +342,17 @@ func (t *tui) Move(from, to string) {
 	rooms := t.rooms()
 	all := slices.Concat(rooms[:]...)
 	t.mu.Lock()
+	if p := t.panel; p != nil && p.room == from && to != "" {
+		p.room, p.msg.pane = to, to
+	}
 	if t.open == from {
-		t.open = to
+		open := to
 		if i := slices.Index(all, from); to == "" && i+1 < len(all) {
-			t.open = all[i+1]
+			open = all[i+1]
 		} else if to == "" && i > 0 {
-			t.open = all[i-1]
+			open = all[i-1]
 		}
+		t.setOpen(open)
 	}
 	if to != "" {
 		t.seen[to] = t.seen[from]
@@ -348,6 +405,11 @@ func (t *tui) Menu(ctx context.Context, replyTo int) {
 		"↑ ↓ or j k   scroll\n" +
 		strings.Join(keys[:3], " · ") + "\n" + strings.Join(keys[3:], " · ") + "\n" +
 		"Esc          back to the room list · ? these keys · q quit\n\n" +
+		"The panel, where t, p, a and m show what they list:\n" +
+		"x            close it, from the room list or a room\n" +
+		"↑ ↓ or j k   scroll it, from a room\n" +
+		"Tab          choose its buttons; close it for the room's\n\n" +
+		"b asks y/n before it starts or stops Noodle.\n" +
 		"While you write, @ suggests agents.",
 		ReplyTo: replyTo})
 }
@@ -365,28 +427,35 @@ func (t *tui) say(pane, text string) {
 	go t.in(t.ctx, Inbound{Msg: id, From: t.user, Text: text, Chat: parseChat(pane)})
 }
 
-// tap taps button n (from 1, across rows) of message id.
-func (t *tui) tap(id, n int) {
+// tap taps the button with data on message id. A tap on the panel's buttons shows the panel
+// again once it's done, unless its answer took the panel's place.
+func (t *tui) tap(id int, data string) {
 	t.mu.Lock()
-	m := t.byID[id]
-	var flat []Button
-	pane := ""
+	m, p := t.byID[id], t.panel
 	if m != nil {
-		pane = m.pane
-		for _, row := range m.buttons {
-			flat = append(flat, row...)
-		}
-	}
-	ok := n >= 1 && n <= len(flat)
-	if ok {
 		m.tapped = true
 	}
 	t.mu.Unlock()
-	if !ok {
+	if m == nil {
 		return
 	}
-	go t.in(t.ctx, Inbound{Msg: id, From: t.user, Tap: flat[n-1].Data, Chat: parseChat(pane),
-		Answer: t.answer, Clear: func() { t.clear(id) }})
+	go func() {
+		t.in(t.ctx, Inbound{Msg: id, From: t.user, Tap: data, Chat: parseChat(t.paneOf(id)),
+			Answer: t.answer, Clear: func() { t.clear(id) }})
+		if p != nil && p.msg == m {
+			t.again(p)
+		}
+	}()
+}
+
+// again runs panel p's command, which shows it as things stand, if it's still the panel.
+func (t *tui) again(p *tuiPanel) {
+	t.mu.Lock()
+	same, cmd, id, pane := t.panel == p, p.cmd, p.msg.id, p.msg.pane
+	t.mu.Unlock()
+	if same {
+		t.in(t.ctx, Inbound{Msg: id, From: t.user, Text: cmd, Chat: parseChat(pane)})
+	}
 }
 
 // answer shows a tap's answer, or a key's, in the status line.
@@ -430,6 +499,8 @@ type tuiSnapshot struct {
 	last    map[string]int       // pane -> its newest message's index in msgs
 	open    string
 	status  string
+	panel   tuiMsg // the panel's answer; its id is 0 while there's no panel
+	title   string // the panel's
 }
 
 func (t *tui) snapshot() tuiSnapshot {
@@ -450,6 +521,9 @@ func (t *tui) snapshot() tuiSnapshot {
 	if time.Now().Before(t.until) {
 		s.status = t.status
 	}
+	if t.panel != nil {
+		s.panel, s.title = *t.panel.msg, t.panel.title
+	}
 	return s
 }
 
@@ -457,7 +531,7 @@ func (t *tui) snapshot() tuiSnapshot {
 func (t *tui) show(pane string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.open = pane
+	t.setOpen(pane)
 }
 
 // look records that pane is on screen with n messages from others.
@@ -522,29 +596,33 @@ type tuiPrompt struct {
 // goes into the open room, where single keys act in it: Enter moves to the input line and Tab to
 // the room's buttons. Esc goes back one step.
 type tuiModel struct {
-	t        *tui
-	mode     tuiMode
-	sections [3][]string    // the sidebar's rooms: DMs, groups, projects
-	pane     string         // the open room
-	button   tuiButton      // the highlighted button while choosing
-	spans    map[int][2]int // message ID -> its first line in the pane and its buttons' line
-	confirm  tuiConfirm     // a question the status line asks, until the next key answers it
-	pick     int            // the highlighted agent in the @ list
-	hushed   string         // the line when Esc closed the @ list; it opens again once the line changes
-	prompt   tuiPrompt      // the command the input line finishes, while typing
-	back     tuiMode        // where Esc goes from the input line
-	view     viewport.Model
-	input    textinput.Model // focused while typing
-	w, h     int
-	snap     tuiSnapshot
-	cache    map[int]*tuiBlock // message ID -> how it's drawn, at width cacheW
-	cacheW   int
-	shown    string // the viewport's content
-	renderer *glamour.TermRenderer
+	t         *tui
+	mode      tuiMode
+	sections  [3][]string    // the sidebar's rooms: DMs, groups, projects
+	pane      string         // the open room
+	button    tuiButton      // the highlighted button while choosing
+	spans     map[int][2]int // message ID -> its first line in the pane and its buttons' line
+	confirm   tuiConfirm     // a question the status line asks, until the next key answers it
+	pick      int            // the highlighted agent in the @ list
+	hushed    string         // the line when Esc closed the @ list; it opens again once the line changes
+	prompt    tuiPrompt      // the command the input line finishes, while typing
+	back      tuiMode        // where Esc goes from the input line
+	view      viewport.Model
+	side      viewport.Model  // the panel's answer
+	sideOf    [2]int          // the panel answer side holds, and its width
+	sideTitle string          // the title of the panel side holds
+	input     textinput.Model // focused while typing
+	w, h      int
+	snap      tuiSnapshot
+	cache     map[int]*tuiBlock // message ID -> how it's drawn, at width cacheW
+	cacheW    int
+	shown     string                        // the viewport's content
+	renderers map[int]*glamour.TermRenderer // by width: the room's and the panel's
 }
 
 func newTUIModel(t *tui) *tuiModel {
-	m := &tuiModel{t: t, view: viewport.New(80, 20), input: textinput.New(), cache: map[int]*tuiBlock{}}
+	m := &tuiModel{t: t, view: viewport.New(80, 20), side: viewport.New(0, 0), input: textinput.New(),
+		cache: map[int]*tuiBlock{}, renderers: map[int]*glamour.TermRenderer{}}
 	m.refresh()
 	return m
 }
@@ -568,7 +646,6 @@ func (m *tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.w, m.h = msg.Width, msg.Height
-		m.layout()
 		m.refresh()
 		return m, nil
 	case tuiDirty:
@@ -594,10 +671,10 @@ func (m *tuiModel) key(k tea.KeyMsg) (tea.Cmd, bool) {
 	case "ctrl+c":
 		return m.quit(), true
 	case "pgup":
-		m.view.PageUp()
+		m.scroller().PageUp()
 		return nil, true
 	case "pgdown":
-		m.view.PageDown()
+		m.scroller().PageDown()
 		return nil, true
 	}
 	if m.mode != typing && k.Type == tea.KeyRunes { // keys typed fast come as one
@@ -661,13 +738,20 @@ func (m *tuiModel) stopWriting() {
 }
 
 // act handles a key in a mode where single keys act: the room list, a room, or its buttons. A
-// question in the status line takes the key first.
+// question in the status line takes the key first. x closes the panel in any of them.
 func (m *tuiModel) act(s string) tea.Cmd {
 	if c := m.confirm; c.do != nil {
 		m.confirm = tuiConfirm{}
 		if s == "y" {
 			c.do()
 		}
+		return nil
+	}
+	if s == "x" && m.t.closePanel() {
+		if m.mode == choosing {
+			m.mode = inRoom
+		}
+		m.refresh()
 		return nil
 	}
 	switch m.mode {
@@ -723,9 +807,9 @@ func (m *tuiModel) navKey(s string) tea.Cmd {
 func (m *tuiModel) roomKey(s string) tea.Cmd {
 	switch s {
 	case "up", "k":
-		m.view.ScrollUp(1)
+		m.scroller().ScrollUp(1)
 	case "down", "j":
-		m.view.ScrollDown(1)
+		m.scroller().ScrollDown(1)
 	case "enter":
 		return m.write("")
 	case "/":
@@ -898,6 +982,14 @@ func (m *tuiModel) move(d int) {
 	}
 }
 
+// scroller is what the scroll keys scroll: the panel while it's open, else the room.
+func (m *tuiModel) scroller() *viewport.Model {
+	if m.snap.panel.id != 0 {
+		return &m.side
+	}
+	return &m.view
+}
+
 // withButtons are the IDs of the pane's messages that have buttons, oldest first.
 func (m *tuiModel) withButtons() []int {
 	var ids []int
@@ -909,9 +1001,19 @@ func (m *tuiModel) withButtons() []int {
 	return ids
 }
 
-// choose highlights the first button of the open room's newest message with buttons.
+// choose highlights the first button of the panel while it's open, else of the open room's
+// newest message with buttons.
 func (m *tuiModel) choose() {
 	m.refresh()
+	if p := m.snap.panel; p.id != 0 {
+		if len(p.buttons) == 0 {
+			m.t.answer("The panel has no buttons. x closes it.")
+			return
+		}
+		m.mode, m.button = choosing, tuiButton{p.id, 0}
+		m.refresh()
+		return
+	}
 	ids := m.withButtons()
 	if len(ids) == 0 {
 		m.t.answer("No buttons here")
@@ -932,12 +1034,16 @@ func (m *tuiModel) buttonKey(s string) {
 	case "right", "l":
 		m.button.i = min(m.buttonCount(m.button.msg)-1, m.button.i+1)
 	case "up", "k", "down", "j":
-		if d := map[string]int{"up": -1, "k": -1, "down": 1, "j": 1}[s]; at+d >= 0 && at+d < len(ids) {
+		d := map[string]int{"up": -1, "k": -1, "down": 1, "j": 1}[s]
+		switch {
+		case m.button.msg == m.snap.panel.id:
+			m.button.i = rowStep(m.snap.panel.buttons, m.button.i, d)
+		case at+d >= 0 && at+d < len(ids):
 			m.button = tuiButton{ids[at+d], 0}
 		}
 	case "enter":
 		m.mode = inRoom
-		m.t.tap(m.button.msg, m.button.i+1)
+		m.press(m.button)
 		m.view.GotoBottom() // where its answer comes
 	case "esc":
 		m.mode = inRoom
@@ -946,17 +1052,54 @@ func (m *tuiModel) buttonKey(s string) {
 	m.reveal()
 }
 
-// buttonCount is how many buttons message id has, across its rows.
-func (m *tuiModel) buttonCount(id int) int {
-	n := 0
+// press taps button b, or for a tap that can't be undone asks first, in the status line.
+func (m *tuiModel) press(b tuiButton) {
+	buttons := m.buttons(b.msg)
+	if b.i >= len(buttons) {
+		return
+	}
+	data := buttons[b.i].Data
+	if q, yes := question(data); q != "" {
+		if yes.Data != "" {
+			m.confirm = tuiConfirm{q + " y/n", "yes", func() { m.t.tap(b.msg, yes.Data) }}
+		}
+		return
+	}
+	m.t.tap(b.msg, data)
+}
+
+// buttons are message id's buttons, in the panel or a room, across their rows.
+func (m *tuiModel) buttons(id int) []Button {
+	if p := m.snap.panel; id != 0 && p.id == id {
+		return slices.Concat(p.buttons...)
+	}
 	for _, msg := range m.snap.msgs {
 		if msg.id == id {
-			for _, row := range msg.buttons {
-				n += len(row)
-			}
+			return slices.Concat(msg.buttons...)
 		}
 	}
-	return n
+	return nil
+}
+
+// buttonCount is how many buttons message id, in the panel or a room, has across its rows.
+func (m *tuiModel) buttonCount(id int) int { return len(m.buttons(id)) }
+
+// rowStep is the index, across kb's rows, of the first button d rows from the row that holds
+// button i; i when there's no such row.
+func rowStep(kb [][]Button, i, d int) int {
+	var starts []int
+	row, n := 0, 0
+	for r, buttons := range kb {
+		if i >= n && i < n+len(buttons) {
+			row = r
+		}
+		starts = append(starts, n)
+		n += len(buttons)
+	}
+	if row+d < 0 || row+d >= len(kb) {
+		return i
+	}
+	return starts[row+d]
 }
 
 // reveal scrolls the pane, while choosing, so the highlighted button's message shows; when it's
@@ -1015,15 +1158,47 @@ const (
 	inputRows = 4 // the status line and the input's box
 )
 
+// panelFrom is how wide a terminal shows the panel beside the room's box. On a narrower one the
+// panel takes the box's place.
+const panelFrom = 140
+
+// panelWidth is how wide the panel is beside the room's box: 0 while there's none, or while it
+// takes the box's place.
+func (m *tuiModel) panelWidth() int {
+	if m.snap.panel.id == 0 || m.w < panelFrom {
+		return 0
+	}
+	return (m.w - sidebarWidth) * 2 / 5
+}
+
+// layout sizes the room's messages and the panel's answer to the screen. Beside the room's box
+// the panel is as tall as the screen's boxes; in its place, as tall as the box. Its buttons and
+// the rule over them stay in sight below its answer.
 func (m *tuiModel) layout() {
-	m.view.Width = max(20, m.w-sidebarWidth-4) // the box's borders and a space each side
+	if m.w <= 0 || m.h <= 0 {
+		return
+	}
+	pw := m.panelWidth()
+	m.view.Width = max(20, m.w-sidebarWidth-pw-4) // the box's borders and a space each side
 	m.view.Height = max(3, m.h-bars-inputRows-2-chatHead)
+	w, h := pw, m.h-bars
+	if pw == 0 {
+		w, h = m.w-sidebarWidth, m.h-bars-inputRows
+	}
+	m.side.Width = max(1, w-4)
+	rows := len(panelButtons(m.snap.panel.buttons, plainButtons, m.side.Width))
+	if rows > 0 {
+		rows++
+	}
+	m.side.Height = max(1, h-2-rows)
 }
 
 // refresh rereads the room's state and redraws the open pane. The open room is the one the
 // front end says, unless that room isn't made yet, such as a group being renamed.
 func (m *tuiModel) refresh() {
 	m.snap = m.t.snapshot()
+	m.layout()
+	m.showPanel()
 	m.sections = m.t.rooms()
 	all := slices.Concat(m.sections[:]...)
 	was := m.pane
@@ -1057,6 +1232,21 @@ func (m *tuiModel) refresh() {
 	}
 }
 
+// showPanel puts the panel's answer in side, drawn as a room draws a message's text. A new
+// panel starts at its top; the same one shown again keeps its place.
+func (m *tuiModel) showPanel() {
+	p := m.snap.panel
+	if p.id == 0 || m.sideOf == [2]int{p.id, m.side.Width} {
+		return
+	}
+	m.sideOf = [2]int{p.id, m.side.Width}
+	m.side.SetContent(strings.Join(m.body(p, m.side.Width), "\n"))
+	if m.snap.title != m.sideTitle {
+		m.sideTitle = m.snap.title
+		m.side.GotoTop()
+	}
+}
+
 var (
 	dim       = lipgloss.NewStyle().Faint(true)
 	bold      = lipgloss.NewStyle().Bold(true)
@@ -1083,7 +1273,7 @@ func colorOf(name string) lipgloss.Style {
 func (m *tuiModel) content() string {
 	w := m.view.Width
 	if w != m.cacheW {
-		m.cache, m.cacheW, m.renderer = map[int]*tuiBlock{}, w, nil
+		m.cache, m.cacheW, m.renderers = map[int]*tuiBlock{}, w, map[int]*glamour.TermRenderer{}
 	}
 	var shown []tuiMsg
 	for _, msg := range m.snap.msgs {
@@ -1240,17 +1430,45 @@ func buttonLine(kb [][]Button, look int) string {
 	var parts []string
 	for _, row := range kb {
 		for _, b := range row {
-			style := lipgloss.NewStyle()
-			switch {
-			case look == dimButtons:
-				style = dim
-			case len(parts) == look:
-				style = highlight
-			}
-			parts = append(parts, style.Render("["+b.Label+"]"))
+			parts = append(parts, buttonCell(b, len(parts), look))
 		}
 	}
 	return strings.Join(parts, " ")
+}
+
+// panelButtons draws the panel's buttons as look says: a row to a line, and a row wider than w
+// on as many lines as it takes.
+func panelButtons(kb [][]Button, look, w int) []string {
+	var lines []string
+	i := 0
+	for _, row := range kb {
+		line := ""
+		for _, b := range row {
+			cell := buttonCell(b, i, look)
+			if line != "" && lipgloss.Width(line)+1+lipgloss.Width(cell) > w {
+				lines, line = append(lines, line), ""
+			}
+			if line != "" {
+				line += " "
+			}
+			line += cell
+			i++
+		}
+		lines = append(lines, line)
+	}
+	return lines
+}
+
+// buttonCell draws button b, the i-th across its message's rows, as look says.
+func buttonCell(b Button, i, look int) string {
+	style := lipgloss.NewStyle()
+	switch {
+	case look == dimButtons:
+		style = dim
+	case i == look:
+		style = highlight
+	}
+	return style.Render("[" + b.Label + "]")
 }
 
 func (m *tuiModel) View() string {
@@ -1259,11 +1477,20 @@ func (m *tuiModel) View() string {
 	}
 	rows := m.rows()
 	body := max(1, m.h-bars)
-	left, right := m.sidebar(rows, body), m.main(m.w-sidebarWidth, body)
+	pw := m.panelWidth()
+	left, right := m.sidebar(rows, body), m.main(m.w-sidebarWidth-pw, body)
 	lines := make([]string, 0, m.h)
 	lines = append(lines, ansi.Truncate(m.titleBar(rows), m.w, "…"))
+	var side []string
+	if pw > 0 {
+		side = m.panelBox(pw, body)
+	}
 	for i := range body {
-		lines = append(lines, left[i]+right[i])
+		line := left[i] + right[i]
+		if pw > 0 {
+			line += side[i]
+		}
+		lines = append(lines, line)
 	}
 	lines = append(lines, ansi.Truncate(keyBar(m.keys(), m.w), m.w, "…"))
 	return strings.Join(lines[:min(len(lines), m.h)], "\n")
@@ -1553,6 +1780,7 @@ type tuiKey struct {
 // keys are the keys that work now.
 func (m *tuiModel) keys() []tuiKey {
 	_, handles, _ := m.mention()
+	panel := m.snap.panel
 	switch {
 	case m.confirm.do != nil:
 		return []tuiKey{{"y", m.confirm.yes, 0}, {"any other key", "cancels", 0}}
@@ -1565,11 +1793,17 @@ func (m *tuiModel) keys() []tuiKey {
 	case m.mode == typing:
 		return []tuiKey{{"enter", "send", 0}, {"@", "an agent", 1}, {"esc", "back", 0},
 			{"pgup/pgdn", "scroll", 2}, {"ctrl+c", "quit", 1}}
+	case m.mode == choosing && panel.id != 0:
+		return []tuiKey{{"←/→", "choose", 0}, {"enter", "tap", 0}, {"↑/↓", "other row", 1}, {"esc", "back", 0},
+			{"x", "close panel", 0}}
 	case m.mode == choosing:
 		return []tuiKey{{"←/→", "choose", 0}, {"enter", "tap", 0}, {"↑/↓", "other message", 1}, {"esc", "back", 0}}
 	case m.mode == inRoom:
 		keys := []tuiKey{{"enter", "type", 0}, {"esc", "back", 0}}
-		if len(m.withButtons()) > 0 {
+		if panel.id != 0 {
+			keys = append(keys, tuiKey{"x", "close panel", 0})
+		}
+		if (panel.id != 0 && len(panel.buttons) > 0) || (panel.id == 0 && len(m.withButtons()) > 0) {
 			keys = append(keys, tuiKey{"tab", "buttons", 1})
 		}
 		if parseChat(m.pane).Kind == GroupChat {
@@ -1584,7 +1818,11 @@ func (m *tuiModel) keys() []tuiKey {
 		return append(keys, tuiKey{"↑↓", "scroll", 3}, tuiKey{"pgup/pgdn", "scroll", 4},
 			tuiKey{"?", "help", 2}, tuiKey{"q", "quit", 3})
 	}
-	keys := []tuiKey{{"↑↓", "move", 0}, {"enter", "room", 0}, {"n", "new group", 3}}
+	keys := []tuiKey{{"↑↓", "move", 0}, {"enter", "room", 0}}
+	if panel.id != 0 {
+		keys = append(keys, tuiKey{"x", "close panel", 0})
+	}
+	keys = append(keys, tuiKey{"n", "new group", 3})
 	if parseChat(m.pane).Kind == GroupChat {
 		keys = append(keys, tuiKey{"e", "rename", 3}, tuiKey{"d", "delete", 3})
 	}
@@ -1617,7 +1855,38 @@ func keyBar(keys []tuiKey, w int) string {
 	return strings.Join(parts, dim.Render(" • "))
 }
 
-// main is the open room's box, the status line and the input's box, w wide and h tall.
+// panelBox draws the panel w wide and h tall: its title and how to close it in the top border,
+// its answer, and under a rule its buttons. Its border is pink while it has the keys.
+func (m *tuiModel) panelBox(w, h int) []string {
+	p := m.snap.panel
+	edge, look := border, plainButtons
+	if m.mode == inRoom || m.mode == choosing {
+		edge = focus
+	}
+	if m.mode == choosing && m.button.msg == p.id {
+		look = m.button.i
+	}
+	var lines []string
+	for _, l := range strings.Split(m.side.View(), "\n") {
+		lines = append(lines, " "+l)
+	}
+	rule := len(lines) + 1
+	buttons := panelButtons(p.buttons, look, m.side.Width)
+	if len(buttons) > 0 {
+		lines = append(lines, "")
+		for _, l := range buttons {
+			lines = append(lines, " "+l)
+		}
+	}
+	out := box(m.snap.title+" ─ x close", lines, w, h, edge)
+	if len(buttons) > 0 && rule < len(out)-1 {
+		out[rule] = edge.Render("├" + strings.Repeat("─", max(0, w-2)) + "┤")
+	}
+	return out
+}
+
+// main is the open room's box, the status line and the input's box, w wide and h tall. On a
+// narrow screen the panel takes the room's box's place.
 func (m *tuiModel) main(w, h int) []string {
 	status := dim.Render(m.snap.status)
 	if _, handles, first := m.mention(); m.mode == typing && len(handles) > 0 {
@@ -1633,21 +1902,26 @@ func (m *tuiModel) main(w, h int) []string {
 		sort.Strings(w)
 		status = dim.Render(strings.Join(w, " · "))
 	}
-	name, place, noodle := m.header()
-	lines := []string{" " + bold.Render(name), " " + dim.Render(place), " " + noodle, ""}
-	for _, l := range strings.Split(m.view.View(), "\n") {
-		lines = append(lines, " "+l)
-	}
 	room, edge := border, border // the box that has the keys is pink
-	switch m.mode {
-	case inRoom, choosing:
-		room = focus
-	case typing:
+	switch {
+	case m.mode == typing:
 		edge = focus
+	case m.mode != navigating && m.snap.panel.id == 0:
+		room = focus
 	}
-	out := box(parseChat(m.pane).Name, lines, w, max(3, h-inputRows), room)
-	if len(out) > chatHead+1 {
-		out[chatHead] = room.Render("├" + strings.Repeat("─", max(0, w-2)) + "┤")
+	var out []string
+	if m.snap.panel.id != 0 && m.panelWidth() == 0 {
+		out = m.panelBox(w, max(3, h-inputRows))
+	} else {
+		name, place, noodle := m.header()
+		lines := []string{" " + bold.Render(name), " " + dim.Render(place), " " + noodle, ""}
+		for _, l := range strings.Split(m.view.View(), "\n") {
+			lines = append(lines, " "+l)
+		}
+		out = box(parseChat(m.pane).Name, lines, w, max(3, h-inputRows), room)
+		if len(out) > chatHead+1 {
+			out[chatHead] = room.Render("├" + strings.Repeat("─", max(0, w-2)) + "┤")
+		}
 	}
 	m.input.Prompt, m.input.Placeholder = "› ", placeholders[m.mode]
 	if m.prompt.cmd != "" {
