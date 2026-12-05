@@ -61,7 +61,6 @@ type Post struct {
 	Markdown bool // Text is Markdown, shown formatted; else plain
 	Buttons  [][]Button
 	ReplyTo  int
-	Open     bool // show its room now
 }
 
 // Inbound is one thing a person did: typed a message, or tapped a button (Tap is set).
@@ -84,6 +83,11 @@ type Frontend interface {
 	// Run hands each Inbound to in until ctx ends.
 	Run(ctx context.Context, in func(context.Context, Inbound))
 	Post(ctx context.Context, p Post) (int, error)
+	// Notice answers outside the conversation, replying to replyTo: a command that changes a
+	// setting, or a message in a group nobody can hear. A front end may show it outside the room.
+	// A notice that starts with ❌ is an error, one in words is a usage line or a refusal, and one
+	// that starts with another emoji says the change is made.
+	Notice(ctx context.Context, text string, replyTo int)
 	// File sends page as a file named name, with p as its caption and buttons.
 	File(ctx context.Context, p Post, name string, page []byte) (int, error)
 	// Typing shows that agent is working, near message near, until stop is called.

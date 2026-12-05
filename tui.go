@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/charmbracelet/bubbles/textinput"
 	"github.com/charmbracelet/bubbles/viewport"
@@ -44,7 +45,7 @@ type tui struct {
 	turns  map[*tuiTurn]bool // agent turns in flight
 	open   string            // the pane on screen; a post that names none lands here
 	seen   map[string]int    // pane -> its messages from others when it was last on screen
-	status string            // a tap's answer, shown for a while
+	status string            // a tap's answer or a notice, shown until `until`
 	until  time.Time
 }
 
@@ -144,21 +145,33 @@ func (t *tui) add(m *tuiMsg) int {
 	}
 	m.buttons = kb
 	t.mu.Lock()
+	id := t.number(m)
+	t.msgs = append(t.msgs, m)
+	t.mu.Unlock()
+	t.notify()
+	return id
+}
+
+// file gives m an ID without showing it, so the room can still ask where it was written.
+func (t *tui) file(m *tuiMsg) int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.number(m)
+}
+
+// number gives m the next ID. mu is held.
+func (t *tui) number(m *tuiMsg) int {
 	t.nextID++
 	m.id = t.nextID
 	if m.at.IsZero() {
 		m.at = time.Now()
 	}
-	t.msgs = append(t.msgs, m)
 	t.byID[m.id] = m
-	t.mu.Unlock()
-	t.notify()
 	return m.id
 }
 
 // message is p as a pane's message: next to the message it replies to, else in its room, else
-// in the open pane. Outside its room's pane it is tagged with the room. A post that asks to be
-// seen opens its pane.
+// in the open pane. Outside its room's pane it is tagged with the room.
 func (t *tui) message(p Post) *tuiMsg {
 	pane := p.Project
 	t.mu.Lock()
@@ -167,9 +180,6 @@ func (t *tui) message(p Post) *tuiMsg {
 	}
 	if pane == "" {
 		pane = t.open
-	}
-	if p.Open {
-		t.open = pane
 	}
 	t.mu.Unlock()
 	m := &tuiMsg{pane: pane, from: p.As, text: strings.TrimSpace(p.Text), md: p.Markdown, buttons: p.Buttons}
@@ -183,6 +193,22 @@ func (t *tui) message(p Post) *tuiMsg {
 }
 
 func (t *tui) Post(ctx context.Context, p Post) (int, error) { return t.add(t.message(p)), nil }
+
+// Notice shows text in the status line: 6 seconds for a change made, 10 for an error, a usage
+// line or a refusal, which take longer to act on.
+func (t *tui) Notice(ctx context.Context, text string, replyTo int) {
+	d := 10 * time.Second
+	if r, _ := utf8.DecodeRuneInString(text); unicode.Is(unicode.So, r) && r != '❌' {
+		d = 6 * time.Second
+	}
+	t.tell(text, d)
+}
+
+// Open shows room.
+func (t *tui) Open(room string) {
+	t.show(room)
+	t.notify()
+}
 
 // File writes page under the workspace's .agentroom/view/ and posts p with its path.
 func (t *tui) File(ctx context.Context, p Post, name string, page []byte) (int, error) {
@@ -316,9 +342,16 @@ func (t *tui) Menu(ctx context.Context, replyTo int) {
 		ReplyTo: replyTo})
 }
 
-// say sends text as typed by the person in pane.
+// say sends text as typed by the person in pane. A command that changes a setting isn't
+// conversation, so it isn't shown; its answer is a notice.
 func (t *tui) say(pane, text string) {
-	id := t.add(&tuiMsg{pane: pane, from: t.user, text: text})
+	m := &tuiMsg{pane: pane, from: t.user, text: text}
+	id := 0
+	if quiet(text) {
+		id = t.file(m)
+	} else {
+		id = t.add(m)
+	}
 	go t.in(t.ctx, Inbound{Msg: id, From: t.user, Text: text, Chat: parseChat(pane)})
 }
 
@@ -346,12 +379,16 @@ func (t *tui) tap(id, n int) {
 		Answer: t.answer, Clear: func() { t.clear(id) }})
 }
 
-func (t *tui) answer(text string) {
+// answer shows a tap's answer, or a key's, in the status line.
+func (t *tui) answer(text string) { t.tell(text, 6*time.Second) }
+
+// tell shows text in the status line for d.
+func (t *tui) tell(text string, d time.Duration) {
 	if text == "" {
 		return
 	}
 	t.mu.Lock()
-	t.status, t.until = oneCell.Replace(text), time.Now().Add(6*time.Second)
+	t.status, t.until = oneCell.Replace(text), time.Now().Add(d)
 	t.mu.Unlock()
 	t.notify()
 }
@@ -1052,7 +1089,14 @@ func (m *tuiModel) content() string {
 		line += c.lines
 		b.WriteString(c.full)
 	}
-	if b.Len() == 0 {
+	g := parseChat(m.pane)
+	nobody := g.Kind == GroupChat && len(groupMembers(m.t.cfg, m.t.state, g.Name)) == 0
+	switch {
+	case nobody && b.Len() == 0:
+		return dim.Render(nobodyHere)
+	case nobody:
+		b.WriteString("\n" + dim.Render(nobodyHere))
+	case b.Len() == 0:
 		return dim.Render("Nothing here yet. Press ? for the keys.")
 	}
 	return b.String()
@@ -1556,6 +1600,6 @@ func (m *tuiModel) main(w, h int) []string {
 		m.input.Prompt, m.input.Placeholder = m.prompt.label+" › ", m.prompt.hint
 	}
 	m.input.Width = max(1, w-5-lipgloss.Width(m.input.Prompt))
-	out = append(out, ansi.Truncate(" "+status, w, "")+strings.Repeat(" ", max(0, w-1-lipgloss.Width(status))))
+	out = append(out, ansi.Truncate(" "+status, w, "…")+strings.Repeat(" ", max(0, w-1-lipgloss.Width(status))))
 	return append(out, box("", []string{" " + m.input.View()}, w, 3, edge)...)
 }

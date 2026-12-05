@@ -172,6 +172,64 @@ func TestTUITypingACommandAnswersInThePane(t *testing.T) {
 	}
 }
 
+// A command that changes a setting isn't conversation: neither it nor its answer shows in a
+// room, whether typed or sent from a key's prompt. Its answer shows in the status line.
+func TestTUISettingCommandsShowOnlyANotice(t *testing.T) {
+	h := newTUIHarness(t)
+	h.addAgent(&AgentConfig{Name: "qa"})
+	h.goTo(t, "proj")
+	h.press(letter('n'))
+	h.write("core @pm_bot ")
+	h.press(enter)
+	h.waitHeader(t, "core · group: product")
+	if got := h.status(); got != "👥 core: @pm_bot. @name asks one." {
+		t.Errorf("the status line after n: %q", got)
+	}
+	h.press(enter, letter('i'))
+	h.write("qa")
+	h.press(enter, enter)
+	h.waitHeader(t, "core · group: product, qa")
+	h.press(escape, letter('e'))
+	h.write("crew")
+	h.press(enter)
+	h.waitHeader(t, "crew · group: product, qa")
+	if got := h.status(); got != "✏ core is crew now." {
+		t.Errorf("the status line after e: %q", got)
+	}
+	h.sayAndNotice(t, "proj", "/use other", "This room is proj already.")
+	h.sayAndNotice(t, "group:crew", "/use other", "📌 This chat works in other now.")
+	h.press(letter('d'), letter('y'))
+	waitFor(t, "crew to go", func() bool { return !h.listed("crew") })
+	if got := h.status(); got != "🗑 Deleted the group crew." {
+		t.Errorf("the status line after d: %q", got)
+	}
+	h.ui.mu.Lock()
+	defer h.ui.mu.Unlock()
+	for _, m := range h.ui.msgs {
+		t.Errorf("%s left a message in %s: %q", m.from, m.pane, m.text)
+	}
+}
+
+func TestTUIAnEmptyGroupSaysSoWithoutAMessage(t *testing.T) {
+	h := newTUIHarness(t)
+	h.sayAndNotice(t, "proj", "/group core", "👥 core has nobody yet.")
+	if s := h.waitHeader(t, "core · group: nobody yet"); !strings.Contains(s, nobodyHere) || h.said("group:core") != "" {
+		t.Errorf("the empty group:\n%s\nholds:\n%s", s, h.said("group:core"))
+	}
+	h.ui.say("group:core", "hello?")
+	waitFor(t, "the notice", func() bool { return h.notice() == nobodyHere })
+	if got := h.said("group:core"); got != h.ui.user+": hello?\n" {
+		t.Errorf("the group holds:\n%s", got)
+	}
+	if e := h.room.state.Transcript(); len(e) == 0 || e[len(e)-1].Text != "hello?" || e[len(e)-1].Project != "group:core" {
+		t.Errorf("the transcript doesn't keep the message: %+v", e)
+	}
+	h.sayAndNotice(t, "group:core", "/invite product", "👥 core: @pm_bot.")
+	if s := h.screen(); strings.Contains(s, nobodyHere) {
+		t.Errorf("the group still says nobody is here:\n%s", s)
+	}
+}
+
 // A command that only shows something is conversation: its line and its answer stay in the
 // room, and the answer is agentroom's, not the listener agent's.
 func TestTUIAnInfoCommandAnswersAsAgentroom(t *testing.T) {
@@ -688,6 +746,34 @@ func (h *tuiHarness) waitIn(t *testing.T, pane, want string) {
 	waitFor(t, pane+" shows "+want, func() bool { return strings.Contains(h.said(pane), want) })
 }
 
+// notice is what the status line says, "" once it has gone.
+func (h *tuiHarness) notice() string {
+	h.ui.mu.Lock()
+	defer h.ui.mu.Unlock()
+	if time.Now().After(h.ui.until) {
+		return ""
+	}
+	return h.ui.status
+}
+
+// sayAndNotice types text into pane and waits until the status line shows want. Neither the
+// typed line nor its answer may show in any room.
+func (h *tuiHarness) sayAndNotice(t *testing.T, pane, text, want string) {
+	t.Helper()
+	h.ui.mu.Lock()
+	h.ui.status = ""
+	h.ui.mu.Unlock()
+	h.ui.say(pane, text)
+	waitFor(t, "the notice "+want, func() bool { return strings.Contains(h.notice(), want) })
+	h.ui.mu.Lock()
+	defer h.ui.mu.Unlock()
+	for _, m := range h.ui.msgs {
+		if m.text == text || strings.Contains(m.text, want) {
+			t.Errorf("%s left %s's message %q in %s", text, m.from, m.text, m.pane)
+		}
+	}
+}
+
 func (h *tuiHarness) file(name string) string {
 	raw, _ := os.ReadFile(filepath.Join(h.bin, name))
 	return string(raw)
@@ -731,12 +817,15 @@ func TestAGroupAnswersFromItsMembersOnly(t *testing.T) {
 	h.addAgent(&AgentConfig{Name: "engineer"})
 	h.addAgent(&AgentConfig{Name: "qa"})
 	h.replyAs("engineer", "@qa can you check?")
-	h.sayAndWait(t, "proj", "/invite qa", "Usage: /invite <agent> … in a group")
-	h.ui.say("proj", "/group core")
-	h.waitIn(t, "group:core", "core has nobody yet")
-	h.sayAndWait(t, "group:core", "anyone?", "Nobody is in this group yet")
-	h.sayAndWait(t, "group:core", "/invite engineer nobody", "No agent nobody")
-	h.sayAndWait(t, "group:core", "/invite engineer", "core: @engineer.")
+	h.sayAndNotice(t, "proj", "/invite qa", "Usage: /invite <agent> … in a group")
+	h.sayAndNotice(t, "proj", "/group core", "core has nobody yet")
+	h.ui.say("group:core", "anyone?")
+	waitFor(t, "the empty group's notice", func() bool { return h.notice() == nobodyHere })
+	if said := h.said("group:core"); said != h.ui.user+": anyone?\n" {
+		t.Errorf("core holds:\n%s", said)
+	}
+	h.sayAndNotice(t, "group:core", "/invite engineer nobody", "No agent nobody")
+	h.sayAndNotice(t, "group:core", "/invite engineer", "core: @engineer.")
 
 	// Like a project's room: a message that names no member is just said to the room.
 	h.ui.say("group:core", "@pm_bot are you there?")
@@ -754,7 +843,7 @@ func TestAGroupAnswersFromItsMembersOnly(t *testing.T) {
 		t.Errorf("%d turns; only the engineer is in the group", n)
 	}
 
-	h.sayAndWait(t, "group:core", "/invite qa", "core: @engineer, @qa.")
+	h.sayAndNotice(t, "group:core", "/invite qa", "core: @engineer, @qa.")
 	h.replyAs("engineer", "ok")
 	h.sayAndWait(t, "group:core", "@qa your turn", "qa: on it")
 	if members, _ := h.room.state.Members("core"); strings.Join(members, ",") != "engineer,qa" {
@@ -765,8 +854,7 @@ func TestAGroupAnswersFromItsMembersOnly(t *testing.T) {
 func TestGroupCommandsTakeAnAgentsNameOrHandle(t *testing.T) {
 	h := newTUIHarness(t)
 	h.addAgent(&AgentConfig{Name: "qa"})
-	h.ui.say("proj", "/group core @pm_bot qa")
-	h.waitIn(t, "group:core", "core: @pm_bot, @qa.")
+	h.sayAndNotice(t, "proj", "/group core @pm_bot qa", "core: @pm_bot, @qa.")
 	for _, c := range [][2]string{
 		{"/remove @PM_bot", "core: @qa."},
 		{"/invite product", "core: @pm_bot, @qa."},
@@ -774,12 +862,7 @@ func TestGroupCommandsTakeAnAgentsNameOrHandle(t *testing.T) {
 		{"/invite pm_bot", "core: @pm_bot."},
 		{"/invite @nobody", "No agent @nobody. Agents: @pm_bot, @qa"},
 	} {
-		n := strings.Count(h.heard("group:core"), "\n")
-		h.ui.say("group:core", c[0])
-		waitFor(t, "an answer to "+c[0], func() bool { return strings.Count(h.heard("group:core"), "\n") > n })
-		if answers := strings.Split(strings.TrimSpace(h.heard("group:core")), "\n"); !strings.Contains(answers[len(answers)-1], c[1]) {
-			t.Fatalf("%s answered %q, want %q", c[0], answers[len(answers)-1], c[1])
-		}
+		h.sayAndNotice(t, "group:core", c[0], c[1])
 	}
 	if members, _ := h.room.state.Members("core"); strings.Join(members, ",") != "product" {
 		t.Errorf("core's members: %v", members)
@@ -790,24 +873,22 @@ func TestGroupWithATakenNameNamesNoMemberOutsideIt(t *testing.T) {
 	h := newTUIHarness(t)
 	h.addAgent(&AgentConfig{Name: "engineer"})
 	h.addAgent(&AgentConfig{Name: "qa"})
-	h.ui.say("proj", "/group core engineer")
-	h.waitIn(t, "group:core", "core: @engineer.")
+	h.sayAndNotice(t, "proj", "/group core engineer", "core: @engineer.")
 	inCore := h.said("group:core")
-	h.sayAndWait(t, "proj", "/group core qa", "There is a group core already. Open it to invite agents.")
+	h.sayAndNotice(t, "proj", "/group core qa", "There is a group core already. Open it to invite agents.")
 	if members, _ := h.room.state.Members("core"); strings.Join(members, ",") != "engineer" || h.said("group:core") != inCore {
 		t.Errorf("/group core from proj changed core: members %v, core holds:\n%s", members, h.said("group:core"))
 	}
 	if heard := h.heard("proj"); strings.Contains(heard, "engineer") {
 		t.Errorf("proj heard core's members:\n%s", heard)
 	}
-	h.sayAndWait(t, "group:core", "/group core qa", "core: @engineer, @qa.")
+	h.sayAndNotice(t, "group:core", "/group core qa", "core: @engineer, @qa.")
 }
 
 func TestMembersListsTheGroupItIsTypedIn(t *testing.T) {
 	h := newTUIHarness(t)
 	h.addAgent(&AgentConfig{Name: "engineer"})
-	h.ui.say("proj", "/group core product engineer")
-	h.waitIn(t, "group:core", "core: @engineer, @pm_bot.")
+	h.sayAndNotice(t, "proj", "/group core product engineer", "core: @engineer, @pm_bot.")
 	h.sayAndWait(t, "group:core", "/members", "👥 core:\n@engineer\n@pm_bot (product)\nWorks in the workspace.")
 	h.setMode("wait")
 	h.ui.say("group:core", "@engineer a long job")
@@ -820,8 +901,7 @@ func TestMembersListsTheGroupItIsTypedIn(t *testing.T) {
 func TestMembersOutsideAGroupNamesNoGroupAndNoAgent(t *testing.T) {
 	h := newTUIHarness(t)
 	h.addAgent(&AgentConfig{Name: "engineer"})
-	h.ui.say("proj", "/group core engineer")
-	h.waitIn(t, "group:core", "core: @engineer.")
+	h.sayAndNotice(t, "proj", "/group core engineer", "core: @engineer.")
 	for _, text := range []string{"/members", "/members core"} {
 		h.sayAndWait(t, "proj", text, "/members works in a group room.")
 	}
@@ -833,8 +913,7 @@ func TestMembersOutsideAGroupNamesNoGroupAndNoAgent(t *testing.T) {
 func TestTUIMembersButtonRemovesAMemberAfterYes(t *testing.T) {
 	h := newTUIHarness(t)
 	h.addAgent(&AgentConfig{Name: "engineer"})
-	h.ui.say("proj", "/group core engineer product")
-	h.waitIn(t, "group:core", "core: @engineer, @pm_bot.")
+	h.sayAndNotice(t, "proj", "/group core engineer product", "core: @engineer, @pm_bot.")
 	h.goTo(t, "group:core")
 	h.press(enter, letter('m'))
 	h.waitFor(t, "[➖ @engineer] [➖ @pm_bot]")
@@ -872,19 +951,17 @@ func TestTelegramHasNoGroups(t *testing.T) {
 func TestRenamingAGroupKeepsItsConversation(t *testing.T) {
 	h := newTUIHarness(t)
 	h.addAgent(&AgentConfig{Name: "engineer"})
-	h.ui.say("proj", "/group core engineer")
-	h.waitIn(t, "group:core", "core: @engineer.")
-	h.ui.say("proj", "/group crowd")
-	h.waitIn(t, "group:crowd", "crowd has nobody")
+	h.sayAndNotice(t, "proj", "/group core engineer", "core: @engineer.")
+	h.sayAndNotice(t, "proj", "/group crowd", "crowd has nobody")
 	h.room.state.SetSession("engineer", "group:core", "sess-core")
 	h.room.state.Append("group:core", "@me", "said before the rename")
+	h.ui.say("group:core", "a note for whoever reads this")
 
-	h.sayAndWait(t, "group:core", "/rename core crowd", "There is a group crowd already")
-	h.sayAndWait(t, "group:core", "/rename core no/slash", "Usage: /rename")
-	h.sayAndWait(t, "group:core", "/rename nope crew", "No group nope")
-	h.ui.say("group:core", "/rename core crew")
-	h.waitIn(t, "group:crew", "core is crew now")
-	if h.said("group:core") != "" || !strings.Contains(h.said("group:crew"), "/rename core crowd") {
+	h.sayAndNotice(t, "group:core", "/rename core crowd", "There is a group crowd already")
+	h.sayAndNotice(t, "group:core", "/rename core no/slash", "Usage: /rename")
+	h.sayAndNotice(t, "group:core", "/rename nope crew", "No group nope")
+	h.sayAndNotice(t, "group:core", "/rename core crew", "core is crew now")
+	if h.said("group:core") != "" || !strings.Contains(h.said("group:crew"), "a note for whoever reads this") {
 		t.Errorf("the room's messages didn't move:\ncore:\n%s\ncrew:\n%s", h.said("group:core"), h.said("group:crew"))
 	}
 	if _, ok := h.room.state.Members("core"); ok {
@@ -901,11 +978,10 @@ func TestRenamingAGroupKeepsItsConversation(t *testing.T) {
 func TestDeletingAGroupForgetsIt(t *testing.T) {
 	h := newTUIHarness(t)
 	h.addAgent(&AgentConfig{Name: "engineer"})
-	h.ui.say("proj", "/group core engineer")
-	h.waitIn(t, "group:core", "core: @engineer.")
+	h.sayAndNotice(t, "proj", "/group core engineer", "core: @engineer.")
 	h.sayAndWait(t, "group:core", "@engineer remember the cache", "engineer: on it")
 	waitFor(t, "engineer's turn to end", func() bool { return h.room.working("group:core") == "" }) // the answer shows before the turn ends
-	h.sayAndWait(t, "proj", "/ungroup core", "Deleted the group core")
+	h.sayAndNotice(t, "proj", "/ungroup core", "Deleted the group core")
 	if _, ok := h.room.state.Members("core"); ok || h.said("group:core") != "" ||
 		h.room.state.Session("engineer", "group:core") != "" {
 		t.Fatalf("core after /ungroup: groups %v, sessions %v, pane:\n%s", h.room.state.GroupNames(),
@@ -917,8 +993,7 @@ func TestDeletingAGroupForgetsIt(t *testing.T) {
 		}
 	}
 
-	h.ui.say("proj", "/group core engineer")
-	h.waitIn(t, "group:core", "core: @engineer.")
+	h.sayAndNotice(t, "proj", "/group core engineer", "core: @engineer.")
 	h.sayAndWait(t, "group:core", "@engineer fresh start", "engineer: on it")
 	if turns := h.turns(); strings.Contains(turns[len(turns)-1], "remember the cache") {
 		t.Errorf("the new core remembers the old one:\n%s", turns[len(turns)-1])
@@ -928,13 +1003,12 @@ func TestDeletingAGroupForgetsIt(t *testing.T) {
 func TestAGroupStaysWhileAnAgentWorksInIt(t *testing.T) {
 	h := newTUIHarness(t)
 	h.addAgent(&AgentConfig{Name: "engineer"})
-	h.ui.say("proj", "/group core engineer")
-	h.waitIn(t, "group:core", "core: @engineer.")
+	h.sayAndNotice(t, "proj", "/group core engineer", "core: @engineer.")
 	h.setMode("wait")
 	h.ui.say("group:core", "@engineer a long job")
 	waitFor(t, "the turn to start", func() bool { return h.file("cwd") != "" })
-	h.sayAndWait(t, "proj", "/ungroup core", "An agent is still working in core, try again when it's done")
-	h.sayAndWait(t, "proj", "/rename core crew", "An agent is still working in core")
+	h.sayAndNotice(t, "proj", "/ungroup core", "An agent is still working in core, try again when it's done")
+	h.sayAndNotice(t, "proj", "/rename core crew", "An agent is still working in core")
 	if strings.Contains(h.heard("proj"), "engineer") {
 		t.Errorf("proj heard who works in core:\n%s", h.heard("proj"))
 	}
@@ -1009,9 +1083,9 @@ func TestTUINewGroupsLabelOutlivesBackspace(t *testing.T) {
 		t.Fatalf("Tab on @p made the line %q", v)
 	}
 	h.press(enter)
-	h.waitIn(t, "group:crew", "crew: @pm_bot.")
-	if !strings.Contains(h.said("proj"), "/group crew @pm_bot") {
-		t.Errorf("proj holds:\n%s", h.said("proj"))
+	waitFor(t, "crew's notice", func() bool { return strings.Contains(h.notice(), "crew: @pm_bot.") })
+	if h.said("proj") != before || h.said("group:crew") != "" {
+		t.Errorf("/group crew left a message; proj holds:\n%s\ncrew holds:\n%s", h.said("proj"), h.said("group:crew"))
 	}
 }
 
@@ -1019,8 +1093,7 @@ func TestTUIInviteInAGroupRoomPicksAgentsFromTheList(t *testing.T) {
 	h := newTUIHarness(t)
 	h.addAgent(&AgentConfig{Name: "engineer"})
 	h.addAgent(&AgentConfig{Name: "qa"})
-	h.ui.say("proj", "/group core engineer")
-	h.waitIn(t, "group:core", "core: @engineer.")
+	h.sayAndNotice(t, "proj", "/group core engineer", "core: @engineer.")
 	h.goTo(t, "group:core")
 	h.press(enter, letter('i'))
 	if got := h.status(); got != "@pm_bot  @qa" {
@@ -1040,7 +1113,7 @@ func TestTUIInviteInAGroupRoomPicksAgentsFromTheList(t *testing.T) {
 		t.Fatalf("two picks made the line %q", v)
 	}
 	h.press(enter)
-	h.waitIn(t, "group:core", "core: @engineer, @pm_bot, @qa.")
+	waitFor(t, "the invite's notice", func() bool { return strings.Contains(h.notice(), "core: @engineer, @pm_bot, @qa.") })
 	if members, _ := h.room.state.Members("core"); strings.Join(members, ",") != "engineer,product,qa" {
 		t.Errorf("core's members: %v", members)
 	}
@@ -1061,8 +1134,7 @@ func TestTUIInviteOutsideAGroupRoomSaysWhereItWorks(t *testing.T) {
 func TestTUIEscCancelsAPromptWithoutSending(t *testing.T) {
 	h := newTUIHarness(t)
 	h.addAgent(&AgentConfig{Name: "engineer"})
-	h.ui.say("proj", "/group core engineer")
-	h.waitIn(t, "group:core", "core: @engineer.")
+	h.sayAndNotice(t, "proj", "/group core engineer", "core: @engineer.")
 	h.goTo(t, "group:core")
 	before := h.said("group:core")
 	for _, c := range []struct {
@@ -1261,7 +1333,7 @@ func TestResetInADMResetsTheDM(t *testing.T) {
 	h := newTUIHarness(t)
 	h.room.state.SetSession("product", "dm:product", "sess-dm")
 	h.room.state.SetSession("product", "proj", "sess-proj")
-	h.sayAndWait(t, "dm:product", "/reset", "Fresh session for this chat")
+	h.sayAndNotice(t, "dm:product", "/reset", "🧹 Fresh session in this chat for product.")
 	if got := h.room.state.Session("product", "dm:product"); got != "" {
 		t.Errorf("the DM's session is still %q", got)
 	}
@@ -1293,8 +1365,8 @@ func TestADMWorksInTheProjectUsePicks(t *testing.T) {
 		t.Fatalf("before /use the DM's turn ran in %s, told:\n%s", cwd, h.file("env"))
 	}
 
-	h.sayAndWait(t, "dm:product", "/use nope", "❌")
-	h.sayAndWait(t, "dm:product", "/use proj", "agentroom: 📌 This chat works in proj now.")
+	h.sayAndNotice(t, "dm:product", "/use nope", "❌")
+	h.sayAndNotice(t, "dm:product", "/use proj", "📌 This chat works in proj now.")
 	h.ask(t, "dm:product", "second")
 	env := h.file("env")
 	if cwd := strings.TrimSpace(h.file("cwd")); cwd != filepath.Join(root, "proj") ||
@@ -1313,7 +1385,7 @@ func TestADMWorksInTheProjectUsePicks(t *testing.T) {
 	}
 	h.sayAndWait(t, "dm:product", "/noodle", "Noodle for proj: stopped")
 
-	h.sayAndWait(t, "dm:product", "/use", "agentroom: 📌 This chat works in the workspace now.")
+	h.sayAndNotice(t, "dm:product", "/use", "📌 This chat works in the workspace now.")
 	h.ask(t, "dm:product", "fourth")
 	if cwd := strings.TrimSpace(h.file("cwd")); cwd != root || !strings.Contains(h.file("env"), "AGENTROOM_PROJECT=\n") {
 		t.Errorf("after a bare /use the DM's turn ran in %s, told:\n%s", cwd, h.file("env"))
@@ -1337,7 +1409,7 @@ func TestAProjectsRoomIsItsProject(t *testing.T) {
 	h := newTUIHarness(t)
 	h.room.state.SetActive("proj")
 	h.sayAndWait(t, "other", "/noodle", "Noodle for other: stopped")
-	h.sayAndWait(t, "other", "/use proj", "agentroom: 📂 This room is other already. /use picks the project of a DM or a group.")
+	h.sayAndNotice(t, "other", "/use proj", "This room is other already. /use picks the project of a DM or a group.")
 	h.sayAndWait(t, "other", "/where", "📂 This room is other.")
 	h.ask(t, "other", "@pm_bot hi")
 	if cwd := strings.TrimSpace(h.file("cwd")); cwd != filepath.Join(h.room.cfg.WorkspaceRoot, "other") {
@@ -1352,19 +1424,16 @@ func TestAGroupKeepsItsProjectWhenRenamedAndLosesItWhenDeleted(t *testing.T) {
 	h := newTUIHarness(t)
 	root := h.room.cfg.WorkspaceRoot
 	h.addAgent(&AgentConfig{Name: "engineer"})
-	h.ui.say("proj", "/group core engineer")
-	h.waitIn(t, "group:core", "core: @engineer.")
-	h.sayAndWait(t, "group:core", "/use other", "This chat works in other now.")
-	h.ui.say("group:core", "/rename core crew")
-	h.waitIn(t, "group:crew", "core is crew now")
+	h.sayAndNotice(t, "proj", "/group core engineer", "core: @engineer.")
+	h.sayAndNotice(t, "group:core", "/use other", "This chat works in other now.")
+	h.sayAndNotice(t, "group:core", "/rename core crew", "core is crew now")
 	h.ask(t, "group:crew", "@engineer after the rename")
 	if cwd := strings.TrimSpace(h.file("cwd")); cwd != filepath.Join(root, "other") {
 		t.Errorf("the renamed group's turn ran in %s, want other", cwd)
 	}
 
-	h.sayAndWait(t, "proj", "/ungroup crew", "Deleted the group crew")
-	h.ui.say("proj", "/group crew engineer")
-	h.waitIn(t, "group:crew", "crew: @engineer.")
+	h.sayAndNotice(t, "proj", "/ungroup crew", "Deleted the group crew")
+	h.sayAndNotice(t, "proj", "/group crew engineer", "crew: @engineer.")
 	h.ask(t, "group:crew", "@engineer a new crew")
 	if cwd := strings.TrimSpace(h.file("cwd")); cwd != root {
 		t.Errorf("a new group by a deleted one's name ran in %s, want the workspace", cwd)
@@ -1399,7 +1468,7 @@ func TestTUIAResetButtonInADMResetsTheDM(t *testing.T) {
 	h.press(escape, tab, enter)
 	h.waitFor(t, "Give product a fresh session?")
 	h.press(tab, enter)
-	h.waitFor(t, "Fresh session for this chat")
+	h.waitFor(t, "Fresh session in this chat for product.")
 	if dm, proj := h.room.state.Session("product", "dm:product"), h.room.state.Session("product", "proj"); dm != "" || proj != "sess-proj" {
 		t.Errorf("after the tap the DM's session is %q and proj's %q, want \"\" and sess-proj", dm, proj)
 	}
@@ -1410,11 +1479,11 @@ func TestTUINewOpensTheNewProjectsRoom(t *testing.T) {
 	h.goTo(t, "dm:product")
 	h.typeLine("/new fresh")
 	s := h.waitHeader(t, "fresh · project · works in fresh")
-	if !strings.Contains(s, "Created fresh (git init). Its backlog is the workspace's.") || strings.Contains(s, "switched") {
-		t.Errorf("fresh's room after /new:\n%s", s)
+	if h.status() != "🆕 Created fresh (git init). Its backlog is the workspace's." {
+		t.Errorf("the status line after /new:\n%s", s)
 	}
-	if strings.Contains(h.said("dm:product"), "Created") {
-		t.Errorf("the answer stayed in the DM:\n%s", h.said("dm:product"))
+	if h.said("dm:product") != "" || h.said("fresh") != "" {
+		t.Errorf("/new left messages; the DM holds:\n%s\nfresh holds:\n%s", h.said("dm:product"), h.said("fresh"))
 	}
 }
 
@@ -1519,7 +1588,7 @@ func TestTUIFitsTheTerminal(t *testing.T) {
 			}
 			os.Mkdir(filepath.Join(h.room.cfg.WorkspaceRoot, "a-project-whose-name-runs-past-the-column"), 0o755)
 			h.typeLine("/group core engineer qa a-bot-whose-name-runs-past-the-column")
-			h.waitIn(t, "group:core", "core: @a-bot-whose-name-runs-past-the-column, @engineer, @qa.")
+			h.waitFor(t, "core: @a-bot-whose-name-runs-past-the-column, @engineer") // the notice, cut at the screen's edge
 			h.ui.Post(ctx, Post{As: "engineer", Project: "group:core", Markdown: true,
 				Text: "A plan:\n\n| step | what |\n|---|---|\n| 1 | " + strings.Repeat("a long cell ", 20) + "|\n\n`" + strings.Repeat("x", 300) + "`"})
 			h.ui.Post(ctx, Post{As: "qa", Project: "group:core", Text: "Merge?", Buttons: [][]Button{{{Label: "✅ Approve", Data: "x:proj:1"}, {Label: "❌ Reject", Data: "x:proj:2"}}}})

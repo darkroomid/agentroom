@@ -185,6 +185,11 @@ func (t *telegram) Post(ctx context.Context, p Post) (int, error) {
 	return t.sendIn(ctx, p.As, thread, t.tagged(p, thread), p.Buttons, 0)
 }
 
+// Notice replies from the listener bot, as to any command.
+func (t *telegram) Notice(ctx context.Context, text string, replyTo int) {
+	t.Post(ctx, Post{Text: text, ReplyTo: replyTo})
+}
+
 // tagged is p's text as it goes out in thread: with "[project] " in front, except in the
 // project's own topic.
 func (t *telegram) tagged(p Post, thread int) outgoing {

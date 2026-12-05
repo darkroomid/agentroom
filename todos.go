@@ -75,7 +75,7 @@ func (r *Room) commandProject(ctx context.Context, arg, text string, replyTo int
 		name = r.projectHere(replyTo)
 	}
 	if name == "" {
-		r.noProject(ctx, replyTo)
+		r.say(ctx, r.noProject(), replyTo)
 		return "", "", false
 	}
 	dir, err := r.cfg.ProjectDir(name)
