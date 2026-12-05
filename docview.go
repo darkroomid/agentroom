@@ -171,18 +171,7 @@ func (r *Room) postPlanDetail(ctx context.Context, project string, p itemPlan, r
 	for i, f := range files {
 		var caption strings.Builder
 		if f.d.key == "plan" {
-			fmt.Fprintf(&caption, "📄 **#%s %s** · %s\n%s", p.ID, p.Title, stageNames[p.Stage], f.path)
-			for i, l := range r.prdLinks(all.String()) {
-				if i == 3 {
-					break
-				}
-				fmt.Fprintf(&caption, "\nPRD: [%s](%s)", l.Title, l.URL)
-			}
-			if trd, tsd := specWritten(p); !trd || !tsd {
-				if line := r.specLine(p); line != "" {
-					caption.WriteString("\n" + line)
-				}
-			}
+			caption.WriteString(r.planHead(p, f.path, all.String()))
 			caption.WriteString("\n\nOpen a file for the whole doc, or tap a section to read it here.")
 		} else {
 			fmt.Fprintf(&caption, "%s **#%s %s** · %s\n%s", f.d.icon, p.ID, f.d.label, p.Title, f.path)
@@ -196,6 +185,25 @@ func (r *Room) postPlanDetail(ctx context.Context, project string, p itemPlan, r
 			return
 		}
 	}
+}
+
+// planHead heads p's docs: its number, title and stage, where its plan is, the PRDs its docs
+// cite, and while its spec is missing, how it's coming along.
+func (r *Room) planHead(p itemPlan, path, docs string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "📄 **#%s %s** · %s\n%s", p.ID, p.Title, stageNames[p.Stage], path)
+	for i, l := range r.prdLinks(docs) {
+		if i == 3 {
+			break
+		}
+		fmt.Fprintf(&b, "\nPRD: [%s](%s)", l.Title, l.URL)
+	}
+	if trd, tsd := specWritten(p); !trd || !tsd {
+		if line := r.specLine(p); line != "" {
+			b.WriteString("\n" + line)
+		}
+	}
+	return b.String()
 }
 
 // sectionButtons are a doc's "## " sections as buttons, three to a row, at most 18 (and none
