@@ -43,10 +43,11 @@ func (c Chat) Key() string {
 
 // parseChat is the chat a key names.
 func parseChat(key string) Chat {
-	switch kind, name, _ := strings.Cut(key, ":"); kind {
-	case "dm":
+	kind, name, ok := strings.Cut(key, ":")
+	switch {
+	case ok && kind == "dm":
 		return Chat{DMChat, name}
-	case "group":
+	case ok && kind == "group":
 		return Chat{GroupChat, name}
 	}
 	return Chat{ProjectChat, key}

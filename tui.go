@@ -501,6 +501,7 @@ func (m *tuiModel) key(k tea.KeyMsg) (tea.Cmd, bool) {
 	case "enter":
 		if text := strings.TrimSpace(m.input.Value()); text != "" {
 			m.input.Reset()
+			m.hushed = ""
 			m.t.say(m.pane, text)
 		}
 		return nil, true
@@ -641,7 +642,7 @@ func (m *tuiModel) quit() tea.Cmd {
 
 // move opens the room d rows down the sidebar (up for d < 0).
 func (m *tuiModel) move(d int) {
-	m.refresh()
+	m.sections = m.t.rooms()
 	all := slices.Concat(m.sections[:]...)
 	if i := slices.Index(all, m.pane) + d; i >= 0 && i < len(all) && slices.Contains(all, m.pane) {
 		m.t.show(all[i])
