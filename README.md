@@ -1,6 +1,7 @@
 # agentroom
 
-Telegram group ⇄ Claude Code (pstack) ⇄ Noodle, across every repo in one workspace folder.
+A Telegram group or a terminal UI ⇄ Claude Code (pstack) ⇄ Noodle, across every repo in one
+workspace folder.
 
 - `product` bot: turns requests into plans in the workspace backlog, which Noodle builds.
 - `engineer` bot: Noodle's voice; posts progress and answers technical questions.
@@ -36,7 +37,7 @@ Each agent keeps a separate Claude session per project, so contexts never mix.
 ## Run
 
     scripts/setup-workspace.sh ~/workspace   # shared skills, prompts, adapters, pstack link; writes config.yaml if missing
-    # fill in chat_id, allowed_users and the bot usernames in config.yaml
+    # fill in chat_id, allowed_users and the bot usernames in config.yaml (Telegram only)
     scripts/setup-project.sh <name>          # backlog, spec stub, .noodle.toml
     export TG_PRODUCT_TOKEN=... TG_ENGINEER_TOKEN=... TG_QA_TOKEN=...
     go test -race ./... && go run . config.yaml
@@ -46,3 +47,30 @@ building, see GUIDE.md 8.1; Jira and Confluence setup is in 9.1.
 
 Noodle loops run in their own process group and survive an agentroom restart; agentroom
 finds them again through `<project>/.agentroom/noodle.pid`.
+
+## Run in the terminal
+
+The agents, commands and Noodle loops also work in a terminal UI. You need no bots, tokens or
+group.
+
+    scripts/setup-workspace.sh ~/workspace   # writes config.yaml if missing
+    # in config.yaml, uncomment `frontend: tui`
+    scripts/setup-project.sh <name>
+    go run . config.yaml
+
+The left column lists the workspace and each project. Each one is a pane, like a topic in the
+group: a message you type in a project's pane is about that project. Mention an agent by its
+name (`@engineer`) or use its command (`/eng`).
+
+| Key | Does |
+|---|---|
+| Enter | Send the line |
+| Ctrl+N, Ctrl+P | Next or previous pane |
+| Alt+1 … Alt+9 | Tap a button of the message whose buttons are numbered |
+| Tab, Shift+Tab | Number the buttons of an older or a newer message |
+| F1 … F6 | Todos, Plans, Noodle, Projects, Where, PRDs |
+| Ctrl+O | Open the pane's newest doc file |
+| PgUp, PgDn | Scroll |
+| Ctrl+C | Stop agentroom. Noodle loops keep running |
+
+The log goes to `agentroom.log` next to `state_file`. GUIDE.md 10.4 has the details.
