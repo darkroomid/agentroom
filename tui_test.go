@@ -1506,9 +1506,15 @@ func TestTUIFitsTheTerminal(t *testing.T) {
 				Text: "A plan:\n\n| step | what |\n|---|---|\n| 1 | " + strings.Repeat("a long cell ", 20) + "|\n\n`" + strings.Repeat("x", 300) + "`"})
 			h.ui.Post(ctx, Post{As: "qa", Project: "group:core", Text: "Merge?", Buttons: [][]Button{{{Label: "✅ Approve", Data: "x:proj:1"}, {Label: "❌ Reject", Data: "x:proj:2"}}}})
 			h.ui.File(ctx, Post{As: "product", Project: "group:core", Text: "📄 the plan"}, "0001-"+strings.Repeat("long-", 30)+".html", nil)
-			stop := h.ui.Typing(ctx, "engineer", h.ui.add(&tuiMsg{pane: "group:core", from: "@me", text: "go"}))
+			h.ui.Post(ctx, Post{As: "engineer", Project: "group:core", Markdown: true,
+				Text: "```go\nfunc main() {\n\tfmt.Println(\"" + strings.Repeat("wide ", 40) + "\")\n}\n```\n\n" +
+					"```mermaid\nflowchart LR\n  A --> B --> C --> D --> E --> F --> G --> H --> I --> J --> K --> L\n```"})
+			stop := h.ui.Typing(ctx, "engineer", h.ui.add(&tuiMsg{pane: "group:core", from: "@me", text: strings.Repeat("go on ", 30)}))
 			defer stop()
 			h.m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+			if s := h.screen(); !strings.Contains(s, "▎ go") || !strings.Contains(s, "┌─┐") || !strings.Contains(s, "go on go on") {
+				t.Fatalf("the code, the diagram and your message should be on screen:\n%s", s)
+			}
 			fits := func(when string) {
 				t.Helper()
 				h.m.refresh()
@@ -1714,5 +1720,40 @@ func TestTUIDrawsACodeBlockColouredAndWhole(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(lines, "\n"), "Then run it.") {
 		t.Errorf("the prose after the code is missing:\n%s", strings.Join(lines, "\n"))
+	}
+}
+
+func TestTUIDrawsAMermaidFlowchart(t *testing.T) {
+	h := newTUIHarness(t)
+	h.goTo(t, "proj")
+	h.ui.Post(context.Background(), Post{As: "product", Project: "proj", Markdown: true,
+		Text: "The flow:\n\n```mermaid\nflowchart LR\n  A[Ask] --> B[Answer]\n```"})
+	s := h.screen()
+	lines := strings.Split(s, "\n")
+	i := lineWith(lines, "Ask")
+	if i < 1 || !strings.Contains(lines[i], "Answer") || !strings.Contains(lines[i], "►") || !strings.Contains(lines[i-1], "┌") ||
+		strings.Contains(s, "-->") || strings.Contains(s, "mermaid") {
+		t.Errorf("the flowchart should be drawn, boxes and arrow:\n%s", s)
+	}
+}
+
+func TestTUIShowsAMermaidDiagramItCantDrawAsItsSource(t *testing.T) {
+	for name, src := range map[string]string{
+		"a pie chart":            "pie title Pets\n  \"Dogs\" : 3",
+		"a broken sequence":      "sequenceDiagram\n  Alice->>",
+		"a flowchart's bad turn": "graph XY\n  A-->B",
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newTUIHarness(t)
+			h.goTo(t, "proj")
+			h.ui.Post(context.Background(), Post{As: "product", Project: "proj", Markdown: true, Text: "```mermaid\n" + src + "\n```"})
+			s := h.screen()
+			lines := strings.Split(s, "\n")
+			note := lineWith(lines, "mermaid: shown as source")
+			first, second, _ := strings.Cut(src, "\n")
+			if note < 0 || !strings.Contains(lines[note+1], "▎ "+first) || !strings.Contains(lines[note+2], strings.TrimSpace(second)) {
+				t.Errorf("the source with a note over it:\n%s", s)
+			}
+		})
 	}
 }

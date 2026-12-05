@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/AlexanderGrooff/mermaid-ascii/pkg/diagram"
+	"github.com/AlexanderGrooff/mermaid-ascii/pkg/render"
 	"github.com/alecthomas/chroma/v2"
 	"github.com/alecthomas/chroma/v2/lexers"
 	chromastyles "github.com/alecthomas/chroma/v2/styles"
@@ -18,14 +20,14 @@ import (
 
 // An agent's Markdown draws in parts. Prose goes through glamour, which keeps a chat's line
 // breaks. Code keeps its lines whole: coloured, after a bar, and cut with "…" at the bubble's
-// edge rather than wrapped. Lines of prose laid out in columns, like git's diffstat, draw as
-// code so their columns hold.
+// edge rather than wrapped. A mermaid diagram draws as a picture in text. Lines of prose laid
+// out in columns, like git's diffstat, draw as code so their columns hold.
 
 // tuiPart is a piece of a message's Markdown that draws its own way.
 type tuiPart struct {
 	kind tuiPartKind
 	lang string // a code block's language
-	text string // the prose's Markdown or the code
+	text string // the prose's Markdown, the code, or the diagram's source
 }
 
 type tuiPartKind int
@@ -33,6 +35,7 @@ type tuiPartKind int
 const (
 	prosePart tuiPartKind = iota
 	codePart
+	diagramPart
 )
 
 // splitParts cuts md at its top-level code blocks and at runs of two or more lines laid out in
@@ -66,6 +69,9 @@ func splitParts(md string) []tuiPart {
 		switch n := n.(type) {
 		case *ast.FencedCodeBlock:
 			p := tuiPart{kind: codePart, lang: string(n.Language(src)), text: string(n.Lines().Value(src))}
+			if strings.EqualFold(p.lang, "mermaid") {
+				p.kind = diagramPart
+			}
 			cut(lineStart(src, n.Pos()), fenceEnd(src, n), p)
 		case *ast.CodeBlock:
 			l := n.Lines()
@@ -191,6 +197,8 @@ func (m *tuiModel) body(msg tuiMsg, w int) []string {
 			lines = m.prose(p.text, w)
 		case codePart:
 			lines = codeLines(p.text, p.lang)
+		case diagramPart:
+			lines = diagramLines(p.text, w)
 		}
 		if len(out) > 0 && len(lines) > 0 {
 			out = append(out, "")
@@ -317,4 +325,47 @@ func expandTabs(s string) string {
 		}
 	}
 	return b.String()
+}
+
+// drawable are the mermaid diagrams mermaid-ascii draws, by their first word. It reads any
+// other source as a flowchart, so the rest show as source.
+var drawable = []string{"graph", "flowchart", "sequenceDiagram", "erDiagram"}
+
+// diagramLines draws a mermaid diagram, as narrow as it can be when it's wider than w; one it
+// can't draw shows as its source, with a note saying so. The bubble cuts a line wider than it.
+func diagramLines(src string, w int) []string {
+	pic, ok := drawDiagram(src, w)
+	if !ok {
+		return append([]string{dim.Render("mermaid: shown as source")}, codeLines(src, "")...)
+	}
+	lines := strings.Split(pic, "\n")
+	for i, l := range lines {
+		lines[i] = strings.TrimRight(l, " ")
+	}
+	return trimBlank(lines)
+}
+
+// drawDiagram draws src with mermaid-ascii, tightly so it fits a bubble, no wider than w when it
+// can. ok is false for a kind it doesn't draw, a source it can't read, or a panic.
+func drawDiagram(src string, w int) (pic string, ok bool) {
+	body, _ := diagram.StripFrontmatter(src)
+	first := ""
+	for _, l := range strings.Split(body, "\n") {
+		if l = strings.TrimSpace(l); l != "" && !strings.HasPrefix(l, "%%") {
+			first = l
+			break
+		}
+	}
+	if kind := strings.Fields(first); len(kind) == 0 || !slices.Contains(drawable, kind[0]) {
+		return "", false
+	}
+	defer func() {
+		if recover() != nil {
+			pic, ok = "", false
+		}
+	}()
+	cfg := diagram.DefaultConfig()
+	cfg.MaxWidth, cfg.BoxBorderPadding, cfg.PaddingBetweenX, cfg.PaddingBetweenY = w, 0, 3, 2
+	out, err := render.RenderDiagram(src, cfg)
+	return out, err == nil && strings.TrimSpace(out) != ""
 }
