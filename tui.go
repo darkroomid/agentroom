@@ -877,7 +877,6 @@ func (m *tuiModel) View() string {
 }
 
 func (m *tuiModel) sidebar() string {
-	active := m.t.state.ActiveProject()
 	var lines []string
 	for i, title := range []string{"BOTS", "GROUPS", "PROJECTS"} {
 		if i > 0 {
@@ -888,25 +887,21 @@ func (m *tuiModel) sidebar() string {
 			lines = append(lines, dim.Render("  n: new group"))
 		}
 		for _, key := range m.sections[i] {
-			lines = append(lines, m.row(key, active))
+			lines = append(lines, m.row(key))
 		}
 	}
 	return lipgloss.NewStyle().Width(sidebarWidth).Height(max(1, m.h)).MaxHeight(max(1, m.h)).
 		Render(strings.Join(lines, "\n"))
 }
 
-// row draws a room's line in the sidebar: ▶ on the active project, its name, 🍜 for a running
-// Noodle loop, dots while an agent works there, and how many messages came since it was open.
-// The name gives way first.
-func (m *tuiModel) row(key, active string) string {
+// row draws a room's line in the sidebar: its name, 🍜 for a running Noodle loop, dots while an
+// agent works there, and how many messages came since it was open. The name gives way first.
+func (m *tuiModel) row(key string) string {
 	c := parseChat(key)
-	mark, tail := "  ", ""
+	tail := ""
 	working := m.snap.busy[key]
 	switch c.Kind {
 	case ProjectChat:
-		if key == active {
-			mark = "▶ "
-		}
 		if m.t.loops.Running(key) {
 			tail += " 🍜"
 		}
@@ -921,28 +916,30 @@ func (m *tuiModel) row(key, active string) string {
 	} else if n > 0 {
 		tail += fmt.Sprintf(" (%d)", n)
 	}
-	name := ansi.Truncate(c.Name, sidebarWidth-lipgloss.Width(mark+tail), "…")
-	line := lipgloss.NewStyle().Width(sidebarWidth).Render(mark + name + tail)
+	name := ansi.Truncate(c.Name, sidebarWidth-lipgloss.Width("  "+tail), "…")
+	line := lipgloss.NewStyle().Width(sidebarWidth).Render("  " + name + tail)
 	if key == m.pane {
 		line = selected.Render(line)
 	}
 	return line
 }
 
+// header names the open room, says what it is, and where its agents work.
 func (m *tuiModel) header() string {
 	c := parseChat(m.pane)
+	what, project := "project", c.Name
 	switch c.Kind {
 	case DMChat:
-		return bold.Render(c.Name) + dim.Render("  · private chat · works in the workspace")
+		what, project = "private chat", m.t.state.RoomProject(m.pane)
 	case GroupChat:
 		members, _ := m.t.state.Members(c.Name)
 		who := strings.Join(members, ", ")
 		if who == "" {
 			who = "nobody yet"
 		}
-		return bold.Render(c.Name) + dim.Render("  · group: "+who+" · works in the workspace")
+		what, project = "group: "+who, m.t.state.RoomProject(m.pane)
 	}
-	return bold.Render(m.pane) + dim.Render("  · active project: "+orNone(m.t.state.ActiveProject()))
+	return bold.Render(c.Name) + dim.Render("  · "+what+" · works in "+cmp(project, "the workspace"))
 }
 
 // keyBar is the keys that work now.
