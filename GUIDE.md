@@ -1058,7 +1058,8 @@ In a room, Enter takes you to the input line and Tab takes you to the room's but
 goes back one step.
 
 The box that has the keys is pink. In the room list, the open room's row is reversed. In a
-room, the room's box is pink and the open room's row underlines its name.
+room, the room's box is pink and the open room's row underlines its name. While the panel is
+open, the panel's box is pink in a room instead, because the scroll keys and Tab act on it.
 
 | Key in the room list | Does |
 |---|---|
