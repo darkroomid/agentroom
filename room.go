@@ -412,13 +412,14 @@ func (r *Room) projectHere(msg int) string {
 // runAgent runs agent's turn in chat: in its project for a project's room, in the workspace for
 // a DM or a group.
 func (r *Room) runAgent(ctx context.Context, agent string, chat Chat, replyTo int, by caller) {
-	room := chat.Key()
+	room, project := chat.Key(), chat.Name
 	r.count(key(agent, room), 1)
 	defer r.count(key(agent, room), -1)
-	place, heading := chat.Name, "Project: "+chat.Name+"\nNew messages in the team chat about this project since your last turn:"
+	heading := "Project: " + project + "\nNew messages in the team chat about this project since your last turn:"
 	if chat.Kind != ProjectChat {
-		place, heading = "workspace", "New messages in this chat since your last turn:"
+		project, heading = "", "New messages in this chat since your last turn:"
 	}
+	place := cmp(project, "workspace")
 	lock := r.lock(agent, room)
 	if !lock.TryLock() {
 		if by.agent == "" && by.task == "" { // only a person waits on this; handoffs and tasks just queue
@@ -467,11 +468,11 @@ func (r *Room) runAgent(ctx context.Context, agent string, chat Chat, replyTo in
 	if session == "" {
 		prompt = fresh
 	}
-	res, err := AskClaude(ctx, r.cfg, a, chat, session, prompt)
+	res, err := AskClaude(ctx, r.cfg, a, project, session, prompt)
 	if errors.Is(err, errSessionGone) {
 		log.Printf("%s@%s: saved session is gone, starting a fresh one", agent, room)
 		r.state.SetSession(agent, room, "")
-		res, err = AskClaude(ctx, r.cfg, a, chat, "", fresh)
+		res, err = AskClaude(ctx, r.cfg, a, project, "", fresh)
 	}
 	if err != nil {
 		log.Printf("%s@%s: %v", agent, room, err)

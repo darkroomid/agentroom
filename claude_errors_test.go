@@ -55,7 +55,7 @@ func TestAFailedTurnSaysWhyInTheGroup(t *testing.T) {
 func TestClaudeThatCantStartSaysSo(t *testing.T) {
 	h := newHarness(t)
 	h.room.cfg.ClaudeBin = filepath.Join(h.bin, "no-such-claude")
-	_, err := AskClaude(context.Background(), h.room.cfg, h.room.cfg.Agents["product"], Chat{Name: h.project}, "", "hi")
+	_, err := AskClaude(context.Background(), h.room.cfg, h.room.cfg.Agents["product"], h.project, "", "hi")
 	if err == nil || !strings.HasPrefix(err.Error(), "Claude Code couldn't start: ") || !strings.Contains(err.Error(), "Set claude_bin") {
 		t.Errorf("got %v", err)
 	}

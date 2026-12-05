@@ -442,7 +442,7 @@ func TestClaudeTimeoutKillsItsToolProcesses(t *testing.T) {
 	defer cancel()
 
 	start := time.Now()
-	_, err := AskClaude(ctx, h.room.cfg, h.room.cfg.Agents["product"], Chat{Name: h.project}, "", "hi")
+	_, err := AskClaude(ctx, h.room.cfg, h.room.cfg.Agents["product"], h.project, "", "hi")
 	if err == nil {
 		t.Fatal("want an error from a timed-out run")
 	}

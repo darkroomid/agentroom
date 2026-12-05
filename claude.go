@@ -46,21 +46,19 @@ func (r claudeResult) contextTokens() int {
 
 // scope is where an agent's turn runs.
 type scope struct {
-	project string   // "" for the workspace
-	dir     string   // the folder Claude works in
-	env     []string // what the turn's tools are told about it
-	about   string   // what the system prompt says about it
+	dir   string   // the folder Claude works in
+	env   []string // what the turn's tools are told about it
+	about string   // what the system prompt says about it
 }
 
-// scope is where a turn in chat runs: a project's room in the project's folder, a DM or a group
-// in the workspace root, whose subfolders are the projects. Only a project's turn has an outbox.
-func (c *Config) scope(chat Chat) (scope, error) {
-	if chat.Kind != ProjectChat {
+// scope is where a turn in project runs: in the project's folder, or for "" in the workspace
+// root, whose subfolders are the projects. Only a project's turn has an outbox.
+func (c *Config) scope(project string) (scope, error) {
+	if project == "" {
 		return scope{dir: c.WorkspaceRoot, env: []string{"AGENTROOM_PROJECT="},
 			about: "You are working in the workspace folder " + c.WorkspaceRoot +
 				". Each of its direct subfolders is a project."}, nil
 	}
-	project := chat.Name
 	dir, err := c.ProjectDir(project)
 	if err != nil {
 		return scope{}, err
@@ -69,20 +67,20 @@ func (c *Config) scope(chat Chat) (scope, error) {
 	if err != nil {
 		return scope{}, err
 	}
-	return scope{project: project, dir: dir, env: []string{"AGENTROOM_OUTBOX=" + outbox, "AGENTROOM_PROJECT=" + project},
+	return scope{dir: dir, env: []string{"AGENTROOM_OUTBOX=" + outbox, "AGENTROOM_PROJECT=" + project},
 		about: "You are working in the project folder " + dir + " (project name: " + project + ")." +
 			" Stay inside this folder; other projects in the workspace are off limits."}, nil
 }
 
-// AskClaude runs Claude Code headless as one agent, for a turn in chat (see scope).
-// Sessions are kept per agent AND per room, so contexts never mix between repos.
-func AskClaude(ctx context.Context, cfg *Config, a *AgentConfig, chat Chat, sessionID, prompt string) (claudeResult, error) {
+// AskClaude runs Claude Code headless as one agent, for a turn in project ("" for the workspace,
+// see scope). Sessions are kept per agent AND per room, so contexts never mix between repos.
+func AskClaude(ctx context.Context, cfg *Config, a *AgentConfig, project, sessionID, prompt string) (claudeResult, error) {
 	var out claudeResult
-	sc, err := cfg.scope(chat)
+	sc, err := cfg.scope(project)
 	if err != nil {
 		return out, err
 	}
-	project, dir := sc.project, sc.dir
+	dir := sc.dir
 	rolePrompt, err := os.ReadFile(a.PromptFile)
 	if err != nil {
 		return out, fmt.Errorf("prompt file: %w", err)
