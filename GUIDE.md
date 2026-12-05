@@ -987,9 +987,8 @@ room, the room's box is pink and the open room's row underlines its name.
 |---|---|
 | ↑ ↓, j k | Show the room above or below |
 | Enter | Go into the open room |
-| n | Make a group. The input line starts with `/group ` |
-| i | In a group, invite agents. The line starts with `/invite ` |
-| e | In a group, rename it. The line starts with `/rename <group> ` |
+| n | Make a group. The input line asks `new group ›` for its name, then its agents |
+| e | In a group, rename it. The input line asks `rename <group> ›` for the new name |
 | d | In a group, delete it. y confirms, and any other key keeps the group |
 | r | Read the project folders again and redraw the screen |
 | ? | Show the keys in the open room |
@@ -1004,6 +1003,8 @@ the input says `Press Enter to go into the room first.`
 | t, p, b, a, w, c | The `/menu` keys: send `/todos`, `/plans`, `/noodle`, `/projects`, `/where` or `/prd` into the room |
 | Tab | Choose a button. It highlights the first button of the newest message with buttons. With none, the line above the input says `No buttons here` |
 | o | Open the room's newest doc file with `xdg-open` or `open` |
+| i | In a group, invite agents. The input line asks `invite to <group> ›` |
+| m | In a group, list its members with `/members` |
 | / | Write a command. The line starts with `/` |
 | ↑ ↓, j k | Scroll the room one line |
 | Esc | Go back to the room list |
@@ -1012,6 +1013,15 @@ the input says `Press Enter to go into the room first.`
 
 In a room, a key of the room list, such as n or d, does nothing. The line above the input says
 `Press Esc to go back to the room list first.`
+
+n, i and e open the input line with a label, such as `invite to core ›`. Backspace can't delete
+the label, and the line holds only what you type. Enter sends the command with your line, and
+Esc cancels it. Either way, you go back to where you pressed the key.
+
+In the invite prompt, the list of agents opens at once and leaves out the group's members.
+Type the start of an agent's handle or name, with or without `@`, to narrow it. Tab or Enter
+puts `@handle ` in the line, so one line can invite several agents. The new group prompt lists
+the agents after the group's name.
 
 | Key while choosing a button | Does |
 |---|---|
@@ -1025,7 +1035,7 @@ The highlighted button is reversed. While you choose, the other messages' button
 | Key on the input line | Does |
 |---|---|
 | Enter | Send the line |
-| @ | List the agents whose handle starts with what you type next. In a group, its members come first. Tab or Enter puts the highlighted one in the line, ↑ and ↓ move the highlight, and Esc closes the list |
+| @ | List the agents whose handle or name starts with what you type next. In a group, its members come first. Tab or Enter puts the highlighted one in the line, ↑ and ↓ move the highlight, and Esc closes the list |
 | Esc | Go back to the room |
 
 | Key anywhere | Does |
@@ -1039,14 +1049,23 @@ These commands make and change groups. They work only in the terminal UI.
 
 | Command | Does |
 |---|---|
-| `/group <name> [agent …]` | Make a group, or add agents to one, and open it |
+| `/group <name> [agent …]` | Make a group and open it. In the group's own room, add agents to it |
 | `/invite <agent> …` | In a group, add agents |
 | `/remove <agent> …` | In a group, remove agents |
+| `/members` | In a group, list its members and where it works. A ➖ button removes a member after you confirm |
 | `/rename <group> <new name>` | Rename a group. Its transcript and sessions move with it |
 | `/ungroup <group>` | Delete a group, its transcript and its sessions |
 
+An agent is its name or its handle, with or without `@`: `product`, `@pm_bot` and `pm_bot` name
+the same agent. Answers name agents by handle, such as `👥 core: @engineer, @qa.`
+
 A group's name starts with a letter or a digit, followed by letters, digits, `.`, `_` or `-`.
 agentroom doesn't rename or delete a group while an agent works in it.
+
+Only a group's own room shows who its members are. `/members` takes no name and lists the group
+you type it in. In another room, it answers `/members works in a group room.` `/group` with the
+name of a group that exists, typed in another room, changes nothing. It answers `There is a
+group core already. Open it to invite agents.`
 
 Some things differ from Telegram:
 

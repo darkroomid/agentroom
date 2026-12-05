@@ -70,8 +70,8 @@ The screen starts in the room list, where single keys act on the rooms:
 |---|---|
 | ↑ ↓, j k | Show the room above or below |
 | Enter | Go into the open room |
-| n | Make a group (`/group <name> [agent …]`) |
-| i, e, d | In a group: invite agents, rename the group, delete it |
+| n | Make a group. The input line asks for its name, then its agents |
+| e, d | In a group: rename it, delete it |
 | r | Refresh |
 | ? | Show the keys |
 | q | Stop agentroom. Noodle loops keep running |
@@ -84,13 +84,16 @@ In a room, single keys act in that room. Its box turns pink.
 | t, p, b, a, w, c | Send `/todos`, `/plans`, `/noodle`, `/projects`, `/where`, `/prd` |
 | Tab | Choose a button: ← → pick one, ↑ ↓ pick another message's, Enter taps, Esc goes back |
 | o | Open the room's newest doc file |
+| i | In a group, invite agents. The list of agents opens at once |
+| m | In a group, list its members (`/members`) |
 | ↑ ↓, j k | Scroll the room |
 | Esc | Go back to the room list |
 | ? | Show the keys |
 | q | Stop agentroom |
 
 Esc goes back one step: from the input line or the buttons to the room, and from the room to
-the list. While you write, @ lists the agents, and Tab puts one in the line. PgUp and PgDn
+the list. n, i and e ask on the input line behind a label that Backspace can't delete. Esc
+cancels it. While you write, @ lists the agents, and Tab puts one in the line. PgUp and PgDn
 scroll, and Ctrl+C stops agentroom from anywhere.
 
 The log goes to `agentroom.log` next to `state_file`. GUIDE.md 10.4 has the details.
