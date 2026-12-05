@@ -979,16 +979,16 @@ the status line above the input for 6 seconds, or for 10 when it is an error, a 
 a refusal. A tap's short answer and a key's hint show there too. A group with no members shows
 `Nobody here yet. i invites agents.` in its room. A message you type there stays in the room
 and the transcript, and the status line says the same. Answers from agentroom itself, such as
-`/where`, are labelled `agentroom`. In Telegram, the listener bot still replies to every
+`/prd`, are labelled `agentroom`. In Telegram, the listener bot still replies to every
 command.
 
 #### The panel
 
-A command that shows a list or a plan isn't conversation either: `/todos`, `/plans`,
-`/projects` and `/members`, typed or sent with t, p, a or m. Its answer opens a panel, and
-neither the line nor the answer shows in a room. The panel's top border names what it shows,
-such as `todos · kebun`, `plans · workspace`, `plan #3`, `plan #3 docs` or `members · core`,
-then `x close`. The next such command replaces the panel.
+A command that shows a list, a plan or where the room works isn't conversation either:
+`/todos`, `/plans`, `/projects`, `/members` and `/where`, typed or sent with t, p, a, m or w.
+Its answer opens a panel, and neither the line nor the answer shows in a room. The panel's top
+border names what it shows, such as `todos · kebun`, `plans · workspace`, `plan #3`,
+`plan #3 docs`, `members · core` or `where · kebun`, then `x close`. The next such command replaces the panel.
 
 From 140 columns, the panel sits to the right of the room's box and takes 40% of the space
 right of the room list. On a narrower terminal, the panel takes the room's box's place until
@@ -1011,14 +1011,15 @@ another panel, such as a plan's Docs, replaces the panel instead.
 | `/plans 3`, `/plans detail 3` | `✅ Approve plan` and `✏️ Change` decide, with their line in the room. `📄 Docs` and `📐 Write spec` as above |
 | `/projects` | `▶ kebun` sends `/use kebun`, which answers on the status line. The panel then marks where the room works |
 | `/members` | `➖ @engineer` asks `Remove engineer from this group? y/n` on the status line. y removes the member, a notice, and the panel lists who is left |
+| `/where` | `🧹 Reset product` asks y/n on the status line. y gives the agent a fresh session in the room |
 
 `/plans detail 3` shows the plan, TRD and TSD whole in the panel, instead of the HTML files it
 sends in Telegram. A plan shown in the panel isn't a message, so it doesn't count as announced.
 The room still gets the plan's card when Product writes it, and again when Product revises it
 after a Change.
 
-A panel about the open room closes when another room opens: a group's members, and a project's
-backlog or waiting plans. `/projects`, a plan, and the workspace's backlog stay open. Outside a
+A panel about the open room closes when another room opens: a group's members, where the room
+works, and a project's backlog or waiting plans. `/projects`, a plan, and the workspace's backlog stay open. Outside a
 group, `/members` and m answer on the status line.
 
 A tap that can't be undone asks on the status line, as d does before it deletes a group:
@@ -1079,8 +1080,8 @@ the input says `Press Enter to go into the room first.`
 | Key in a room | Does |
 |---|---|
 | Enter | Write in the room |
-| t, p, a | Show `/todos`, `/plans` or `/projects` in the panel |
-| w, c | Send `/where` or `/prd` into the room |
+| t, p, a, w | Show `/todos`, `/plans`, `/projects` or `/where` in the panel |
+| c | Send `/prd` into the room |
 | b | Ask whether to start or stop Noodle for the room's project. y does it |
 | Tab | Choose a button. With the panel open, it highlights the panel's first button. Otherwise it highlights the first button of the newest message with buttons. With none, the line above the input says so |
 | o | Open the room's newest doc file with `xdg-open` or `open` |
@@ -1180,7 +1181,7 @@ There, `/use` picks a private chat's or a group's project instead of the active 
 | `/menu` | Put the command keys at the bottom of the chat (see Buttons below) |
 | `/projects` | List projects and which have Noodle running. ▶ marks the active project in Telegram and the room's project in the terminal UI |
 | `/use <name>` | Switch active project. Inside a topic: link that topic to `<name>` |
-| `/where` | Show the active project in Telegram and the room's project in the terminal UI |
+| `/where` | Show the active project in Telegram and the room's project in the terminal UI's panel |
 | `/new <name>` | Create folder + `git init`, switch to it |
 | `/noodle start` · `/noodle stop [name]` | Run/stop the Noodle loop for a project |
 | `/todos [name]` | The workspace backlog, or one project's, grouped as awaiting approval, queued and done |
