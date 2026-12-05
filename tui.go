@@ -256,6 +256,15 @@ func (t *tui) Place(msg int) (string, bool) {
 	return t.state.RoomProject(pane), true
 }
 
+// project is the project pane works in: a project's room its own, a DM or a group the one /use
+// picked for it, "" for the workspace.
+func (t *tui) project(pane string) string {
+	if parseChat(pane).Kind == ProjectChat {
+		return pane
+	}
+	return t.state.RoomProject(pane)
+}
+
 // Bind makes the DM or the group msg is in work in project, "" for the workspace.
 func (t *tui) Bind(msg int, project string) {
 	if pane := t.paneOf(msg); parseChat(pane).Kind != ProjectChat {
@@ -492,6 +501,13 @@ var placeholders = [...]string{
 // tuiButton is a message's button: the message's ID and the button's index across its rows.
 type tuiButton struct{ msg, i int }
 
+// tuiConfirm is a question the status line asks before a key acts: y does do, and any other key
+// cancels it. yes says what y does, in the key bar. The zero value asks nothing.
+type tuiConfirm struct {
+	question, yes string
+	do            func()
+}
+
 // tuiPrompt is a command the input line finishes. Its label stands before the line, where
 // Backspace can't reach it, and Enter sends cmd, a space and the line. From word agents on, the
 // words name agents: the @ list offers them as a word starts, with or without an @, leaving out
@@ -512,7 +528,7 @@ type tuiModel struct {
 	pane     string         // the open room
 	button   tuiButton      // the highlighted button while choosing
 	spans    map[int][2]int // message ID -> its first line in the pane and its buttons' line
-	deleting string         // a group d asked to delete, until the next key says y or not
+	confirm  tuiConfirm     // a question the status line asks, until the next key answers it
 	pick     int            // the highlighted agent in the @ list
 	hushed   string         // the line when Esc closed the @ list; it opens again once the line changes
 	prompt   tuiPrompt      // the command the input line finishes, while typing
@@ -644,8 +660,16 @@ func (m *tuiModel) stopWriting() {
 	m.input.Blur()
 }
 
-// act handles a key in a mode where single keys act: the room list, a room, or its buttons.
+// act handles a key in a mode where single keys act: the room list, a room, or its buttons. A
+// question in the status line takes the key first.
 func (m *tuiModel) act(s string) tea.Cmd {
+	if c := m.confirm; c.do != nil {
+		m.confirm = tuiConfirm{}
+		if s == "y" {
+			c.do()
+		}
+		return nil
+	}
 	switch m.mode {
 	case navigating:
 		return m.navKey(s)
@@ -659,13 +683,6 @@ func (m *tuiModel) act(s string) tea.Cmd {
 // navKey handles a key in the room list, where keys act on its rooms. A key that acts in a room
 // says to go into it.
 func (m *tuiModel) navKey(s string) tea.Cmd {
-	if group := m.deleting; group != "" {
-		m.deleting = ""
-		if s == "y" {
-			m.t.say(m.pane, "/ungroup "+group)
-		}
-		return nil
-	}
 	switch s {
 	case "up", "k":
 		m.move(-1)
@@ -690,7 +707,8 @@ func (m *tuiModel) navKey(s string) tea.Cmd {
 		}
 	case "d":
 		if m.inGroup("d deletes a group") {
-			m.deleting = parseChat(m.pane).Name
+			pane, g := m.pane, parseChat(m.pane).Name
+			m.confirm = tuiConfirm{"Delete group " + g + "? y/n", "delete", func() { m.t.say(pane, "/ungroup "+g) }}
 		}
 	default:
 		if slices.Contains([]string{"tab", "o", "/", "i", "m"}, s) || menuCmd(s) != "" {
@@ -734,6 +752,8 @@ func (m *tuiModel) roomKey(s string) tea.Cmd {
 		} else {
 			m.t.answer("m lists the members in a group room.")
 		}
+	case "b":
+		m.noodle()
 	case "n", "e", "d", "r":
 		m.t.answer("Press Esc to go back to the room list first.")
 	default:
@@ -742,6 +762,21 @@ func (m *tuiModel) roomKey(s string) tea.Cmd {
 		}
 	}
 	return nil
+}
+
+// noodle asks, in the status line, whether to start Noodle for the open room's project, or to
+// stop it while it runs. In a room that works in no project, /noodle says so.
+func (m *tuiModel) noodle() {
+	pane, project := m.pane, m.t.project(m.pane)
+	if project == "" {
+		m.t.say(pane, "/noodle")
+		return
+	}
+	verb, question := "start", "Start Noodle for "+project+"? y/n"
+	if m.t.loops.Running(project) {
+		verb, question = "stop", "Stop Noodle for "+project+"? y/n"
+	}
+	m.confirm = tuiConfirm{question, verb, func() { m.t.say(pane, "/noodle "+verb+" "+project) }}
 }
 
 // menuCmd is the /menu command key s sends in a room, "" for none.
@@ -1475,19 +1510,19 @@ func (r tuiRow) draw(w int, look rowLook, now time.Time) string {
 // work.
 func (m *tuiModel) header() (string, string) {
 	c := parseChat(m.pane)
-	what, project := "project", c.Name
+	what := "project"
 	switch c.Kind {
 	case DMChat:
-		what, project = "private chat", m.t.state.RoomProject(m.pane)
+		what = "private chat"
 	case GroupChat:
 		members, _ := m.t.state.Members(c.Name)
 		who := strings.Join(members, ", ")
 		if who == "" {
 			who = "nobody yet"
 		}
-		what, project = "group: "+who, m.t.state.RoomProject(m.pane)
+		what = "group: " + who
 	}
-	return c.Name, what + " · works in " + cmp(project, "the workspace")
+	return c.Name, what + " · works in " + cmp(m.t.project(m.pane), "the workspace")
 }
 
 // tuiKey is a key and what it does, for the key bar. When the bar doesn't fit, the keys of the
@@ -1501,6 +1536,8 @@ type tuiKey struct {
 func (m *tuiModel) keys() []tuiKey {
 	_, handles, _ := m.mention()
 	switch {
+	case m.confirm.do != nil:
+		return []tuiKey{{"y", m.confirm.yes, 0}, {"any other key", "cancels", 0}}
 	case m.mode == typing && len(handles) > 0 && m.prompt.cmd != "":
 		return []tuiKey{{"tab/enter", "pick", 0}, {"↑↓", "choose", 0}, {"esc", "cancel", 0}}
 	case m.mode == typing && len(handles) > 0:
@@ -1528,8 +1565,6 @@ func (m *tuiModel) keys() []tuiKey {
 		}
 		return append(keys, tuiKey{"↑↓", "scroll", 3}, tuiKey{"pgup/pgdn", "scroll", 4},
 			tuiKey{"?", "help", 2}, tuiKey{"q", "quit", 3})
-	case m.deleting != "":
-		return []tuiKey{{"y", "delete", 0}, {"any other key", "keeps it", 0}}
 	}
 	keys := []tuiKey{{"↑↓", "move", 0}, {"enter", "room", 0}, {"n", "new group", 3}}
 	if parseChat(m.pane).Kind == GroupChat {
@@ -1569,8 +1604,8 @@ func (m *tuiModel) main(w, h int) []string {
 	status := dim.Render(m.snap.status)
 	if _, handles, first := m.mention(); m.mode == typing && len(handles) > 0 {
 		status = m.mentionList(handles, first)
-	} else if m.deleting != "" {
-		status = bold.Render("Delete group " + m.deleting + "? y/n")
+	} else if m.confirm.do != nil {
+		status = bold.Render(m.confirm.question)
 	} else if m.snap.status == "" && len(m.snap.working) > 0 {
 		var w []string
 		for a, since := range m.snap.working {
