@@ -920,8 +920,13 @@ Noodle loops and review cards work the same way.
    go run . config.yaml
    ```
 
-You see the room list on the left, the open room on the right, and an input line at the
-bottom. The list has three sections:
+The top line counts the bots, the agents at work, the rooms waiting on you and the unread
+messages, then names the open room. Below it, the room list is on the left and the open room
+is on the right, with the input line in its own box under it. The open room's box starts with
+the room's name and where it works. The bottom line lists the keys that work now. On a
+narrow terminal it leaves out the least used ones.
+
+The room list has a box for each of its three sections:
 
 - **BOTS** holds a private chat with each agent. Only that agent answers there, and it hands
   off to nobody.
@@ -951,13 +956,19 @@ room it starts with `[project]`. A post that answers nothing, such as a plan car
 verdict, goes to its project's room. A message that belongs to no room, such as the key help,
 goes to the open room.
 
-The list marks each room:
+Each room's row starts with a mark that says what the room is doing:
 
-- 🍜 marks a running Noodle loop.
-- Moving dots follow a bot while its turn runs. They also follow the group or project room it
-  answers in.
-- A number such as `(3)` counts the messages that came since you last opened the room. Your
-  own messages don't count.
+| Mark | The room |
+|---|---|
+| Green dot, pulsing | An agent's turn runs there. A private chat shows it while its bot works anywhere |
+| Orange `?` | Waits on you: its newest message has buttons you haven't tapped |
+| Blue dot | Has messages that came since you last opened it |
+| Grey ring | Has nothing new |
+
+The column on the right of a row counts the messages that came since you last opened the
+room, and the room's name is bold. With none, the column says how long ago the room's newest
+message came, such as `17s`, `6m`, `3h` or `2d`. Your own messages don't count. 🍜 marks a
+running Noodle loop.
 
 Each room starts with its transcript, so a restart keeps the conversation. A room shows its
 newest 500 messages.
