@@ -968,6 +968,15 @@ room, its bubble's top border names the project, such as `[project]`. A post tha
 nothing, such as a plan card or a QA verdict, goes to its project's room. A message that
 belongs to no room, such as the key help, goes to the open room.
 
+A command that changes a setting isn't conversation: `/group`, `/invite`, `/remove`,
+`/rename`, `/ungroup`, `/use`, `/reset` and `/new`, typed or sent from a key's prompt. Neither
+the line nor its answer shows in a room. The answer shows on the status line above the input
+for 6 seconds, or for 10 when it is an error, a usage line or a refusal. A tap's short answer
+and a key's hint show there too. A group with no members shows `Nobody here yet. i invites
+agents.` in its room. A message you type there stays in the room and the transcript, and the
+status line says the same. Answers from agentroom itself, such as `/todos`, are labelled
+`agentroom`. In Telegram, the listener bot still replies to every command.
+
 Each room's row starts with a mark that says what the room is doing:
 
 | Mark | The room |
