@@ -952,10 +952,21 @@ The terminal UI has no active project. The header says where the open room works
 command that needs one, such as `/noodle`, answers `No project here`. In a project's room,
 `/use` changes nothing.
 
+The open room reads like a chat app. Each message sits in a bubble with its sender and time
+in the bubble's top border. Your messages are on the right. The agents' and agentroom's
+messages are on the left, with their buttons under the bubble. A message that follows its
+sender's previous one within three minutes drops the sender and the time.
+
+An agent's Markdown keeps its line breaks, as in Telegram. A code block keeps its lines
+whole: the language shows dim above it, the code is coloured, and a line too wide for the
+bubble is cut with `…`. Lines laid out in columns, such as a diffstat, show as code so the
+columns line up. A ```` ```mermaid ```` flowchart, sequence diagram or ER diagram is drawn
+as boxes and arrows. Any other diagram shows as its source, under `mermaid: shown as source`.
+
 In a project's room, an answer appears next to the message it answers. Outside its project's
-room it starts with `[project]`. A post that answers nothing, such as a plan card or a QA
-verdict, goes to its project's room. A message that belongs to no room, such as the key help,
-goes to the open room.
+room, its bubble's top border names the project, such as `[project]`. A post that answers
+nothing, such as a plan card or a QA verdict, goes to its project's room. A message that
+belongs to no room, such as the key help, goes to the open room.
 
 Each room's row starts with a mark that says what the room is doing:
 
