@@ -975,31 +975,50 @@ newest 500 messages.
 
 #### Keys
 
-The screen starts in the room list, where single keys act. Enter takes you to the input line,
-Tab takes you to the open room's buttons, and Esc takes you back from either.
+The screen starts in the room list, where single keys act on the rooms. ↑ and ↓ show each
+room as you pass it. Enter goes into the open room, and there single keys act in that room.
+In a room, Enter takes you to the input line and Tab takes you to the room's buttons. Esc
+goes back one step.
+
+The box that has the keys is pink. In the room list, the open room's row is reversed. In a
+room, the room's box is pink and the open room's row underlines its name.
 
 | Key in the room list | Does |
 |---|---|
-| ↑ ↓, j k | Open the room above or below |
-| Enter | Write in the open room |
+| ↑ ↓, j k | Show the room above or below |
+| Enter | Go into the open room |
 | n | Make a group. The input line starts with `/group ` |
 | i | In a group, invite agents. The line starts with `/invite ` |
 | e | In a group, rename it. The line starts with `/rename <group> ` |
 | d | In a group, delete it. y confirms, and any other key keeps the group |
-| Tab | Choose a button. It highlights the first button of the newest message with buttons. With none, the line above the input says `No buttons here` |
-| o | Open the room's newest doc file with `xdg-open` or `open` |
-| t, p, b, a, w, c | The `/menu` keys: send `/todos`, `/plans`, `/noodle`, `/projects`, `/where` or `/prd` into the open room |
-| / | Write a command. The line starts with `/` |
 | r | Read the project folders again and redraw the screen |
 | ? | Show the keys in the open room |
 | q | Stop agentroom |
 
+In the room list, a key that works in a room, such as w or Tab, sends nothing. The line above
+the input says `Press Enter to go into the room first.`
+
+| Key in a room | Does |
+|---|---|
+| Enter | Write in the room |
+| t, p, b, a, w, c | The `/menu` keys: send `/todos`, `/plans`, `/noodle`, `/projects`, `/where` or `/prd` into the room |
+| Tab | Choose a button. It highlights the first button of the newest message with buttons. With none, the line above the input says `No buttons here` |
+| o | Open the room's newest doc file with `xdg-open` or `open` |
+| / | Write a command. The line starts with `/` |
+| ↑ ↓, j k | Scroll the room one line |
+| Esc | Go back to the room list |
+| ? | Show the keys in the room |
+| q | Stop agentroom |
+
+In a room, a key of the room list, such as n or d, does nothing. The line above the input says
+`Press Esc to go back to the room list first.`
+
 | Key while choosing a button | Does |
 |---|---|
 | ← →, h l | Highlight the button before or after, across the message's rows |
-| Enter | Tap the highlighted button and go back to the room list |
+| Enter | Tap the highlighted button and go back to the room |
 | ↑ ↓, k j | Highlight the first button of the older or newer message with buttons, and scroll to it |
-| Esc | Go back to the room list without tapping. q doesn't quit here |
+| Esc | Go back to the room without tapping. q doesn't quit here |
 
 The highlighted button is reversed. While you choose, the other messages' buttons are dim.
 
@@ -1007,7 +1026,7 @@ The highlighted button is reversed. While you choose, the other messages' button
 |---|---|
 | Enter | Send the line |
 | @ | List the agents whose handle starts with what you type next. In a group, its members come first. Tab or Enter puts the highlighted one in the line, ↑ and ↓ move the highlight, and Esc closes the list |
-| Esc | Go back to the room list |
+| Esc | Go back to the room |
 
 | Key anywhere | Does |
 |---|---|
@@ -1040,8 +1059,8 @@ Some things differ from Telegram:
 - A tap's short answer, such as "That section is gone", shows on the line above the input.
   So does the name of each agent at work.
 - The log goes to `agentroom.log` next to `state_file`, so it doesn't draw over the screen.
-- agentroom runs only while the terminal UI is open. q in the room list, or Ctrl+C anywhere,
-  stops running agent turns, then exits. Noodle loops keep running. Their posts wait in each project's outbox and appear the
+- agentroom runs only while the terminal UI is open. q in the room list or in a room, or Ctrl+C
+  anywhere, stops running agent turns, then exits. Noodle loops keep running. Their posts wait in each project's outbox and appear the
   next time you start agentroom.
 
 ---
@@ -1371,7 +1390,7 @@ file Noodle's web UI writes) and waits up to 60 s for Noodle's answer in
 
 | Symptom | Fix |
 |---|---|
-| A letter does something other than type itself | The room list is open, where single keys act. Press Enter to write in the open room |
+| A letter does something other than type itself | The room list or a room has the keys, and there single keys act. In a room, press Enter to write. From the room list, press Enter twice |
 | An agent in a private chat or a group doesn't know the project | Private chats and groups work in `workspace_root`. Name the project's folder in your message, or ask in the project's room |
 | `/group` doesn't make a group in Telegram | Groups and private chats exist only in the terminal UI |
 | The first keys you type vanish | At start, agentroom asks the terminal for its background colour. A terminal that never answers, such as some serial consoles, takes the first keys as the answer. Use a terminal emulator, or type again |

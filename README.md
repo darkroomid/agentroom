@@ -64,22 +64,33 @@ A project's room works in its project. A private chat or a group works in the wo
 until `/use <project>` picks a project for it, and a bare `/use` takes it back. The header says
 where the open room works. Mention an agent by its name (`@engineer`) or use its command (`/eng`).
 
-The screen starts in the room list, where single keys act:
+The screen starts in the room list, where single keys act on the rooms:
 
-| Key | Does |
+| Key in the room list | Does |
 |---|---|
-| ↑ ↓, j k | Open the room above or below |
-| Enter | Write in the open room. Esc comes back to the list |
+| ↑ ↓, j k | Show the room above or below |
+| Enter | Go into the open room |
 | n | Make a group (`/group <name> [agent …]`) |
 | i, e, d | In a group: invite agents, rename the group, delete it |
-| Tab | Choose a button: ← → pick one, ↑ ↓ pick another message's, Enter taps, Esc goes back |
-| o | Open the room's newest doc file |
-| t, p, b, a, w, c | Send `/todos`, `/plans`, `/noodle`, `/projects`, `/where`, `/prd` |
 | r | Refresh |
 | ? | Show the keys |
 | q | Stop agentroom. Noodle loops keep running |
 
-While you write, @ lists the agents, and Tab puts one in the line. PgUp and PgDn scroll, and
-Ctrl+C stops agentroom from anywhere.
+In a room, single keys act in that room. Its box turns pink.
+
+| Key in a room | Does |
+|---|---|
+| Enter | Write in the room |
+| t, p, b, a, w, c | Send `/todos`, `/plans`, `/noodle`, `/projects`, `/where`, `/prd` |
+| Tab | Choose a button: ← → pick one, ↑ ↓ pick another message's, Enter taps, Esc goes back |
+| o | Open the room's newest doc file |
+| ↑ ↓, j k | Scroll the room |
+| Esc | Go back to the room list |
+| ? | Show the keys |
+| q | Stop agentroom |
+
+Esc goes back one step: from the input line or the buttons to the room, and from the room to
+the list. While you write, @ lists the agents, and Tab puts one in the line. PgUp and PgDn
+scroll, and Ctrl+C stops agentroom from anywhere.
 
 The log goes to `agentroom.log` next to `state_file`. GUIDE.md 10.4 has the details.
