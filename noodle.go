@@ -32,6 +32,20 @@ func (l *Loops) Running(project string) bool {
 	return err == nil && loopPID(dir, outbox) != 0
 }
 
+// Since is when the project's loop started, as its pid file was written then, and whether one
+// runs.
+func (l *Loops) Since(project string) (time.Time, bool) {
+	dir, outbox, err := l.paths(project)
+	if err != nil || loopPID(dir, outbox) == 0 {
+		return time.Time{}, false
+	}
+	fi, err := os.Stat(pidFile(dir))
+	if err != nil {
+		return time.Time{}, true
+	}
+	return fi.ModTime(), true
+}
+
 func (l *Loops) Start(project string) (string, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
