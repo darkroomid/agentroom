@@ -285,10 +285,78 @@ func TestTUIFilesAreWrittenAndShown(t *testing.T) {
 	}
 }
 
-func TestTUIFKeysRunTheMenuCommandsAndCtrlCStops(t *testing.T) {
+func TestTUIMenuLettersSendTheirCommandsFromTheRoomList(t *testing.T) {
+	for _, c := range []struct {
+		key         rune
+		cmd, answer string
+	}{
+		{'t', "/todos", "The proj backlog has no items"},
+		{'p', "/plans", "No plan in proj waits for approval"},
+		{'b', "/noodle", "Noodle for proj: stopped"},
+		{'a', "/projects", "Projects in"},
+		{'w', "/where", "This room is proj."},
+		{'c', "/prd", "No PRDs yet"},
+	} {
+		t.Run(string(c.key), func(t *testing.T) {
+			h := newTUIHarness(t)
+			h.goTo(t, "proj")
+			h.press(letter(c.key))
+			s := h.waitFor(t, c.answer)
+			if !strings.Contains(s, c.cmd+" ") {
+				t.Errorf("%c didn't send %s into the room:\n%s", c.key, c.cmd, s)
+			}
+		})
+	}
+}
+
+func TestTUIHelpListsTheMenuLetters(t *testing.T) {
 	h := newTUIHarness(t)
-	h.press(tea.KeyMsg{Type: tea.KeyF4})
-	h.waitFor(t, "Projects in")
+	h.press(letter('?'))
+	s := h.waitFor(t, "Keys in the room list")
+	for _, k := range []string{"t /todos", "p /plans", "b /noodle", "a /projects", "w /where", "c /prd"} {
+		if !strings.Contains(s, k) {
+			t.Errorf("the help doesn't list %q:\n%s", k, s)
+		}
+	}
+	if strings.Contains(strings.ToLower(s), "f1") {
+		t.Errorf("the help still names F-keys:\n%s", s)
+	}
+}
+
+func TestTUIMenuLettersTypeWhileWriting(t *testing.T) {
+	h := newTUIHarness(t)
+	h.goTo(t, "proj")
+	h.press(enter, letter('t'))
+	if v := h.m.input.Value(); v != "t" {
+		t.Errorf("t while writing: the line holds %q", v)
+	}
+	if s := h.screen(); strings.Contains(s, "/todos") {
+		t.Errorf("t while writing sent /todos:\n%s", s)
+	}
+}
+
+func TestTUIFKeysDoNothing(t *testing.T) {
+	h := newTUIHarness(t)
+	h.goTo(t, "proj")
+	fkeys := []tea.KeyMsg{{Type: tea.KeyF1}, {Type: tea.KeyF2}, {Type: tea.KeyF3}, {Type: tea.KeyF4},
+		{Type: tea.KeyF5}, {Type: tea.KeyF6}}
+	h.press(fkeys...)
+	h.press(enter)
+	h.press(fkeys...)
+	time.Sleep(200 * time.Millisecond)
+	s := h.screen()
+	for _, k := range tuiMenu {
+		if strings.Contains(s, k.cmd+" ") {
+			t.Errorf("an F-key sent %s:\n%s", k.cmd, s)
+		}
+	}
+	if v := h.m.input.Value(); v != "" {
+		t.Errorf("F-keys while writing put %q on the line", v)
+	}
+}
+
+func TestTUICtrlCStopsWhileWriting(t *testing.T) {
+	h := newTUIHarness(t)
 	h.press(enter)
 	_, cmd := h.m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
 	if !h.stopped.Load() || cmd == nil {
@@ -1068,15 +1136,17 @@ func TestTUIKeyBarDropsTheLeastUsefulKeysWhenNarrow(t *testing.T) {
 		return lines[len(lines)-1]
 	}
 	all := []string{"↑↓ move", "enter type", "1-9 tap", "tab older buttons", "o open file", "n new group", "r refresh",
-		"pgup/pgdn scroll", "f1-f6 menu", "? help", "q quit"}
-	if wide := bar(160); wide != strings.Join(all, " • ") {
+		"pgup/pgdn scroll", "t todos", "p plans", "b noodle", "a projects", "w where", "c PRDs", "? help", "q quit"}
+	shown := func(dropped ...string) string {
+		return strings.Join(slices.DeleteFunc(slices.Clone(all), func(k string) bool { return slices.Contains(dropped, k) }), " • ")
+	}
+	if wide := bar(160); wide != shown("r refresh", "pgup/pgdn scroll") {
 		t.Errorf("the key bar at 160 columns: %q", wide)
 	}
 	narrow := bar(100)
-	for _, k := range all {
-		if dropped := k == "r refresh" || k == "pgup/pgdn scroll" || k == "f1-f6 menu"; strings.Contains(narrow, k) == dropped {
-			t.Errorf("at 100 columns, %q is dropped %v: %q", k, !dropped, narrow)
-		}
+	if want := shown("r refresh", "pgup/pgdn scroll", "tab older buttons", "c PRDs", "w where", "a projects",
+		"b noodle"); narrow != want {
+		t.Errorf("the key bar at 100 columns:\n got %q\nwant %q", narrow, want)
 	}
 	if lipgloss.Width(narrow) > 100 || strings.HasSuffix(narrow, "…") {
 		t.Errorf("the key bar doesn't fit 100 columns whole: %q", narrow)
