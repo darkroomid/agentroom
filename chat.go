@@ -1,6 +1,9 @@
 package main
 
-import "context"
+import (
+	"context"
+	"strings"
+)
 
 // What the room says and hears, whatever front end shows it. A message ID is a handle the
 // front end gave out: the room passes it back to reply to that message, or to ask where it
@@ -10,14 +13,54 @@ import "context"
 // "run:<project>:<token>", "plan-ok:<project>:<id>", "approve:<project>:<order>" and so on.
 type Button struct{ Label, Data string }
 
+// Chat is a room people talk in. A project's room works in its project, like a Telegram topic.
+// A DM (one agent) and a group (the agents invited to it) work in the workspace. Telegram has
+// only projects' rooms.
+type Chat struct {
+	Kind ChatKind
+	Name string // the project, the DM's agent, or the group
+}
+
+type ChatKind uint8
+
+const (
+	ProjectChat ChatKind = iota
+	DMChat
+	GroupChat
+)
+
+// Key names the room in the transcript, the saved sessions and the screen: the project's name,
+// "dm:<agent>" or "group:<name>". Project names hold no ":", so a project's room keeps its key.
+func (c Chat) Key() string {
+	switch c.Kind {
+	case DMChat:
+		return "dm:" + c.Name
+	case GroupChat:
+		return "group:" + c.Name
+	}
+	return c.Name
+}
+
+// parseChat is the chat a key names.
+func parseChat(key string) Chat {
+	switch kind, name, _ := strings.Cut(key, ":"); kind {
+	case "dm":
+		return Chat{DMChat, name}
+	case "group":
+		return Chat{GroupChat, name}
+	}
+	return Chat{ProjectChat, key}
+}
+
 // Post is a message to show.
 type Post struct {
 	As       string // the agent it comes from; the front end falls back to the listener
-	Project  string // the project it is about, "" for a workspace answer
+	Project  string // the room it belongs in (Chat.Key), "" for a workspace answer
 	Text     string
 	Markdown bool // Text is Markdown, shown formatted; else plain
 	Buttons  [][]Button
 	ReplyTo  int
+	Open     bool // show its room now
 }
 
 // Inbound is one thing a person did: typed a message, or tapped a button (Tap is set).
@@ -27,6 +70,7 @@ type Inbound struct {
 	Text  string
 	Tap   string // the tapped button's Data
 	Quote *Quote // the message this one replies to, if any
+	Chat  Chat   // the room it was written in. For a project's room, the room works out which project.
 
 	Answer func(text string) // a tap's short answer, shown to the tapper only ("" for none)
 	Clear  func()            // remove the buttons from the tapped message

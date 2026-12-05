@@ -27,26 +27,51 @@ type claudeResult struct {
 	IsError   bool   `json:"is_error"`
 }
 
-// AskClaude runs Claude Code headless inside one project as one agent.
-// Sessions are kept per agent AND per project, so contexts never mix between repos.
-func AskClaude(ctx context.Context, cfg *Config, a *AgentConfig, project, sessionID, prompt string) (claudeResult, error) {
+// scope is where an agent's turn runs.
+type scope struct {
+	project string   // "" for the workspace
+	dir     string   // the folder Claude works in
+	env     []string // what the turn's tools are told about it
+	about   string   // what the system prompt says about it
+}
+
+// scope is where a turn in chat runs: a project's room in the project's folder, a DM or a group
+// in the workspace root, whose subfolders are the projects. Only a project's turn has an outbox.
+func (c *Config) scope(chat Chat) (scope, error) {
+	if chat.Kind != ProjectChat {
+		return scope{dir: c.WorkspaceRoot, env: []string{"AGENTROOM_PROJECT="},
+			about: "You are working in the workspace folder " + c.WorkspaceRoot +
+				". Each of its direct subfolders is a project."}, nil
+	}
+	project := chat.Name
+	dir, err := c.ProjectDir(project)
+	if err != nil {
+		return scope{}, err
+	}
+	outbox, err := c.OutboxDir(project)
+	if err != nil {
+		return scope{}, err
+	}
+	return scope{project: project, dir: dir, env: []string{"AGENTROOM_OUTBOX=" + outbox, "AGENTROOM_PROJECT=" + project},
+		about: "You are working in the project folder " + dir + " (project name: " + project + ")." +
+			" Stay inside this folder; other projects in the workspace are off limits."}, nil
+}
+
+// AskClaude runs Claude Code headless as one agent, for a turn in chat (see scope).
+// Sessions are kept per agent AND per room, so contexts never mix between repos.
+func AskClaude(ctx context.Context, cfg *Config, a *AgentConfig, chat Chat, sessionID, prompt string) (claudeResult, error) {
 	var out claudeResult
-	dir, err := cfg.ProjectDir(project)
+	sc, err := cfg.scope(chat)
 	if err != nil {
 		return out, err
 	}
-	outbox, err := cfg.OutboxDir(project)
-	if err != nil {
-		return out, err
-	}
+	project, dir := sc.project, sc.dir
 	rolePrompt, err := os.ReadFile(a.PromptFile)
 	if err != nil {
 		return out, fmt.Errorf("prompt file: %w", err)
 	}
 
-	system := string(rolePrompt) +
-		"\n\nYou are working in the project folder " + dir + " (project name: " + project + ")." +
-		" Stay inside this folder; other projects in the workspace are off limits."
+	system := string(rolePrompt) + "\n\n" + sc.about
 	var readOnly []string
 	if a.ReadOnly {
 		account := accountDir(cfg, project)
@@ -84,8 +109,7 @@ func AskClaude(ctx context.Context, cfg *Config, a *AgentConfig, project, sessio
 	defer cancel()
 	cmd := exec.CommandContext(ctx, cfg.ClaudeBin, args...)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(),
-		"AGENTROOM_OUTBOX="+outbox, "AGENTROOM_AGENT="+a.Name, "AGENTROOM_PROJECT="+project)
+	cmd.Env = append(append(os.Environ(), "AGENTROOM_AGENT="+a.Name), sc.env...)
 	if self, err := os.Executable(); err == nil { // Product files items with "agentroom backlog new"
 		cmd.Env = append(cmd.Env, "PATH="+filepath.Dir(self)+string(os.PathListSeparator)+os.Getenv("PATH"))
 	}

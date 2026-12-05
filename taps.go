@@ -112,7 +112,7 @@ func (r *Room) onTap(ctx context.Context, in Inbound, project, token string) {
 	if confirmed {
 		in.Clear()
 	}
-	r.command(ctx, cmd, replyTo)
+	r.command(ctx, cmd, in.Chat, replyTo)
 }
 
 // sayWith is say with buttons under the message.
