@@ -72,6 +72,8 @@ func tapCommand(project, token string) string {
 		return "/prd sync"
 	case verb == "prdrm" && arg != "":
 		return "/prd rm " + arg
+	case verb == "remove" && arg != "" && project == "-":
+		return "/remove " + arg
 	}
 	return ""
 }
@@ -79,9 +81,10 @@ func tapCommand(project, token string) string {
 // sure asks before the taps another tap can't undo; the question's Yes button carries the
 // token with ".yes" added.
 var sure = map[string]struct{ question, yes string }{
-	"stop":  {"Stop Noodle for %s? An item it's building stops mid-way.", "⏹ Yes, stop it"},
-	"prdrm": {"Stop tracking PRD %s? Its file in .prds goes.", "🗑 Yes, remove it"},
-	"reset": {"Give %s a fresh session? It forgets this project's conversation.", "🧹 Yes, reset"},
+	"stop":   {"Stop Noodle for %s? An item it's building stops mid-way.", "⏹ Yes, stop it"},
+	"prdrm":  {"Stop tracking PRD %s? Its file in .prds goes.", "🗑 Yes, remove it"},
+	"reset":  {"Give %s a fresh session? It forgets this project's conversation.", "🧹 Yes, reset"},
+	"remove": {"Remove %s from this group?", "➖ Yes, remove"},
 }
 
 // onTap runs the command a tapped answer button stands for, as a reply to the tapped message.

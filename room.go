@@ -134,7 +134,7 @@ func (r *Room) onMessage(ctx context.Context, in Inbound) {
 func (r *Room) command(ctx context.Context, text string, chat Chat, replyTo int) bool {
 	cmd, arg := splitCommand(text)
 	switch cmd {
-	case "/group", "/invite", "/remove", "/rename", "/ungroup":
+	case "/group", "/invite", "/remove", "/rename", "/ungroup", "/members":
 		ui, ok := r.ui.(rooms)
 		if !ok {
 			return false
@@ -567,6 +567,13 @@ func (r *Room) count(turn string, d int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.turns[turn] += d
+}
+
+// busy reports whether agent has a turn running or waiting to in room.
+func (r *Room) busy(agent, room string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.turns[key(agent, room)] > 0
 }
 
 // working is an agent with a turn running or waiting to in room, "" for none.

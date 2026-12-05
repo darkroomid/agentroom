@@ -174,6 +174,9 @@ func (r *Room) groupCmd(ctx context.Context, ui rooms, cmd, arg string, here Cha
 	case "/rename", "/ungroup":
 		r.moveGroup(ctx, ui, cmd, args, replyTo)
 		return
+	case "/members":
+		r.listMembers(ctx, here, replyTo)
+		return
 	case "/group":
 		if len(args) == 0 || !projectName.MatchString(args[0]) {
 			r.say(ctx, "Usage: /group <name> [agent …]. A name is letters, digits, '.', '_' and '-'.", replyTo)
@@ -212,6 +215,37 @@ func (r *Room) groupCmd(ctx context.Context, ui rooms, cmd, arg string, here Cha
 		text = "👥 " + here.Name + " has nobody yet. /invite <agent> … adds agents."
 	}
 	r.ui.Post(ctx, Post{As: r.cfg.Listener, Project: here.Key(), Text: text, Open: cmd == "/group"})
+}
+
+// listMembers answers /members in a group's room: a line per member, as "@handle (name)" when
+// they differ, marked while its turn runs there, then where the group works, with a button per
+// member that removes it. It lists only the group it's typed in, so it takes no name, and
+// anywhere else it names no group or agent.
+func (r *Room) listMembers(ctx context.Context, here Chat, replyTo int) {
+	if here.Kind != GroupChat {
+		r.say(ctx, "/members works in a group room.", replyTo)
+		return
+	}
+	lines := []string{"👥 " + here.Name + ":"}
+	var buttons []Button
+	for _, name := range r.members(here.Name) {
+		line := r.handle(name)
+		if r.cfg.Agents[name].Handle() != name {
+			line += " (" + name + ")"
+		}
+		if r.busy(name, here.Key()) {
+			line += " ⏳ working"
+		}
+		lines = append(lines, line)
+		if b, ok := tap("➖ "+r.handle(name), "-", "remove."+name); ok {
+			buttons = append(buttons, b)
+		}
+	}
+	if len(lines) == 1 {
+		lines = append(lines, "Nobody yet. /invite <agent> … adds agents.")
+	}
+	lines = append(lines, "Works in "+cmp(r.state.RoomProject(here.Key()), "the workspace")+".")
+	r.sayWith(ctx, strings.Join(lines, "\n"), tapRows(3, buttons...), replyTo)
 }
 
 // moveGroup answers /rename <group> <name> and /ungroup <group>. Neither runs while an agent works

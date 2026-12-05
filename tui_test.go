@@ -373,7 +373,7 @@ func TestTUIMenuLettersSendTheirCommandsInARoom(t *testing.T) {
 }
 
 func TestTUIRoomKeysInTheRoomListSendNothingAndSayToGoIn(t *testing.T) {
-	keys := map[string]tea.KeyMsg{"tab": tab, "o": letter('o'), "/": letter('/'), "i": letter('i')}
+	keys := map[string]tea.KeyMsg{"tab": tab, "o": letter('o'), "/": letter('/'), "i": letter('i'), "m": letter('m')}
 	for _, k := range tuiMenu {
 		keys[string(k.key)] = letter(k.key)
 	}
@@ -766,6 +766,63 @@ func TestGroupWithATakenNameNamesNoMemberOutsideIt(t *testing.T) {
 		t.Errorf("proj heard core's members:\n%s", heard)
 	}
 	h.sayAndWait(t, "group:core", "/group core qa", "core: @engineer, @qa.")
+}
+
+func TestMembersListsTheGroupItIsTypedIn(t *testing.T) {
+	h := newTUIHarness(t)
+	h.addAgent(&AgentConfig{Name: "engineer"})
+	h.ui.say("proj", "/group core product engineer")
+	h.waitIn(t, "group:core", "core: @engineer, @pm_bot.")
+	h.sayAndWait(t, "group:core", "/members", "👥 core:\n@engineer\n@pm_bot (product)\nWorks in the workspace.")
+	h.setMode("wait")
+	h.ui.say("group:core", "@engineer a long job")
+	waitFor(t, "the turn to start", func() bool { return h.file("cwd") != "" })
+	h.sayAndWait(t, "group:core", "/members other", "👥 core:\n@engineer ⏳ working\n@pm_bot (product)\nWorks in the workspace.")
+	os.WriteFile(filepath.Join(h.bin, "go"), nil, 0o644)
+	h.waitIn(t, "group:core", "engineer: on it")
+}
+
+func TestMembersOutsideAGroupNamesNoGroupAndNoAgent(t *testing.T) {
+	h := newTUIHarness(t)
+	h.addAgent(&AgentConfig{Name: "engineer"})
+	h.ui.say("proj", "/group core engineer")
+	h.waitIn(t, "group:core", "core: @engineer.")
+	for _, text := range []string{"/members", "/members core"} {
+		h.sayAndWait(t, "proj", text, "/members works in a group room.")
+	}
+	if heard := h.heard("proj"); strings.Contains(heard, "engineer") || strings.Contains(heard, "core") {
+		t.Errorf("proj heard about core:\n%s", heard)
+	}
+}
+
+func TestTUIMembersButtonRemovesAMemberAfterYes(t *testing.T) {
+	h := newTUIHarness(t)
+	h.addAgent(&AgentConfig{Name: "engineer"})
+	h.ui.say("proj", "/group core engineer product")
+	h.waitIn(t, "group:core", "core: @engineer, @pm_bot.")
+	h.goTo(t, "group:core")
+	h.press(enter, letter('m'))
+	h.waitFor(t, "[➖ @engineer] [➖ @pm_bot]")
+	h.press(tab, enter)
+	h.waitFor(t, "Remove engineer from this group?")
+	if members, _ := h.room.state.Members("core"); len(members) != 2 {
+		t.Fatalf("the tap removed before the yes: %v", members)
+	}
+	h.press(tab, enter)
+	h.waitFor(t, "core: @pm_bot.")
+	if members, _ := h.room.state.Members("core"); strings.Join(members, ",") != "product" {
+		t.Errorf("core's members after the yes: %v", members)
+	}
+}
+
+func TestTUIMOutsideAGroupRoomSaysWhereItWorks(t *testing.T) {
+	h := newTUIHarness(t)
+	h.goTo(t, "dm:product")
+	before := h.said("dm:product")
+	h.press(enter, letter('m'))
+	if s := h.waitFor(t, "m lists the members in a group room."); h.said("dm:product") != before {
+		t.Errorf("m in a DM sent something:\n%s", s)
+	}
 }
 
 func TestTelegramHasNoGroups(t *testing.T) {
