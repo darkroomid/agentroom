@@ -373,7 +373,7 @@ func TestTUIMenuLettersSendTheirCommandsInARoom(t *testing.T) {
 }
 
 func TestTUIRoomKeysInTheRoomListSendNothingAndSayToGoIn(t *testing.T) {
-	keys := map[string]tea.KeyMsg{"tab": tab, "o": letter('o'), "/": letter('/')}
+	keys := map[string]tea.KeyMsg{"tab": tab, "o": letter('o'), "/": letter('/'), "i": letter('i')}
 	for _, k := range tuiMenu {
 		keys[string(k.key)] = letter(k.key)
 	}
@@ -739,7 +739,12 @@ func TestGroupCommandsTakeAnAgentsNameOrHandle(t *testing.T) {
 		{"/invite pm_bot", "core: @pm_bot."},
 		{"/invite @nobody", "No agent @nobody. Agents: @pm_bot, @qa"},
 	} {
-		h.sayAndWait(t, "group:core", c[0], c[1])
+		n := strings.Count(h.heard("group:core"), "\n")
+		h.ui.say("group:core", c[0])
+		waitFor(t, "an answer to "+c[0], func() bool { return strings.Count(h.heard("group:core"), "\n") > n })
+		if answers := strings.Split(strings.TrimSpace(h.heard("group:core")), "\n"); !strings.Contains(answers[len(answers)-1], c[1]) {
+			t.Fatalf("%s answered %q, want %q", c[0], answers[len(answers)-1], c[1])
+		}
 	}
 	if members, _ := h.room.state.Members("core"); strings.Join(members, ",") != "product" {
 		t.Errorf("core's members: %v", members)
@@ -867,29 +872,127 @@ func TestTUIMakesAGroupAndInvitesToIt(t *testing.T) {
 	h := newTUIHarness(t)
 	h.addAgent(&AgentConfig{Name: "engineer"})
 	h.replyAs("engineer", "engineer here")
-	h.press(letter('i'))
-	if s := h.screen(); !strings.Contains(s, "i invites agents into a group. Open one, or press n") {
-		t.Errorf("i outside a group:\n%s", s)
-	}
 	h.press(letter('n'))
-	if v := h.m.input.Value(); v != "/group " {
-		t.Fatalf("n starts the line with %q", v)
+	if s := h.screen(); h.m.input.Value() != "" || !strings.Contains(s, "new group › name, then @agents") {
+		t.Fatalf("n opens with the line %q:\n%s", h.m.input.Value(), s)
 	}
-	h.press(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("core")}, enter, escape)
+	h.write("core")
+	h.press(enter)
 	h.waitHeader(t, "core · group: nobody yet · works in the workspace")
-	if s := h.screen(); !h.listed("core") || strings.Contains(s, "n: new group") {
+	if s := h.screen(); !h.listed("core") || strings.Contains(s, "n: new group") || !strings.Contains(s, "↑↓ move • enter room") {
 		t.Errorf("the new group in the list:\n%s", s)
 	}
-	h.press(escape, letter('i'))
-	if v := h.m.input.Value(); v != "/invite " {
-		t.Fatalf("i starts the line with %q", v)
+	h.press(enter, letter('i'))
+	if s := h.screen(); !strings.Contains(s, "invite to core ›") || h.status() != "@engineer  @pm_bot" {
+		t.Fatalf("i in core:\n%s", s)
 	}
-	h.press(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("engineer")}, enter)
+	h.write("eng")
+	h.press(enter)
+	if v := h.m.input.Value(); v != "@engineer " {
+		t.Fatalf("Enter on eng made the line %q", v)
+	}
+	h.press(enter)
 	h.waitFor(t, "group: engineer · works in the workspace")
 	h.typeLine("hello team")
 	h.waitFor(t, "engineer here")
 }
 
+// status is the line above the input's box.
+func (h *tuiHarness) status() string {
+	lines := strings.Split(h.screen(), "\n")
+	return strings.TrimSpace(ansi.Cut(lines[len(lines)-5], sidebarWidth, h.m.w))
+}
+
+func TestTUINewGroupsLabelOutlivesBackspace(t *testing.T) {
+	h := newTUIHarness(t)
+	h.goTo(t, "proj")
+	before := h.said("proj")
+	h.press(letter('n'), arrow(tea.KeyBackspace), arrow(tea.KeyBackspace), arrow(tea.KeyBackspace))
+	if s := h.screen(); !strings.Contains(s, "new group ›") || h.said("proj") != before || h.m.input.Value() != "" {
+		t.Fatalf("Backspace on the empty line, which holds %q:\n%s", h.m.input.Value(), s)
+	}
+	h.write("crew @p")
+	h.press(tab)
+	if v := h.m.input.Value(); v != "crew @pm_bot " {
+		t.Fatalf("Tab on @p made the line %q", v)
+	}
+	h.press(enter)
+	h.waitIn(t, "group:crew", "crew: @pm_bot.")
+	if !strings.Contains(h.said("proj"), "/group crew @pm_bot") {
+		t.Errorf("proj holds:\n%s", h.said("proj"))
+	}
+}
+
+func TestTUIInviteInAGroupRoomPicksAgentsFromTheList(t *testing.T) {
+	h := newTUIHarness(t)
+	h.addAgent(&AgentConfig{Name: "engineer"})
+	h.addAgent(&AgentConfig{Name: "qa"})
+	h.ui.say("proj", "/group core engineer")
+	h.waitIn(t, "group:core", "core: @engineer.")
+	h.goTo(t, "group:core")
+	h.press(enter, letter('i'))
+	if got := h.status(); got != "@pm_bot  @qa" {
+		t.Fatalf("the list in core leaves out its member engineer: %q", got)
+	}
+	h.write("pm")
+	if got := h.status(); got != "@pm_bot" {
+		t.Fatalf("pm, with no @, lists %q", got)
+	}
+	h.press(enter)
+	h.write("q")
+	if got := h.status(); got != "@qa" {
+		t.Fatalf("q after @pm_bot lists %q", got)
+	}
+	h.press(tab)
+	if v := h.m.input.Value(); v != "@pm_bot @qa " {
+		t.Fatalf("two picks made the line %q", v)
+	}
+	h.press(enter)
+	h.waitIn(t, "group:core", "core: @engineer, @pm_bot, @qa.")
+	if members, _ := h.room.state.Members("core"); strings.Join(members, ",") != "engineer,product,qa" {
+		t.Errorf("core's members: %v", members)
+	}
+	if s := h.screen(); !strings.Contains(s, "enter type • esc back") {
+		t.Errorf("after the invite, the room should have the keys:\n%s", s)
+	}
+}
+
+func TestTUIInviteOutsideAGroupRoomSaysWhereItWorks(t *testing.T) {
+	h := newTUIHarness(t)
+	h.goTo(t, "dm:product")
+	h.press(enter, letter('i'))
+	if s := h.waitFor(t, "i invites agents in a group room."); h.m.input.Focused() {
+		t.Errorf("i in a DM opened the input line:\n%s", s)
+	}
+}
+
+func TestTUIEscCancelsAPromptWithoutSending(t *testing.T) {
+	h := newTUIHarness(t)
+	h.addAgent(&AgentConfig{Name: "engineer"})
+	h.ui.say("proj", "/group core engineer")
+	h.waitIn(t, "group:core", "core: @engineer.")
+	h.goTo(t, "group:core")
+	before := h.said("group:core")
+	for _, c := range []struct {
+		keys       []tea.KeyMsg
+		line, back string
+	}{
+		{[]tea.KeyMsg{letter('n')}, "crew", "↑↓ move • enter room"},
+		{[]tea.KeyMsg{letter('e')}, "crew", "↑↓ move • enter room"},
+		{[]tea.KeyMsg{enter, letter('i')}, "pm", "enter type • esc back"},
+	} {
+		h.press(c.keys...)
+		h.write(c.line)
+		h.press(escape)
+		if s := h.screen(); !strings.Contains(s, c.back) || h.m.input.Value() != "" {
+			t.Errorf("Esc after %q should go back to where the prompt opened, line emptied (%q):\n%s", c.line, h.m.input.Value(), s)
+		}
+	}
+	time.Sleep(200 * time.Millisecond)
+	if members, _ := h.room.state.Members("core"); h.said("group:core") != before || strings.Join(members, ",") != "engineer" || len(h.room.state.GroupNames()) != 1 {
+		t.Errorf("a cancelled prompt acted: groups %v, core's members %v, core holds:\n%s", h.room.state.GroupNames(), members, h.said("group:core"))
+	}
+}
 func TestTUIDeletesAGroupOnlyWhenYouSayYes(t *testing.T) {
 	h := newTUIHarness(t)
 	h.addAgent(&AgentConfig{Name: "engineer"})
@@ -935,16 +1038,16 @@ func TestTUIRenamesAGroupWithE(t *testing.T) {
 	h.typeLine("kept across the rename")
 	h.waitFor(t, "on it")
 	h.press(escape, escape, letter('e'))
-	if v := h.m.input.Value(); v != "/rename core " {
-		t.Fatalf("e starts the line with %q", v)
+	if s := h.screen(); h.m.input.Value() != "" || !strings.Contains(s, "rename core › new name") {
+		t.Fatalf("e opens with the line %q:\n%s", h.m.input.Value(), s)
 	}
-	h.press(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("crew")}, enter)
+	h.write("crew")
+	h.press(enter)
 	s := h.waitFor(t, "core is crew now")
 	if !strings.HasPrefix(h.header(), "crew · group: engineer") || !strings.Contains(s, "kept across the rename") || h.listed("core") {
 		t.Errorf("after the rename:\n%s", s)
 	}
 }
-
 func TestTUIDotsShowWhileAnAgentWorks(t *testing.T) {
 	h := newTUIHarness(t)
 	h.typeLine("/group core product")
@@ -1025,8 +1128,8 @@ func TestTUIKeysTypedFastAllCount(t *testing.T) {
 		t.Errorf("jj from product's DM opened %q", h.m.pane)
 	}
 	h.press(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("ncore")})
-	if v := h.m.input.Value(); v != "/group core" {
-		t.Errorf("n then core, typed fast, made the line %q", v)
+	if s := h.screen(); h.m.input.Value() != "core" || !strings.Contains(s, "new group › core") {
+		t.Errorf("n then core, typed fast, made the line %q:\n%s", h.m.input.Value(), s)
 	}
 }
 

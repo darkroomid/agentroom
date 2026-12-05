@@ -286,12 +286,13 @@ func (t *tui) Menu(ctx context.Context, replyTo int) {
 	t.Post(ctx, Post{Text: "⌨️ Keys in the room list:\n" +
 		"↑ ↓ or j k   move between rooms\n" +
 		"Enter        go into the room\n" +
-		"n            new group · i invite to it · e rename it · d delete it\n" +
+		"n            new group · e rename it · d delete it\n" +
 		"r            refresh · ? these keys · q quit\n\n" +
 		"Keys in a room:\n" +
 		"Enter        write · Esc comes back\n" +
 		"Tab          choose a button: ← → pick · Enter taps · ↑ ↓ another message · Esc back\n" +
 		"o            open the newest file\n" +
+		"i            invite agents, in a group\n" +
 		"↑ ↓ or j k   scroll\n" +
 		strings.Join(keys, " · ") + "\n" +
 		"Esc          back to the room list · ? these keys · q quit\n\n" +
@@ -437,6 +438,16 @@ var placeholders = [...]string{
 // tuiButton is a message's button: the message's ID and the button's index across its rows.
 type tuiButton struct{ msg, i int }
 
+// tuiPrompt is a command the input line finishes. Its label stands before the line, where
+// Backspace can't reach it, and Enter sends cmd, a space and the line. From word agents on, the
+// words name agents: the @ list offers them as a word starts, with or without an @, leaving out
+// group's members and the agents the line names. The zero value is plain writing.
+type tuiPrompt struct {
+	label, cmd, hint string
+	agents           int    // the first word that names agents; -1 for none
+	group            string // a group whose members the list leaves out
+}
+
 // tuiModel is the screen. It starts in the room list, where single keys act on its rooms. Enter
 // goes into the open room, where single keys act in it: Enter moves to the input line and Tab to
 // the room's buttons. Esc goes back one step.
@@ -450,6 +461,8 @@ type tuiModel struct {
 	deleting string         // a group d asked to delete, until the next key says y or not
 	pick     int            // the highlighted agent in the @ list
 	hushed   string         // the line when Esc closed the @ list; it opens again once the line changes
+	prompt   tuiPrompt      // the command the input line finishes, while typing
+	back     tuiMode        // where Esc goes from the input line
 	view     viewport.Model
 	input    textinput.Model // focused while typing
 	w, h     int
@@ -461,9 +474,7 @@ type tuiModel struct {
 }
 
 func newTUIModel(t *tui) *tuiModel {
-	in := textinput.New()
-	in.Prompt = "› "
-	m := &tuiModel{t: t, view: viewport.New(80, 20), input: in, cache: map[int]*tuiBlock{}}
+	m := &tuiModel{t: t, view: viewport.New(80, 20), input: textinput.New(), cache: map[int]*tuiBlock{}}
 	m.refresh()
 	return m
 }
@@ -543,25 +554,40 @@ func (m *tuiModel) key(k tea.KeyMsg) (tea.Cmd, bool) {
 			m.pick = max(0, min(len(handles)-1, m.pick+map[string]int{"up": -1, "down": 1}[s]))
 			return nil, true
 		case "esc":
-			m.hushed = m.input.Value()
-			return nil, true
+			if m.prompt.cmd == "" {
+				m.hushed = m.input.Value()
+				return nil, true
+			}
 		}
 	}
 	m.pick = 0
-	switch s {
-	case "esc":
-		m.mode = inRoom
-		m.input.Blur()
-		return nil, true
-	case "enter":
-		if text := strings.TrimSpace(m.input.Value()); text != "" {
-			m.input.Reset()
-			m.hushed = ""
-			m.t.say(m.pane, text)
+	text := strings.TrimSpace(m.input.Value())
+	switch {
+	case s == "esc":
+		m.stopWriting()
+	case s == "enter" && m.prompt.cmd != "":
+		if text != "" {
+			m.t.say(m.pane, m.prompt.cmd+" "+text)
 		}
-		return nil, true
+		m.stopWriting()
+	case s == "enter" && text != "":
+		m.input.Reset()
+		m.hushed = ""
+		m.t.say(m.pane, text)
+	case s != "enter":
+		return nil, false
 	}
-	return nil, false
+	return nil, true
+}
+
+// stopWriting leaves the input line for where it was opened from. A prompt's line goes with it;
+// a message's stays for next time.
+func (m *tuiModel) stopWriting() {
+	if m.prompt.cmd != "" {
+		m.input.Reset()
+	}
+	m.mode, m.prompt = m.back, tuiPrompt{}
+	m.input.Blur()
 }
 
 // act handles a key in a mode where single keys act: the room list, a room, or its buttons.
@@ -600,23 +626,20 @@ func (m *tuiModel) navKey(s string) tea.Cmd {
 		m.refresh()
 		return tea.ClearScreen
 	case "n":
-		return m.write("/group ")
+		return m.ask(tuiPrompt{label: "new group", cmd: "/group", hint: "name, then @agents", agents: 1})
 	case "?":
 		m.t.Menu(m.t.ctx, 0)
-	case "i":
-		if m.inGroup("i invites agents into a group") {
-			return m.write("/invite ")
-		}
 	case "e":
 		if m.inGroup("e renames a group") {
-			return m.write("/rename " + parseChat(m.pane).Name + " ")
+			g := parseChat(m.pane).Name
+			return m.ask(tuiPrompt{label: "rename " + g, cmd: "/rename " + g, hint: "new name", agents: -1})
 		}
 	case "d":
 		if m.inGroup("d deletes a group") {
 			m.deleting = parseChat(m.pane).Name
 		}
 	default:
-		if s == "tab" || s == "o" || s == "/" || menuCmd(s) != "" {
+		if slices.Contains([]string{"tab", "o", "/", "i"}, s) || menuCmd(s) != "" {
 			m.t.answer("Press Enter to go into the room first.")
 		}
 	}
@@ -646,7 +669,12 @@ func (m *tuiModel) roomKey(s string) tea.Cmd {
 		m.openFile()
 	case "tab":
 		m.choose()
-	case "n", "i", "e", "d", "r":
+	case "i":
+		if g := parseChat(m.pane); g.Kind == GroupChat {
+			return m.ask(tuiPrompt{label: "invite to " + g.Name, cmd: "/invite", hint: "@agents to invite", group: g.Name})
+		}
+		m.t.answer("i invites agents in a group room.")
+	case "n", "e", "d", "r":
 		m.t.answer("Press Esc to go back to the room list first.")
 	default:
 		if cmd := menuCmd(s); cmd != "" {
@@ -666,27 +694,43 @@ func menuCmd(s string) string {
 	return ""
 }
 
-// mention is the @handle being written at the cursor: where its @ is, the handles of the agents
-// it may name, and how many of them come first as the open group's members. In a group the
-// rest are agents outside it; elsewhere all are first.
+// mention is the agent being named at the cursor: where its word starts, the handles of the
+// agents it may name, and how many of them come first. A word names an agent by the start of
+// its handle or its name. In plain writing the word starts with @, and in a group its members
+// come first, the rest after them. In a prompt the list is its own, all first; once the line
+// names an agent, it opens again only as the next word starts.
 func (m *tuiModel) mention() (at int, handles []string, first int) {
 	line, pos := []rune(m.input.Value()), m.input.Position()
-	at = pos - 1
-	for at >= 0 && line[at] != '@' && !unicode.IsSpace(line[at]) {
+	at = pos
+	for at > 0 && !unicode.IsSpace(line[at-1]) {
 		at--
 	}
-	if m.input.Value() == m.hushed || at < 0 || line[at] != '@' || (at > 0 && !unicode.IsSpace(line[at-1])) {
+	word, before := string(line[at:pos]), len(strings.Fields(string(line[:at])))
+	p := m.prompt
+	switch {
+	case p.cmd == "" && (m.input.Value() == m.hushed || !strings.HasPrefix(word, "@")):
+		return 0, nil, 0
+	case p.cmd != "" && (p.agents < 0 || before < p.agents || (word == "" && before > p.agents)):
 		return 0, nil, 0
 	}
-	prefix := strings.ToLower(string(line[at+1 : pos]))
-	chat := parseChat(m.pane)
-	members, _ := m.t.state.Members(chat.Name)
+	prefix := strings.ToLower(strings.TrimPrefix(word, "@"))
+	chat, group := parseChat(m.pane), p.group
+	if p.cmd == "" && chat.Kind == GroupChat {
+		group = chat.Name
+	}
+	members, _ := m.t.state.Members(group)
+	named := map[string]bool{}
+	for _, w := range strings.Fields(string(line[:at])) {
+		named[strings.ToLower(strings.TrimPrefix(w, "@"))] = true
+	}
 	var in, out []string
 	for _, name := range slices.Sorted(maps.Keys(m.t.cfg.Agents)) {
 		h := m.t.cfg.Agents[name].Handle()
+		member := slices.Contains(members, name)
 		switch {
-		case !strings.HasPrefix(strings.ToLower(h), prefix):
-		case chat.Kind != GroupChat || slices.Contains(members, name):
+		case !strings.HasPrefix(strings.ToLower(h), prefix) && !strings.HasPrefix(strings.ToLower(name), prefix):
+		case p.cmd != "" && (member || named[strings.ToLower(h)] || named[strings.ToLower(name)]):
+		case p.cmd != "" || group == "" || member:
 			in = append(in, h)
 		default:
 			out = append(out, h)
@@ -724,8 +768,15 @@ func (m *tuiModel) write(text string) tea.Cmd {
 		m.input.SetValue(text)
 		m.input.CursorEnd()
 	}
-	m.mode = typing
+	m.mode, m.back = typing, m.mode
 	return m.input.Focus()
+}
+
+// ask moves to the input line to finish p's command, on a line of its own.
+func (m *tuiModel) ask(p tuiPrompt) tea.Cmd {
+	m.prompt, m.pick = p, 0
+	m.input.Reset()
+	return m.write("")
 }
 
 // inGroup reports whether the open room is a group. Elsewhere it says what the key is for.
@@ -872,7 +923,6 @@ const (
 func (m *tuiModel) layout() {
 	m.view.Width = max(20, m.w-sidebarWidth-4) // the box's borders and a space each side
 	m.view.Height = max(3, m.h-bars-inputRows-2-chatHead)
-	m.input.Width = m.view.Width - 3
 }
 
 // refresh rereads the room's state and redraws the open pane. The open room is the one the
@@ -1332,8 +1382,12 @@ type tuiKey struct {
 func (m *tuiModel) keys() []tuiKey {
 	_, handles, _ := m.mention()
 	switch {
+	case m.mode == typing && len(handles) > 0 && m.prompt.cmd != "":
+		return []tuiKey{{"tab/enter", "pick", 0}, {"↑↓", "choose", 0}, {"esc", "cancel", 0}}
 	case m.mode == typing && len(handles) > 0:
 		return []tuiKey{{"tab/enter", "pick", 0}, {"↑↓", "choose", 0}, {"esc", "close the list", 0}}
+	case m.mode == typing && m.prompt.cmd != "":
+		return []tuiKey{{"enter", "send", 0}, {"esc", "cancel", 0}}
 	case m.mode == typing:
 		return []tuiKey{{"enter", "send", 0}, {"@", "an agent", 1}, {"esc", "back", 0},
 			{"pgup/pgdn", "scroll", 2}, {"ctrl+c", "quit", 1}}
@@ -1343,6 +1397,9 @@ func (m *tuiModel) keys() []tuiKey {
 		keys := []tuiKey{{"enter", "type", 0}, {"esc", "back", 0}}
 		if len(m.withButtons()) > 0 {
 			keys = append(keys, tuiKey{"tab", "buttons", 1})
+		}
+		if parseChat(m.pane).Kind == GroupChat {
+			keys = append(keys, tuiKey{"i", "invite", 1})
 		}
 		if m.newestFile() != "" {
 			keys = append(keys, tuiKey{"o", "open file", 2})
@@ -1355,14 +1412,11 @@ func (m *tuiModel) keys() []tuiKey {
 	case m.deleting != "":
 		return []tuiKey{{"y", "delete", 0}, {"any other key", "keeps it", 0}}
 	}
-	keys := []tuiKey{{"↑↓", "move", 0}, {"enter", "room", 0}}
+	keys := []tuiKey{{"↑↓", "move", 0}, {"enter", "room", 0}, {"n", "new group", 3}}
 	if parseChat(m.pane).Kind == GroupChat {
-		keys = append(keys, tuiKey{"i", "invite", 2}, tuiKey{"e", "rename", 3}, tuiKey{"d", "delete", 3})
-	} else {
-		keys = append(keys, tuiKey{"n", "new group", 3}, tuiKey{"r", "refresh", 5})
+		keys = append(keys, tuiKey{"e", "rename", 3}, tuiKey{"d", "delete", 3})
 	}
-	keys = append(keys, tuiKey{"pgup/pgdn", "scroll", 4})
-	return append(keys, tuiKey{"?", "help", 1}, tuiKey{"q", "quit", 1})
+	return append(keys, tuiKey{"r", "refresh", 5}, tuiKey{"pgup/pgdn", "scroll", 4}, tuiKey{"?", "help", 1}, tuiKey{"q", "quit", 1})
 }
 
 // keyBar draws keys as claude-monitor's help line, "key does • key does", in w cells. While it
@@ -1423,7 +1477,11 @@ func (m *tuiModel) main(w, h int) []string {
 	if len(out) > chatHead+1 {
 		out[chatHead] = room.Render("├" + strings.Repeat("─", max(0, w-2)) + "┤")
 	}
-	m.input.Placeholder = placeholders[m.mode]
+	m.input.Prompt, m.input.Placeholder = "› ", placeholders[m.mode]
+	if m.prompt.cmd != "" {
+		m.input.Prompt, m.input.Placeholder = m.prompt.label+" › ", m.prompt.hint
+	}
+	m.input.Width = max(1, w-5-lipgloss.Width(m.input.Prompt))
 	out = append(out, ansi.Truncate(" "+status, w, "")+strings.Repeat(" ", max(0, w-1-lipgloss.Width(status))))
 	return append(out, box("", []string{" " + m.input.View()}, w, 3, edge)...)
 }
