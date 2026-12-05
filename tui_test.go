@@ -284,7 +284,7 @@ func TestTUIShowsTheThreeSections(t *testing.T) {
 		t.Errorf("the room list's keys:\n%s", s)
 	}
 	h.press(enter)
-	if s := h.screen(); !strings.Contains(s, "enter send · esc room list") {
+	if s := h.screen(); !strings.Contains(s, "enter send · @ an agent · esc room list") {
 		t.Errorf("the input line's keys:\n%s", s)
 	}
 }
@@ -625,4 +625,56 @@ func TestTUIDotsShowWhileAnAgentWorks(t *testing.T) {
 		s := h.screen()
 		return !strings.Contains(s, "  product ·") && !strings.Contains(s, "  core ·")
 	})
+}
+
+func (h *tuiHarness) write(s string) { h.press(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)}) }
+
+func TestTUIAtSuggestsAgentsAndEnterCompletes(t *testing.T) {
+	h := newTUIHarness(t)
+	h.addAgent(&AgentConfig{Name: "engineer"})
+	h.goTo(t, "proj")
+	h.press(enter)
+	h.write("ask @p")
+	if s := h.screen(); !strings.Contains(s, "@pm_bot") || strings.Contains(s, "@engineer") {
+		t.Fatalf("@p should list pm_bot alone:\n%s", s)
+	}
+	h.press(enter)
+	if v := h.m.input.Value(); v != "ask @pm_bot " || strings.Contains(h.said("proj"), "ask") {
+		t.Fatalf("Enter with the list open should complete, not send; the line is %q, proj holds:\n%s", v, h.said("proj"))
+	}
+	if s := h.screen(); strings.Contains(s, "esc close the list") {
+		t.Errorf("the list is still open after the space:\n%s", s)
+	}
+	h.write("about the cache")
+	h.press(enter)
+	h.waitFor(t, "on it")
+	if !strings.Contains(h.prompts(), "ask @pm_bot about the cache") || !strings.Contains(h.file("env"), "AGENTROOM_AGENT=product") {
+		t.Errorf("the completed mention reached:\n%s\n%s", h.file("env"), h.prompts())
+	}
+}
+
+func TestTUIAtListsAGroupsMembersFirstAndEscClosesIt(t *testing.T) {
+	h := newTUIHarness(t)
+	h.addAgent(&AgentConfig{Name: "engineer"})
+	h.addAgent(&AgentConfig{Name: "qa"})
+	h.typeLine("/group core qa")
+	h.waitFor(t, "core  · group: qa")
+	h.write("@")
+	s := h.screen()
+	if i, j, k := strings.Index(s, "@qa"), strings.Index(s, "@engineer"), strings.Index(s, "@pm_bot"); i < 0 || j < i || k < j {
+		t.Fatalf("@ in core should list qa, then the others:\n%s", s)
+	}
+	h.press(tea.KeyMsg{Type: tea.KeyDown}, tea.KeyMsg{Type: tea.KeyTab})
+	if v := h.m.input.Value(); v != "@engineer " {
+		t.Fatalf("Down then Tab made the line %q", v)
+	}
+	h.write("@q")
+	h.press(escape)
+	if s := h.screen(); strings.Contains(s, "esc close the list") || !h.m.input.Focused() {
+		t.Fatalf("the first Esc should close the list and keep the line:\n%s", s)
+	}
+	h.press(escape)
+	if h.m.input.Focused() {
+		t.Errorf("the second Esc should go back to the room list")
+	}
 }

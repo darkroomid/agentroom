@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/charmbracelet/bubbles/textinput"
 	"github.com/charmbracelet/bubbles/viewport"
@@ -85,10 +86,9 @@ func newTUI(cfg *Config, state *State, stop context.CancelFunc) *tui {
 // rooms are the sidebar's sections, top to bottom: a DM per agent, the groups, the projects.
 func (t *tui) rooms() [3][]string {
 	var dms, groups []string
-	for name := range t.cfg.Agents {
+	for _, name := range slices.Sorted(maps.Keys(t.cfg.Agents)) {
 		dms = append(dms, Chat{DMChat, name}.Key())
 	}
-	sort.Strings(dms)
 	for _, g := range t.state.GroupNames() {
 		groups = append(groups, Chat{GroupChat, g}.Key())
 	}
@@ -386,6 +386,8 @@ type tuiModel struct {
 	pane     string      // the open room
 	focus    int         // the message whose buttons 1-9 tap; 0 = the pane's newest with buttons
 	deleting string      // a group d asked to delete, until the next key says y or not
+	pick     int         // the highlighted agent in the @ list
+	hushed   string      // the line when Esc closed the @ list; it opens again once the line changes
 	view     viewport.Model
 	input    textinput.Model // focused while the person writes
 	w, h     int
@@ -465,6 +467,20 @@ func (m *tuiModel) key(k tea.KeyMsg) (tea.Cmd, bool) {
 	if !m.input.Focused() {
 		return m.navKey(s), true
 	}
+	if at, handles, _ := m.mention(); len(handles) > 0 {
+		switch s {
+		case "tab", "enter":
+			m.complete(at, handles[min(m.pick, len(handles)-1)])
+			return nil, true
+		case "up", "down":
+			m.pick = max(0, min(len(handles)-1, m.pick+map[string]int{"up": -1, "down": 1}[s]))
+			return nil, true
+		case "esc":
+			m.hushed = m.input.Value()
+			return nil, true
+		}
+	}
+	m.pick = 0
 	switch s {
 	case "esc":
 		m.input.Blur()
@@ -533,6 +549,58 @@ func (m *tuiModel) navKey(s string) tea.Cmd {
 		}
 	}
 	return nil
+}
+
+// mention is the @handle being written at the cursor: where its @ is, the handles of the agents
+// it may name, and how many of them come first as the open group's members. In a group the
+// rest are agents outside it; elsewhere all are first.
+func (m *tuiModel) mention() (at int, handles []string, first int) {
+	line, pos := []rune(m.input.Value()), m.input.Position()
+	at = pos - 1
+	for at >= 0 && line[at] != '@' && !unicode.IsSpace(line[at]) {
+		at--
+	}
+	if m.input.Value() == m.hushed || at < 0 || line[at] != '@' || (at > 0 && !unicode.IsSpace(line[at-1])) {
+		return 0, nil, 0
+	}
+	prefix := strings.ToLower(string(line[at+1 : pos]))
+	chat := parseChat(m.pane)
+	members, _ := m.t.state.Members(chat.Name)
+	var in, out []string
+	for _, name := range slices.Sorted(maps.Keys(m.t.cfg.Agents)) {
+		h := m.t.cfg.Agents[name].Handle()
+		switch {
+		case !strings.HasPrefix(strings.ToLower(h), prefix):
+		case chat.Kind != GroupChat || slices.Contains(members, name):
+			in = append(in, h)
+		default:
+			out = append(out, h)
+		}
+	}
+	return at, append(in, out...), len(in)
+}
+
+// complete puts "@handle " in place of the @ being written at the cursor, which starts at at.
+func (m *tuiModel) complete(at int, handle string) {
+	line, pos := []rune(m.input.Value()), m.input.Position()
+	m.input.SetValue(string(line[:at]) + "@" + handle + " " + string(line[pos:]))
+	m.input.SetCursor(at + len([]rune(handle)) + 2)
+}
+
+// mentionList draws the @ list: the highlighted agent reversed, agents outside the group dim.
+func (m *tuiModel) mentionList(handles []string, first int) string {
+	var parts []string
+	for i, h := range handles {
+		style := lipgloss.NewStyle()
+		if i >= first {
+			style = dim
+		}
+		if i == min(m.pick, len(handles)-1) {
+			style = selected
+		}
+		parts = append(parts, style.Render("@"+h))
+	}
+	return strings.Join(parts, "  ")
 }
 
 // write moves to the input line, starting it with text unless text is "".
@@ -852,9 +920,12 @@ func (m *tuiModel) header() string {
 
 // keyBar is the keys that work now.
 func (m *tuiModel) keyBar() string {
+	_, handles, _ := m.mention()
 	switch {
+	case m.input.Focused() && len(handles) > 0:
+		return "tab or enter pick · ↑↓ choose · esc close the list"
 	case m.input.Focused():
-		return "enter send · esc room list · pgup pgdn scroll · ctrl+c quit"
+		return "enter send · @ an agent · esc room list · pgup pgdn scroll · ctrl+c quit"
 	case m.deleting != "":
 		return "y delete · any other key keeps it"
 	case parseChat(m.pane).Kind == GroupChat:
@@ -865,7 +936,9 @@ func (m *tuiModel) keyBar() string {
 
 func (m *tuiModel) main() string {
 	status := dim.Render(m.snap.status)
-	if m.deleting != "" {
+	if _, handles, first := m.mention(); m.input.Focused() && len(handles) > 0 {
+		status = m.mentionList(handles, first)
+	} else if m.deleting != "" {
 		status = bold.Render("Delete group " + m.deleting + "? y/n")
 	} else if m.snap.status == "" && len(m.snap.working) > 0 {
 		var w []string
