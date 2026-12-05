@@ -337,12 +337,18 @@ func (r *Room) useRoom(ctx context.Context, name string, replyTo int) {
 	r.say(ctx, "📌 This chat works in "+cmp(name, "the workspace")+" now.", replyTo)
 }
 
+// newProject answers /new: it makes the project and switches to it. A front end with rooms opens
+// the project's room.
 func (r *Room) newProject(ctx context.Context, name string, replyTo int) {
 	if _, err := r.cfg.CreateProject(name); err != nil {
 		r.say(ctx, "❌ "+err.Error(), replyTo)
 		return
 	}
 	r.state.SetActive(name)
+	if !r.hasActive() {
+		r.ui.Post(ctx, Post{As: r.cfg.Listener, Project: name, Text: "🆕 Created " + name + " (git init). Its backlog is the workspace's.", Open: true})
+		return
+	}
 	r.say(ctx, "🆕 Created "+name+" (git init) and switched to it. Its backlog is the workspace's.", replyTo)
 }
 

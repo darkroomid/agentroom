@@ -872,3 +872,16 @@ func TestTUIAResetButtonInADMResetsTheDM(t *testing.T) {
 		t.Errorf("after the tap the DM's session is %q and proj's %q, want \"\" and sess-proj", dm, proj)
 	}
 }
+
+func TestTUINewOpensTheNewProjectsRoom(t *testing.T) {
+	h := newTUIHarness(t)
+	h.goTo(t, "dm:product")
+	h.typeLine("/new fresh")
+	s := h.waitFor(t, "fresh  · project · works in fresh")
+	if !strings.Contains(s, "Created fresh (git init). Its backlog is the workspace's.") || strings.Contains(s, "switched") {
+		t.Errorf("fresh's room after /new:\n%s", s)
+	}
+	if strings.Contains(h.said("dm:product"), "Created") {
+		t.Errorf("the answer stayed in the DM:\n%s", h.said("dm:product"))
+	}
+}
