@@ -72,7 +72,7 @@ The screen starts in the room list, where single keys act:
 | Enter | Write in the open room. Esc comes back to the list |
 | n | Make a group (`/group <name> [agent …]`) |
 | i, e, d | In a group: invite agents, rename the group, delete it |
-| 1 … 9 | Tap a numbered button. Tab picks which message's |
+| Tab | Choose a button: ← → pick one, ↑ ↓ pick another message's, Enter taps, Esc goes back |
 | o | Open the room's newest doc file |
 | t, p, b, a, w, c | Send `/todos`, `/plans`, `/noodle`, `/projects`, `/where`, `/prd` |
 | r | Refresh |

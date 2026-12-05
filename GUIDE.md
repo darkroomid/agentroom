@@ -976,7 +976,7 @@ newest 500 messages.
 #### Keys
 
 The screen starts in the room list, where single keys act. Enter takes you to the input line,
-and Esc takes you back.
+Tab takes you to the open room's buttons, and Esc takes you back from either.
 
 | Key in the room list | Does |
 |---|---|
@@ -986,14 +986,22 @@ and Esc takes you back.
 | i | In a group, invite agents. The line starts with `/invite ` |
 | e | In a group, rename it. The line starts with `/rename <group> ` |
 | d | In a group, delete it. y confirms, and any other key keeps the group |
-| 1 … 9 | Tap a button of the message whose buttons are numbered: the newest one with buttons, unless you moved the numbers |
-| Tab, Shift+Tab | Move the numbers to an older or a newer message with buttons |
+| Tab | Choose a button. It highlights the first button of the newest message with buttons. With none, the line above the input says `No buttons here` |
 | o | Open the room's newest doc file with `xdg-open` or `open` |
 | t, p, b, a, w, c | The `/menu` keys: send `/todos`, `/plans`, `/noodle`, `/projects`, `/where` or `/prd` into the open room |
 | / | Write a command. The line starts with `/` |
 | r | Read the project folders again and redraw the screen |
 | ? | Show the keys in the open room |
 | q | Stop agentroom |
+
+| Key while choosing a button | Does |
+|---|---|
+| ← →, h l | Highlight the button before or after, across the message's rows |
+| Enter | Tap the highlighted button and go back to the room list |
+| ↑ ↓, k j | Highlight the first button of the older or newer message with buttons, and scroll to it |
+| Esc | Go back to the room list without tapping. q doesn't quit here |
+
+The highlighted button is reversed. While you choose, the other messages' buttons are dim.
 
 | Key on the input line | Does |
 |---|---|
