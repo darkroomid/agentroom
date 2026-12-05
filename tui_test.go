@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -1383,7 +1384,7 @@ func TestADMWorksInTheProjectUsePicks(t *testing.T) {
 	if got := h.lastResume(); got != "fresh-1" {
 		t.Errorf("the next turn in proj resumed %q, want its own session fresh-1", got)
 	}
-	h.sayAndWait(t, "dm:product", "/noodle", "Noodle for proj: stopped")
+	h.sayAndNotice(t, "dm:product", "/noodle", "🍜 Noodle for proj: stopped · /noodle start|stop [project]")
 
 	h.sayAndNotice(t, "dm:product", "/use", "📌 This chat works in the workspace now.")
 	h.ask(t, "dm:product", "fourth")
@@ -1398,17 +1399,47 @@ func TestADMWorksInTheProjectUsePicks(t *testing.T) {
 	}
 }
 
+// fakeNoodle makes Noodle a loop that ends on Ctrl+C, and kills proj's loop if the test leaves
+// it running.
+func (h *tuiHarness) fakeNoodle(t *testing.T) {
+	h.room.cfg.NoodleCmd = []string{"sh", "-c", "trap 'exit 0' INT; while :; do sleep 0.1; done"}
+	t.Cleanup(func() {
+		dir, outbox, _ := h.room.loops.paths("proj")
+		if pid := loopPID(dir, outbox); pid != 0 {
+			syscall.Kill(-pid, syscall.SIGKILL)
+		}
+	})
+}
+
+// Starting and stopping Noodle isn't conversation: typed, /noodle and its answers show only in
+// the status line.
+func TestTUINoodleAnswersWithANotice(t *testing.T) {
+	h := newTUIHarness(t)
+	h.fakeNoodle(t)
+	h.sayAndNotice(t, "proj", "/noodle start", "🍜 Noodle started for proj on agentroom's default Claude account. Log: ")
+	if !h.room.loops.Running("proj") {
+		t.Fatal("/noodle start started no loop")
+	}
+	h.sayAndNotice(t, "proj", "/noodle", "🍜 Noodle for proj: running · /noodle start|stop [project]")
+	h.sayAndNotice(t, "proj", "/noodle stop", "🛑 Stopping Noodle for proj.")
+	waitFor(t, "the loop to stop", func() bool { return !h.room.loops.Running("proj") })
+	h.sayAndNotice(t, "proj", "/noodle stop", "❌ noodle is not running for proj")
+	if said := h.said("proj"); said != "" {
+		t.Errorf("proj holds:\n%s", said)
+	}
+}
+
 func TestADMWithNoProjectNeverFallsBackToTheActiveOne(t *testing.T) {
 	h := newTUIHarness(t)
 	h.room.state.SetActive("proj")
-	h.sayAndWait(t, "dm:product", "/noodle", "agentroom: No project here. /use <name> picks one.")
+	h.sayAndNotice(t, "dm:product", "/noodle", "No project here. /use <name> picks one.")
 	h.sayAndWait(t, "dm:product", "/where", "This chat works in the workspace. /use <project> picks a project.")
 }
 
 func TestAProjectsRoomIsItsProject(t *testing.T) {
 	h := newTUIHarness(t)
 	h.room.state.SetActive("proj")
-	h.sayAndWait(t, "other", "/noodle", "Noodle for other: stopped")
+	h.sayAndNotice(t, "other", "/noodle", "Noodle for other: stopped")
 	h.sayAndNotice(t, "other", "/use proj", "This room is other already. /use picks the project of a DM or a group.")
 	h.sayAndWait(t, "other", "/where", "📂 This room is other.")
 	h.ask(t, "other", "@pm_bot hi")

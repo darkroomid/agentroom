@@ -177,29 +177,29 @@ func (r *Room) handles(agents []string) string {
 // /invite and /remove <agent …> in a group; /rename <group> <name>; /ungroup <group>; and
 // /members. An agent is its name or its @handle. Only a group's own room hears who its members
 // are: from elsewhere, /group with an existing group's name changes nothing.
-func (r *Room) groupCmd(ctx context.Context, ui rooms, say answer, cmd, arg string, here Chat, replyTo int) {
+func (r *Room) groupCmd(ctx context.Context, ui rooms, ans answer, cmd, arg string, here Chat, replyTo int) {
 	args := strings.Fields(arg)
 	switch cmd {
 	case "/rename", "/ungroup":
-		r.moveGroup(ctx, ui, say, cmd, args, replyTo)
+		r.moveGroup(ctx, ui, ans, cmd, args, replyTo)
 		return
 	case "/members":
 		r.listMembers(ctx, here, replyTo)
 		return
 	case "/group":
 		if len(args) == 0 || !projectName.MatchString(args[0]) {
-			say(ctx, "Usage: /group <name> [agent …]. A name is letters, digits, '.', '_' and '-'.", replyTo)
+			ans.say(ctx, "Usage: /group <name> [agent …]. A name is letters, digits, '.', '_' and '-'.", replyTo)
 			return
 		}
 		group := Chat{GroupChat, args[0]}
 		if _, exists := r.state.Members(group.Name); exists && group != here {
-			say(ctx, "There is a group "+group.Name+" already. Open it to invite agents.", replyTo)
+			ans.say(ctx, "There is a group "+group.Name+" already. Open it to invite agents.", replyTo)
 			return
 		}
 		here, args = group, args[1:]
 	default:
 		if here.Kind != GroupChat || len(args) == 0 {
-			say(ctx, "Usage: "+cmd+" <agent> … in a group. /group <name> makes one.", replyTo)
+			ans.say(ctx, "Usage: "+cmd+" <agent> … in a group. /group <name> makes one.", replyTo)
 			return
 		}
 	}
@@ -207,7 +207,7 @@ func (r *Room) groupCmd(ctx context.Context, ui rooms, say answer, cmd, arg stri
 	for _, tok := range args {
 		name, ok := r.agentNamed(tok)
 		if !ok {
-			say(ctx, "❌ No agent "+tok+". Agents: "+r.handles(r.agentNames()), replyTo)
+			ans.say(ctx, "❌ No agent "+tok+". Agents: "+r.handles(r.agentNames()), replyTo)
 			return
 		}
 		agents = append(agents, name)
@@ -223,9 +223,9 @@ func (r *Room) groupCmd(ctx context.Context, ui rooms, say answer, cmd, arg stri
 		ui.Open(here.Key())
 	}
 	if members := r.members(here.Name); len(members) > 0 {
-		say(ctx, "👥 "+here.Name+": "+r.handles(members)+". @name asks one.", replyTo)
+		ans.say(ctx, "👥 "+here.Name+": "+r.handles(members)+". @name asks one.", replyTo)
 	} else {
-		say(ctx, "👥 "+here.Name+" has nobody yet.", replyTo)
+		ans.say(ctx, "👥 "+here.Name+" has nobody yet.", replyTo)
 	}
 }
 
@@ -262,7 +262,7 @@ func (r *Room) listMembers(ctx context.Context, here Chat, replyTo int) {
 
 // moveGroup answers /rename <group> <name> and /ungroup <group>. Neither runs while an agent works
 // in the group, so no answer lands in a room that is gone.
-func (r *Room) moveGroup(ctx context.Context, ui rooms, say answer, cmd string, args []string, replyTo int) {
+func (r *Room) moveGroup(ctx context.Context, ui rooms, ans answer, cmd string, args []string, replyTo int) {
 	usage := "Usage: /ungroup <group>"
 	from, to := Chat{GroupChat, ""}, Chat{GroupChat, ""}
 	if cmd == "/rename" {
@@ -278,20 +278,20 @@ func (r *Room) moveGroup(ctx context.Context, ui rooms, say answer, cmd string, 
 	busy := r.working(from.Key()) != ""
 	switch {
 	case from.Name == "":
-		say(ctx, usage, replyTo)
+		ans.say(ctx, usage, replyTo)
 	case !exists:
-		say(ctx, "❌ No group "+from.Name+".", replyTo)
+		ans.say(ctx, "❌ No group "+from.Name+".", replyTo)
 	case taken:
-		say(ctx, "❌ There is a group "+to.Name+" already.", replyTo)
+		ans.say(ctx, "❌ There is a group "+to.Name+" already.", replyTo)
 	case busy: // it may be typed outside the group, so it names no member
-		say(ctx, "An agent is still working in "+from.Name+", try again when it's done.", replyTo)
+		ans.say(ctx, "An agent is still working in "+from.Name+", try again when it's done.", replyTo)
 	case to.Name == "":
 		ui.Move(from.Key(), "")
 		r.state.MoveGroup(from.Name, "")
-		say(ctx, "🗑 Deleted the group "+from.Name+".", replyTo)
+		ans.say(ctx, "🗑 Deleted the group "+from.Name+".", replyTo)
 	default:
 		ui.Move(from.Key(), to.Key())
 		r.state.MoveGroup(from.Name, to.Name)
-		say(ctx, "✏️ "+from.Name+" is "+to.Name+" now.", replyTo)
+		ans.say(ctx, "✏️ "+from.Name+" is "+to.Name+" now.", replyTo)
 	}
 }

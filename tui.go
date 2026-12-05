@@ -194,9 +194,10 @@ func (t *tui) message(p Post) *tuiMsg {
 
 func (t *tui) Post(ctx context.Context, p Post) (int, error) { return t.add(t.message(p)), nil }
 
-// Notice shows text in the status line: 6 seconds for a change made, 10 for an error, a usage
-// line or a refusal, which take longer to act on.
-func (t *tui) Notice(ctx context.Context, text string, replyTo int) {
+// Notice shows p's text in the status line, its lines joined into one: 6 seconds for a change
+// made, 10 for an error, a usage line or a refusal, which take longer to act on.
+func (t *tui) Notice(ctx context.Context, p Post) {
+	text := strings.ReplaceAll(strings.TrimSpace(p.Text), "\n", " · ")
 	d := 10 * time.Second
 	if r, _ := utf8.DecodeRuneInString(text); unicode.Is(unicode.So, r) && r != '❌' {
 		d = 6 * time.Second
@@ -342,15 +343,15 @@ func (t *tui) Menu(ctx context.Context, replyTo int) {
 		ReplyTo: replyTo})
 }
 
-// say sends text as typed by the person in pane. A command that changes a setting isn't
-// conversation, so it isn't shown; its answer is a notice.
+// say sends text as typed by the person in pane. A command whose answers don't show in the
+// chat isn't conversation, so it isn't shown either.
 func (t *tui) say(pane, text string) {
 	m := &tuiMsg{pane: pane, from: t.user, text: text}
 	id := 0
-	if quiet(text) {
-		id = t.file(m)
-	} else {
+	if kindOf(text) == inChat {
 		id = t.add(m)
+	} else {
+		id = t.file(m)
 	}
 	go t.in(t.ctx, Inbound{Msg: id, From: t.user, Text: text, Chat: parseChat(pane)})
 }
