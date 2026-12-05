@@ -268,10 +268,20 @@ func (t *tui) Move(from, to string) {
 	t.notify()
 }
 
+// tuiMenu are the room list's keys for the /menu commands: key, its name in the key bar, and
+// the command it sends.
+var tuiMenu = []struct {
+	key        rune
+	label, cmd string
+}{
+	{'t', "todos", "/todos"}, {'p', "plans", "/plans"}, {'b', "noodle", "/noodle"},
+	{'a', "projects", "/projects"}, {'w', "where", "/where"}, {'c', "PRDs", "/prd"},
+}
+
 func (t *tui) Menu(ctx context.Context, replyTo int) {
 	var keys []string
-	for i, c := range menuCommands() {
-		keys = append(keys, fmt.Sprintf("F%d %s", i+1, c[0]))
+	for _, k := range tuiMenu {
+		keys = append(keys, fmt.Sprintf("%c %s", k.key, k.cmd))
 	}
 	t.Post(ctx, Post{Text: "⌨️ Keys in the room list (Esc gets you there):\n" +
 		"↑ ↓ or j k   move between rooms\n" +
@@ -280,17 +290,9 @@ func (t *tui) Menu(ctx context.Context, replyTo int) {
 		"o            open the newest file\n" +
 		"n            new group · i invite to it · e rename it · d delete it\n" +
 		"r            refresh · ? these keys · q quit\n" +
-		"While you write, @ suggests agents. The menu commands are on " + strings.Join(keys, " · ") + ".",
+		strings.Join(keys, " · ") + "\n" +
+		"While you write, @ suggests agents.",
 		ReplyTo: replyTo})
-}
-
-// menuCommands are the bottom-keyboard keys, in order: label, command.
-func menuCommands() [][2]string {
-	var out [][2]string
-	for _, row := range menuKeys {
-		out = append(out, row...)
-	}
-	return out
 }
 
 // say sends text as typed by the person in pane.
@@ -482,12 +484,6 @@ func (m *tuiModel) key(k tea.KeyMsg) (tea.Cmd, bool) {
 		m.view.PageDown()
 		return nil, true
 	}
-	if n := 0; k.Type != tea.KeyRunes && len(s) >= 2 && s[0] == 'f' {
-		if _, err := fmt.Sscanf(s, "f%d", &n); err == nil && n >= 1 && n <= len(menuCommands()) {
-			m.t.say(m.pane, menuCommands()[n-1][1])
-			return nil, true
-		}
-	}
 	if !m.input.Focused() && k.Type == tea.KeyRunes { // keys typed fast come as one
 		var cmds []tea.Cmd
 		for i, r := range k.Runes {
@@ -582,6 +578,11 @@ func (m *tuiModel) navKey(s string) tea.Cmd {
 		if len(s) == 1 && s[0] >= '1' && s[0] <= '9' {
 			if id := m.focused(); id != 0 {
 				m.t.tap(id, int(s[0]-'0'))
+			}
+		}
+		for _, k := range tuiMenu {
+			if s == string(k.key) {
+				m.t.say(m.pane, k.cmd)
 			}
 		}
 	}
@@ -1179,7 +1180,7 @@ func (m *tuiModel) keys() []tuiKey {
 		return []tuiKey{{"tab/enter", "pick", 0}, {"↑↓", "choose", 0}, {"esc", "close the list", 0}}
 	case m.input.Focused():
 		return []tuiKey{{"enter", "send", 0}, {"@", "an agent", 1}, {"esc", "room list", 0},
-			{"pgup/pgdn", "scroll", 2}, {"f1-f6", "menu", 3}, {"ctrl+c", "quit", 1}}
+			{"pgup/pgdn", "scroll", 2}, {"ctrl+c", "quit", 1}}
 	case m.deleting != "":
 		return []tuiKey{{"y", "delete", 0}, {"any other key", "keeps it", 0}}
 	}
@@ -1198,8 +1199,11 @@ func (m *tuiModel) keys() []tuiKey {
 	} else {
 		keys = append(keys, tuiKey{"n", "new group", 3}, tuiKey{"r", "refresh", 5})
 	}
-	return append(keys, tuiKey{"pgup/pgdn", "scroll", 4}, tuiKey{"f1-f6", "menu", 4}, tuiKey{"?", "help", 1},
-		tuiKey{"q", "quit", 1})
+	keys = append(keys, tuiKey{"pgup/pgdn", "scroll", 4})
+	for _, k := range tuiMenu {
+		keys = append(keys, tuiKey{string(k.key), k.label, 3})
+	}
+	return append(keys, tuiKey{"?", "help", 1}, tuiKey{"q", "quit", 1})
 }
 
 // keyBar draws keys as claude-monitor's help line, "key does • key does", in w cells. While it
