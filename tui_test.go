@@ -1212,6 +1212,35 @@ func TestTUIARowsGlyphSaysWhatTheRoomIsDoing(t *testing.T) {
 	looks("product", "○", "244")
 }
 
+func TestTUITheBoxThatHasTheKeysIsPink(t *testing.T) {
+	inColour(t)
+	h := newTUIHarness(t)
+	h.goTo(t, "proj")
+	pink, reversed, underlined := focus.Render("╭"), highlight.Render(" ○ proj"), lipgloss.NewStyle().Underline(true).Render("proj")
+	look := func(when string, roomPink, inputPink, rowReversed bool) {
+		t.Helper()
+		h.m.refresh()
+		lines := strings.Split(h.m.View(), "\n")
+		room, input, row := lines[1], lines[len(lines)-4], h.row(t, "proj").raw // the room's box and the input's box start there
+		if got := strings.Contains(room, pink); got != roomPink {
+			t.Errorf("%s: the room's box is pink %v, want %v: %q", when, got, roomPink, room)
+		}
+		if got := strings.Contains(input, pink); got != inputPink {
+			t.Errorf("%s: the input's box is pink %v, want %v: %q", when, got, inputPink, input)
+		}
+		if got := strings.Contains(row, strings.TrimSuffix(reversed, "\x1b[0m")); got != rowReversed || strings.Contains(row, underlined) == rowReversed {
+			t.Errorf("%s: proj's row should be reversed %v, else its name underlined: %q", when, rowReversed, row)
+		}
+	}
+	look("in the room list", false, false, true)
+	h.press(enter)
+	look("in the room", true, false, false)
+	h.press(tab) // no buttons: it stays in the room
+	look("after a Tab with no buttons", true, false, false)
+	h.press(enter)
+	look("on the input line", false, true, false)
+}
+
 func TestTUIARowsRightColumnHoldsItsCountElseItsAge(t *testing.T) {
 	h := newTUIHarness(t)
 	for room, ago := range map[string]time.Duration{"dm:product": 3 * time.Hour, "other": 6 * time.Minute, "proj": 50 * time.Hour} {

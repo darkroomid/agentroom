@@ -1093,7 +1093,14 @@ func (m *tuiModel) sidebar(rows [3][]tuiRow, h int) []string {
 			from = min(sel-shown+1, len(rows[i])-shown)
 		}
 		for _, r := range rows[i][from:min(len(rows[i]), from+shown)] {
-			lines = append(lines, r.draw(sidebarWidth-2, r.key == m.pane, now))
+			look := rowPlain
+			if r.key == m.pane {
+				look = rowOpen
+				if m.mode == navigating {
+					look = rowSelected
+				}
+			}
+			lines = append(lines, r.draw(sidebarWidth-2, look, now))
 		}
 		out = append(out, box(title, lines, sidebarWidth, heights[i], border)...)
 	}
@@ -1249,10 +1256,20 @@ func age(d time.Duration) string {
 	return fmt.Sprintf("%dd", int(d.Hours()/24))
 }
 
-// draw draws r w wide: its glyph, its name, 🍜 while a Noodle loop runs, and the right column.
-// The name gives way, so the column never moves. Unread, the name and the count are bold;
-// selected, the whole row is reversed.
-func (r tuiRow) draw(w int, selected bool, now time.Time) string {
+// rowLook is how a room's row shows it's the open room: not at all, reversed while the room
+// list has the keys, or its name underlined while the room has them.
+type rowLook int
+
+const (
+	rowPlain rowLook = iota
+	rowSelected
+	rowOpen
+)
+
+// draw draws r w wide, as look says: its glyph, its name, 🍜 while a Noodle loop runs, and the
+// right column. The name gives way, so the column never moves. Unread, the name and the count
+// are bold.
+func (r tuiRow) draw(w int, look rowLook, now time.Time) string {
 	tail := ""
 	if r.noodle {
 		tail = " 🍜"
@@ -1260,16 +1277,19 @@ func (r tuiRow) draw(w int, selected bool, now time.Time) string {
 	right := fmt.Sprintf(" %*s ", colW, ansi.Truncate(r.column(now), colW, ""))
 	nameW := max(0, w-3-lipgloss.Width(tail)-colW-2)
 	name := ansi.Truncate(r.name, nameW, "…")
-	name += strings.Repeat(" ", nameW-lipgloss.Width(name))
+	pad := strings.Repeat(" ", nameW-lipgloss.Width(name))
 	glyph := r.state.glyph(now)
-	if selected {
-		return highlight.Render(" " + glyph + " " + name + tail + right)
+	if look == rowSelected {
+		return highlight.Render(" " + glyph + " " + name + pad + tail + right)
 	}
 	text, col := lipgloss.NewStyle(), dim
 	if r.unread > 0 {
 		text, col = bold, bold
 	}
-	return " " + roomLooks[r.state].style.Render(glyph) + " " + text.Render(name) + tail + col.Render(right)
+	if look == rowOpen {
+		text = text.Underline(true)
+	}
+	return " " + roomLooks[r.state].style.Render(glyph) + " " + text.Render(name) + pad + tail + col.Render(right)
 }
 
 // header is the open room's name and, to draw dim under it, what it is and where its agents
@@ -1382,13 +1402,16 @@ func (m *tuiModel) main(w, h int) []string {
 	for _, l := range strings.Split(m.view.View(), "\n") {
 		lines = append(lines, " "+l)
 	}
-	out := box(parseChat(m.pane).Name, lines, w, max(3, h-inputRows), border)
-	if len(out) > chatHead+1 {
-		out[chatHead] = border.Render("├" + strings.Repeat("─", max(0, w-2)) + "┤")
-	}
-	edge := border
-	if m.mode == typing {
+	room, edge := border, border // the box that has the keys is pink
+	switch m.mode {
+	case inRoom, choosing:
+		room = focus
+	case typing:
 		edge = focus
+	}
+	out := box(parseChat(m.pane).Name, lines, w, max(3, h-inputRows), room)
+	if len(out) > chatHead+1 {
+		out[chatHead] = room.Render("├" + strings.Repeat("─", max(0, w-2)) + "┤")
 	}
 	m.input.Placeholder = placeholders[m.mode]
 	out = append(out, ansi.Truncate(" "+status, w, "")+strings.Repeat(" ", max(0, w-1-lipgloss.Width(status))))
