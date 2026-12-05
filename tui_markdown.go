@@ -1,20 +1,203 @@
 package main
 
 import (
+	"regexp"
+	"slices"
 	"strings"
 
+	"github.com/alecthomas/chroma/v2"
+	"github.com/alecthomas/chroma/v2/lexers"
+	chromastyles "github.com/alecthomas/chroma/v2/styles"
 	"github.com/charmbracelet/glamour"
 	"github.com/charmbracelet/glamour/styles"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/text"
 )
 
-// body draws a message's text w wide: Markdown through glamour, or plain text wrapped.
+// An agent's Markdown draws in parts. Prose goes through glamour, which keeps a chat's line
+// breaks. Code keeps its lines whole: coloured, after a bar, and cut with "…" at the bubble's
+// edge rather than wrapped. Lines of prose laid out in columns, like git's diffstat, draw as
+// code so their columns hold.
+
+// tuiPart is a piece of a message's Markdown that draws its own way.
+type tuiPart struct {
+	kind tuiPartKind
+	lang string // a code block's language
+	text string // the prose's Markdown or the code
+}
+
+type tuiPartKind int
+
+const (
+	prosePart tuiPartKind = iota
+	codePart
+)
+
+// splitParts cuts md at its top-level code blocks and at runs of two or more lines laid out in
+// columns in its top-level paragraphs. Code inside a list or a quote stays in the prose. Raw
+// HTML in the prose shows as text, as in Telegram: an agent's "/use <name>" means a
+// placeholder, which glamour would drop.
+func splitParts(md string) []tuiPart {
+	src := []byte(md)
+	doc := markdown.Parser().Parse(text.NewReader(src))
+	tags := htmlTags(doc, src)
+	var parts []tuiPart
+	from := 0 // where the prose not yet in parts starts
+	prose := func(to int) {
+		if strings.TrimSpace(md[from:to]) == "" {
+			return
+		}
+		var b strings.Builder
+		for _, i := range tags {
+			if i >= from && i < to {
+				b.WriteString(md[from:i] + "&lt;")
+				from = i + 1
+			}
+		}
+		parts = append(parts, tuiPart{kind: prosePart, text: b.String() + md[from:to]})
+	}
+	cut := func(start, end int, p tuiPart) {
+		prose(start)
+		parts, from = append(parts, p), end
+	}
+	for n := doc.FirstChild(); n != nil; n = n.NextSibling() {
+		switch n := n.(type) {
+		case *ast.FencedCodeBlock:
+			p := tuiPart{kind: codePart, lang: string(n.Language(src)), text: string(n.Lines().Value(src))}
+			cut(lineStart(src, n.Pos()), fenceEnd(src, n), p)
+		case *ast.CodeBlock:
+			l := n.Lines()
+			cut(lineStart(src, l.At(0).Start), lineEnd(src, l.At(l.Len()-1).Start),
+				tuiPart{kind: codePart, text: string(l.Value(src))})
+		case *ast.Paragraph:
+			for _, run := range columnRuns(n, src) {
+				cut(run[0], run[1], tuiPart{kind: codePart, text: dedent(md[run[0]:run[1]])})
+			}
+		}
+	}
+	prose(len(md))
+	return parts
+}
+
+// htmlTags are where the tags of doc's raw HTML start in src, in order.
+func htmlTags(doc ast.Node, src []byte) []int {
+	var at []int
+	ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
+		var segs *text.Segments
+		switch n := n.(type) {
+		case *ast.RawHTML:
+			segs = n.Segments
+		case *ast.HTMLBlock:
+			segs = n.Lines()
+		}
+		for i := 0; entering && segs != nil && i < segs.Len(); i++ {
+			for j := segs.At(i).Start; j < segs.At(i).Stop; j++ {
+				if src[j] == '<' {
+					at = append(at, j)
+				}
+			}
+		}
+		return ast.WalkContinue, nil
+	})
+	slices.Sort(at)
+	return at
+}
+
+// lineStart is where the line holding src[i] starts.
+func lineStart(src []byte, i int) int {
+	for i > 0 && src[i-1] != '\n' {
+		i--
+	}
+	return i
+}
+
+// lineEnd is past the end of the line holding src[i], its newline included.
+func lineEnd(src []byte, i int) int {
+	for i < len(src) && src[i] != '\n' {
+		i++
+	}
+	return min(i+1, len(src))
+}
+
+// fenceEnd is past the line of n's closing fence, or past its last line when it has none.
+func fenceEnd(src []byte, n *ast.FencedCodeBlock) int {
+	open := strings.TrimLeft(string(src[lineStart(src, n.Pos()):lineEnd(src, n.Pos())]), " ")
+	fence := open[:len(open)-len(strings.TrimLeft(open, "`~"))] // ``` or ~~~, as long as it opened
+	end := lineEnd(src, n.Pos())
+	if l := n.Lines(); l.Len() > 0 {
+		end = lineEnd(src, l.At(l.Len()-1).Start)
+	}
+	if next := lineEnd(src, end); end < len(src) && strings.HasPrefix(strings.TrimLeft(string(src[end:next]), " "), fence) {
+		return next
+	}
+	return end
+}
+
+// columned matches a line laid out in columns, as a command's output is: it starts with a
+// space, has a gap of two spaces or a tab inside it, or is a diffstat's "name | count" line.
+var columned = regexp.MustCompile(`^[ \t]|\S( {2,}|\t)[ \t]*\S| \| +(\d+|Bin)\b`)
+
+// columnRuns are p's runs of two or more lines laid out in columns, each as the span of src
+// from its first line's start to past its last line.
+func columnRuns(p *ast.Paragraph, src []byte) [][2]int {
+	var runs [][2]int
+	lines, n := p.Lines(), 0 // n: how many lines before line i are in the run
+	for i := 0; i <= lines.Len(); i++ {
+		if i < lines.Len() {
+			start := lineStart(src, lines.At(i).Start)
+			if columned.Match(src[start:lineEnd(src, start)]) {
+				n++
+				continue
+			}
+		}
+		if n >= 2 {
+			runs = append(runs, [2]int{lineStart(src, lines.At(i-n).Start), lineEnd(src, lines.At(i-1).Start)})
+		}
+		n = 0
+	}
+	return runs
+}
+
+// dedent takes from each line of s as much of its indent as the least indented line that has
+// one. A line with none keeps its place: output whose surrounding spaces were trimmed, like the
+// diffstat in a review's message, lost its first line's indent and only that one's.
+func dedent(s string) string {
+	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
+	least := -1
+	for _, l := range lines {
+		if in := len(l) - len(strings.TrimLeft(l, " \t")); in > 0 && (least < 0 || in < least) {
+			least = in
+		}
+	}
+	for i, l := range lines {
+		lines[i] = l[min(max(least, 0), len(l)-len(strings.TrimLeft(l, " \t"))):]
+	}
+	return strings.Join(lines, "\n")
+}
+
+// body draws a message's text w wide: Markdown in its parts, a blank line between them, or
+// plain text wrapped.
 func (m *tuiModel) body(msg tuiMsg, w int) []string {
 	if !msg.md {
 		return plainLines(msg.text, w)
 	}
-	return m.prose(msg.text, w)
+	var out []string
+	for _, p := range splitParts(msg.text) {
+		var lines []string
+		switch p.kind {
+		case prosePart:
+			lines = m.prose(p.text, w)
+		case codePart:
+			lines = codeLines(p.text, p.lang)
+		}
+		if len(out) > 0 && len(lines) > 0 {
+			out = append(out, "")
+		}
+		out = append(out, lines...)
+	}
+	return out
 }
 
 // plainLines wraps s w wide.
@@ -26,13 +209,14 @@ func plainLines(s string, w int) []string {
 	return lines
 }
 
-// prose draws Markdown w wide through glamour. A word wider than w breaks where it passes it.
+// prose draws Markdown w wide through glamour. A single newline breaks the line, as in a chat;
+// a word wider than w breaks where it passes it.
 func (m *tuiModel) prose(md string, w int) []string {
 	if m.renderer == nil {
 		style, none := styles.DarkStyleConfig, uint(0)
 		style.Document.Margin = &none // the bubble has its own
 		// glamour lets a line end one past its width when the last word ends in "," or ".".
-		m.renderer, _ = glamour.NewTermRenderer(glamour.WithStyles(style), glamour.WithWordWrap(w-1))
+		m.renderer, _ = glamour.NewTermRenderer(glamour.WithStyles(style), glamour.WithWordWrap(w-1), glamour.WithPreservedNewLines())
 	}
 	if m.renderer == nil {
 		return plainLines(md, w)
@@ -63,4 +247,74 @@ func trimBlank(lines []string) []string {
 		lines = lines[:len(lines)-1]
 	}
 	return lines
+}
+
+var (
+	codeBar   = fg("240").Render("▎") + " "
+	codeStyle = chromastyles.Get("monokai")
+)
+
+// codeLines draws code: its language dim on top, then each line after a bar, coloured when
+// chroma knows the language. The bubble cuts a line wider than it.
+func codeLines(code, lang string) []string {
+	var out []string
+	if lang != "" {
+		out = append(out, codeBar+dim.Render(lang))
+	}
+	for _, l := range colourCode(expandTabs(strings.TrimRight(code, "\n")), lang) {
+		out = append(out, codeBar+l)
+	}
+	return out
+}
+
+// colourCode colours code's lines as lang, or leaves them plain when chroma doesn't know it.
+func colourCode(code, lang string) []string {
+	lexer := lexers.Get(lang)
+	if lang == "" || lexer == nil {
+		return strings.Split(code, "\n")
+	}
+	tokens, err := chroma.Coalesce(lexer).Tokenise(nil, code)
+	if err != nil {
+		return strings.Split(code, "\n")
+	}
+	var out []string
+	for _, line := range chroma.SplitTokensIntoLines(tokens.Tokens()) {
+		var b strings.Builder
+		for _, t := range line {
+			e, s := codeStyle.Get(t.Type), lipgloss.NewStyle()
+			if e.Colour.IsSet() {
+				s = s.Foreground(lipgloss.Color(e.Colour.String()))
+			}
+			b.WriteString(s.Bold(e.Bold == chroma.Yes).Italic(e.Italic == chroma.Yes).Render(strings.TrimRight(t.Value, "\n")))
+		}
+		out = append(out, b.String())
+	}
+	for len(out) > 1 && out[len(out)-1] == "" && !strings.HasSuffix(code, "\n") {
+		out = out[:len(out)-1] // a lexer may end the code with a newline of its own
+	}
+	return out
+}
+
+// expandTabs puts spaces for s's tabs, to the next column of four: a tab has no width a box can
+// count.
+func expandTabs(s string) string {
+	if !strings.Contains(s, "\t") {
+		return s
+	}
+	var b strings.Builder
+	col := 0
+	for _, r := range s {
+		switch r {
+		case '\t':
+			b.WriteString(strings.Repeat(" ", 4-col%4))
+			col += 4 - col%4
+		case '\n':
+			b.WriteRune(r)
+			col = 0
+		default:
+			b.WriteRune(r)
+			col++
+		}
+	}
+	return b.String()
 }
