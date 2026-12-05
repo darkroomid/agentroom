@@ -1645,3 +1645,74 @@ func TestTUIYourMessagesSitOnTheRightAndAgentsOnTheLeft(t *testing.T) {
 		}
 	}
 }
+
+// A review's message as QA posted it: its diffstat is plain lines, the first one's indent
+// trimmed.
+const diffstatReview = "🔎 Order 3: the execute stage is done and waiting for your review.\nPlan: docs/features/3-todos-command.md\n\n" +
+	"Branch 3-0-execute:\n6de197c feat(room): add /todos command showing the backlog grouped by stage\n" +
+	"agentroom_test.go |  65 +++++++++++++++++++++++++++++\n" +
+	" commands.go       |   1 +\n" +
+	" plans.go          |   9 +++-\n" +
+	" room.go           |   3 ++\n" +
+	" todos.go          | 121 ++++++++++++++++++++++++++++++++++++++++++++++++++++++\n" +
+	" 5 files changed, 197 insertions(+), 2 deletions(-)\n\n" +
+	"⚠️ The main checkout has uncommitted changes, so Noodle will refuse to merge. Commit or stash them first.\n\n" +
+	"Approve merges it into the main checkout. Reject drops it."
+
+func TestTUIADiffstatKeepsOneFilePerLineInColumns(t *testing.T) {
+	h := newTUIHarness(t)
+	h.goTo(t, "proj")
+	h.ui.Post(context.Background(), Post{As: "qa", Project: "proj", Text: diffstatReview, Markdown: true})
+	s := h.screen()
+	lines := strings.Split(s, "\n")
+	files := map[string]string{"agentroom_test.go": "65", "commands.go": "1", "plans.go": "9", "room.go": "3", "todos.go": "121"}
+	bar := -1
+	for file, count := range files {
+		i := lineWith(lines, file+" ")
+		if i < 0 || lineWith(lines[i+1:], file+" ") >= 0 || !regexp.MustCompile(`\| +`+count+` \+`).MatchString(lines[i]) {
+			t.Fatalf("%s should be on one line with its count:\n%s", file, s)
+		}
+		for other := range files {
+			if other != file && strings.Contains(lines[i], other+" ") {
+				t.Errorf("%s shares a line with %s:\n%s", file, other, s)
+			}
+		}
+		if bar >= 0 && column(lines[i], "|") != bar {
+			t.Errorf("%s's | isn't in the column of the others':\n%s", file, s)
+		}
+		bar = column(lines[i], "|")
+	}
+	if i := lineWith(lines, "5 files changed, 197 insertions(+), 2 deletions(-)"); i < 0 || strings.Contains(lines[i], "todos.go") {
+		t.Errorf("the diffstat's total should be a line of its own:\n%s", s)
+	}
+	if !strings.Contains(s, "Branch 3-0-execute:") || lineWith(lines, "Branch 3-0-execute:") == lineWith(lines, "6de197c") {
+		t.Errorf("a single newline should break the line, as in a chat:\n%s", s)
+	}
+}
+
+func TestTUIDrawsACodeBlockColouredAndWhole(t *testing.T) {
+	inColour(t)
+	h := newTUIHarness(t)
+	h.goTo(t, "proj")
+	long := "\tfmt.Println(\"" + strings.Repeat("a string that runs past the bubble ", 3) + "the end\")"
+	h.ui.Post(context.Background(), Post{As: "product", Project: "proj", Markdown: true,
+		Text: "Here:\n\n```go\nfunc main() {\n" + long + "\n}\n```\n\nThen run it."})
+	h.m.refresh()
+	raw := strings.Split(h.m.View(), "\n")
+	lines := strings.Split(ansi.Strip(h.m.View()), "\n")
+	fn := lineWith(lines, "func main() {")
+	if fn < 1 || !strings.Contains(lines[fn-1], "▎ go") {
+		t.Fatalf("the code with its language over it:\n%s", strings.Join(lines, "\n"))
+	}
+	if !regexp.MustCompile(`\x1b\[[0-9;]*38;5;\d+[0-9;]*mfunc`).MatchString(raw[fn]) {
+		t.Errorf("func isn't coloured: %q", raw[fn])
+	}
+	call := lines[fn+1]
+	if !strings.Contains(call, "    fmt.Println(\"a string") || !strings.Contains(call, "…") ||
+		strings.Contains(strings.Join(lines, "\n"), "the end") || !strings.Contains(lines[fn+2], "▎ }") {
+		t.Errorf("a long line of code should be cut, not wrapped:\n%s", strings.Join(lines, "\n"))
+	}
+	if !strings.Contains(strings.Join(lines, "\n"), "Then run it.") {
+		t.Errorf("the prose after the code is missing:\n%s", strings.Join(lines, "\n"))
+	}
+}
