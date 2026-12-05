@@ -341,11 +341,11 @@ func TestTUIShowsTheThreeSections(t *testing.T) {
 	if strings.Contains(s, "▶") {
 		t.Errorf("the room list marks an active project:\n%s", s)
 	}
-	if !strings.Contains(s, "↑↓ move · enter type · n new group") {
+	if !strings.Contains(s, "↑↓ move • enter type • n new group") {
 		t.Errorf("the room list's keys:\n%s", s)
 	}
 	h.press(enter)
-	if s := h.screen(); !strings.Contains(s, "enter send · @ an agent · esc room list") {
+	if s := h.screen(); !strings.Contains(s, "enter send • @ an agent • esc room list") {
 		t.Errorf("the input line's keys:\n%s", s)
 	}
 }
@@ -1050,5 +1050,34 @@ func TestTUIFitsTheTerminal(t *testing.T) {
 			h.goTo(t, "dm:a-bot-whose-name-runs-past-the-column")
 			fits("a DM")
 		})
+	}
+}
+
+func TestTUIKeyBarDropsTheLeastUsefulKeysWhenNarrow(t *testing.T) {
+	h := newTUIHarness(t)
+	ctx := context.Background()
+	h.goTo(t, "proj")
+	for _, text := range []string{"older", "newer"} {
+		h.ui.Post(ctx, Post{Project: "proj", Text: text, Buttons: [][]Button{{{Label: "Go", Data: "x:proj:1"}}}})
+	}
+	h.ui.File(ctx, Post{Project: "proj", Text: "📄 a page"}, "page.html", nil)
+	bar := func(w int) string {
+		h.m.Update(tea.WindowSizeMsg{Width: w, Height: 30})
+		lines := strings.Split(h.screen(), "\n")
+		return lines[len(lines)-1]
+	}
+	all := []string{"↑↓ move", "enter type", "1-9 tap", "tab older buttons", "o open file", "n new group", "r refresh",
+		"pgup/pgdn scroll", "f1-f6 menu", "? help", "q quit"}
+	if wide := bar(160); wide != strings.Join(all, " • ") {
+		t.Errorf("the key bar at 160 columns: %q", wide)
+	}
+	narrow := bar(100)
+	for _, k := range all {
+		if dropped := k == "r refresh" || k == "pgup/pgdn scroll" || k == "f1-f6 menu"; strings.Contains(narrow, k) == dropped {
+			t.Errorf("at 100 columns, %q is dropped %v: %q", k, !dropped, narrow)
+		}
+	}
+	if lipgloss.Width(narrow) > 100 || strings.HasSuffix(narrow, "…") {
+		t.Errorf("the key bar doesn't fit 100 columns whole: %q", narrow)
 	}
 }

@@ -718,13 +718,19 @@ func (m *tuiModel) moveFocus(d int) {
 	m.refresh()
 }
 
-func (m *tuiModel) openFile() {
+// newestFile is the path of the open room's newest file, "" for none.
+func (m *tuiModel) newestFile() string {
 	file := ""
 	for _, msg := range m.snap.msgs {
 		if msg.pane == m.pane && msg.file != "" {
 			file = msg.file
 		}
 	}
+	return file
+}
+
+func (m *tuiModel) openFile() {
+	file := m.newestFile()
 	if file == "" {
 		m.t.answer("No file in this room yet.")
 		return
@@ -853,7 +859,7 @@ type tuiBlock struct {
 func drawMsg(msg tuiMsg, body string, focused bool, w int) string {
 	s := colorOf(msg.from).Render("● "+msg.from) + " " + dim.Render(msg.at.Format("15:04")) + "\n" + body + "\n"
 	if msg.file != "" {
-		s += dim.Render(wrapPath("📎 "+msg.file, w)) + "\n" + dim.Width(w).Render("o in the room list opens the newest") + "\n"
+		s += dim.Render(wrapPath("📎 "+msg.file, w)) + "\n"
 	}
 	if len(msg.buttons) > 0 {
 		s += buttonLine(msg.buttons, focused) + "\n"
@@ -919,13 +925,14 @@ func (m *tuiModel) View() string {
 	for i := range body {
 		lines = append(lines, left[i]+right[i])
 	}
-	return strings.Join(append(lines, ansi.Truncate(dim.Render(m.keyBar()), m.w, "…")), "\n")
+	return strings.Join(append(lines, ansi.Truncate(keyBar(m.keys(), m.w), m.w, "…")), "\n")
 }
 
 var (
-	brand  = fg("212").Bold(true)
-	border = fg("240")
-	focus  = fg("212")
+	brand    = fg("212").Bold(true)
+	border   = fg("240")
+	focus    = fg("212")
+	keyStyle = fg("250")
 )
 
 // titleBar is the app's name and live counts, then the open room.
@@ -1153,20 +1160,68 @@ func (m *tuiModel) header() (string, string) {
 	return c.Name, what + " · works in " + cmp(project, "the workspace")
 }
 
-// keyBar is the keys that work now.
-func (m *tuiModel) keyBar() string {
+// tuiKey is a key and what it does, for the key bar. When the bar doesn't fit, the keys of the
+// highest rank give way first.
+type tuiKey struct {
+	key, does string
+	rank      int
+}
+
+// keys are the keys that work now.
+func (m *tuiModel) keys() []tuiKey {
 	_, handles, _ := m.mention()
 	switch {
 	case m.input.Focused() && len(handles) > 0:
-		return "tab or enter pick · ↑↓ choose · esc close the list"
+		return []tuiKey{{"tab/enter", "pick", 0}, {"↑↓", "choose", 0}, {"esc", "close the list", 0}}
 	case m.input.Focused():
-		return "enter send · @ an agent · esc room list · pgup pgdn scroll · ctrl+c quit"
+		return []tuiKey{{"enter", "send", 0}, {"@", "an agent", 1}, {"esc", "room list", 0},
+			{"pgup/pgdn", "scroll", 2}, {"f1-f6", "menu", 3}, {"ctrl+c", "quit", 1}}
 	case m.deleting != "":
-		return "y delete · any other key keeps it"
-	case parseChat(m.pane).Kind == GroupChat:
-		return "↑↓ move · enter type · i invite · e rename · d delete · ? help · q quit"
+		return []tuiKey{{"y", "delete", 0}, {"any other key", "keeps it", 0}}
 	}
-	return "↑↓ move · enter type · n new group · r refresh · ? help · q quit"
+	keys := []tuiKey{{"↑↓", "move", 0}, {"enter", "type", 0}}
+	if m.focused() != 0 {
+		keys = append(keys, tuiKey{"1-9", "tap", 1})
+	}
+	if len(m.withButtons()) > 1 {
+		keys = append(keys, tuiKey{"tab", "older buttons", 4})
+	}
+	if m.newestFile() != "" {
+		keys = append(keys, tuiKey{"o", "open file", 2})
+	}
+	if parseChat(m.pane).Kind == GroupChat {
+		keys = append(keys, tuiKey{"i", "invite", 2}, tuiKey{"e", "rename", 3}, tuiKey{"d", "delete", 3})
+	} else {
+		keys = append(keys, tuiKey{"n", "new group", 3}, tuiKey{"r", "refresh", 5})
+	}
+	return append(keys, tuiKey{"pgup/pgdn", "scroll", 4}, tuiKey{"f1-f6", "menu", 4}, tuiKey{"?", "help", 1},
+		tuiKey{"q", "quit", 1})
+}
+
+// keyBar draws keys as claude-monitor's help line, "key does • key does", in w cells. While it
+// doesn't fit, the last key of the highest rank gives way.
+func keyBar(keys []tuiKey, w int) string {
+	width := func() int {
+		n := 3 * (len(keys) - 1)
+		for _, k := range keys {
+			n += lipgloss.Width(k.key) + 1 + lipgloss.Width(k.does)
+		}
+		return n
+	}
+	for len(keys) > 1 && width() > w {
+		drop := len(keys) - 1
+		for i, k := range keys {
+			if k.rank >= keys[drop].rank {
+				drop = i
+			}
+		}
+		keys = slices.Delete(slices.Clone(keys), drop, drop+1)
+	}
+	parts := make([]string, len(keys))
+	for i, k := range keys {
+		parts[i] = keyStyle.Render(k.key) + dim.Render(" "+k.does)
+	}
+	return strings.Join(parts, dim.Render(" • "))
 }
 
 // main is the open room's box, the status line and the input's box, w wide and h tall.
