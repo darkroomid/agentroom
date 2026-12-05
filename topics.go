@@ -144,7 +144,7 @@ func (r *Room) projectHere(msg int) string {
 // postIn sends a project's post: a reply in the topic of the message it answers, anything
 // else in the project's topic. The "[project]" tag is dropped inside the project's own topic.
 // A deleted topic is recreated once; a closed one sends the post to General instead.
-func (r *Room) postIn(ctx context.Context, agent, project, text string, buttons [][]models.InlineKeyboardButton, replyTo int) (int, error) {
+func (r *Room) postIn(ctx context.Context, agent, project, text string, buttons [][]Button, replyTo int) (int, error) {
 	thread := r.threadOf(replyTo)
 	if replyTo == 0 {
 		thread = r.projectTopic(ctx, project)

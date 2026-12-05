@@ -11,8 +11,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-
-	"github.com/go-telegram/bot/models"
 )
 
 // fakeJira serves the slice of Jira's REST API the source uses, from issues in memory, and
@@ -359,5 +357,4 @@ func TestBacklogCommandShowsAndSwitchesTheSource(t *testing.T) {
 	if h.prompts() != "" {
 		t.Errorf("/backlog called Claude:\n%s", h.prompts())
 	}
-	var _ models.InlineKeyboardButton
 }

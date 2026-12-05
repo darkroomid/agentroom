@@ -59,14 +59,14 @@ func (r *Room) showMenu(ctx context.Context, replyTo int) {
 
 // tap is an answer's button that runs the command token stands for in project ("-" for a
 // workspace command). ok is false when its data wouldn't fit Telegram's 64 bytes.
-func tap(label, project, token string) (b models.InlineKeyboardButton, ok bool) {
+func tap(label, project, token string) (b Button, ok bool) {
 	data := "run:" + project + ":" + token
-	return models.InlineKeyboardButton{Text: label, CallbackData: data}, len(data) <= 64 && safeID.MatchString(token)
+	return Button{Label: label, Data: data}, len(data) <= 64 && safeID.MatchString(token)
 }
 
 // tapRows lays buttons out n to a row, leaving out any that don't fit.
-func tapRows(n int, buttons ...models.InlineKeyboardButton) [][]models.InlineKeyboardButton {
-	var kb [][]models.InlineKeyboardButton
+func tapRows(n int, buttons ...Button) [][]Button {
+	var kb [][]Button
 	for i, b := range buttons {
 		if i%n == 0 {
 			kb = append(kb, nil)
@@ -137,7 +137,7 @@ func (r *Room) onTap(ctx context.Context, receiver *bot.Bot, q *models.CallbackQ
 		if !ok {
 			return
 		}
-		r.sayWith(ctx, "⚠️ "+fmt.Sprintf(s.question, what), [][]models.InlineKeyboardButton{{yes}}, replyTo)
+		r.sayWith(ctx, "⚠️ "+fmt.Sprintf(s.question, what), [][]Button{{yes}}, replyTo)
 		return
 	}
 	answer("")
@@ -148,14 +148,14 @@ func (r *Room) onTap(ctx context.Context, receiver *bot.Bot, q *models.CallbackQ
 }
 
 // sayWith is say with buttons under the message.
-func (r *Room) sayWith(ctx context.Context, text string, buttons [][]models.InlineKeyboardButton, replyTo int) {
+func (r *Room) sayWith(ctx context.Context, text string, buttons [][]Button, replyTo int) {
 	r.Send(ctx, r.cfg.Listener, text, buttons, replyTo)
 }
 
 // planTaps are a plan's buttons beyond Approve / Change: its docs, and asking the engineer for
 // its spec while it waits and the spec is missing.
-func (r *Room) planTaps(project string, p itemPlan) [][]models.InlineKeyboardButton {
-	var row []models.InlineKeyboardButton
+func (r *Room) planTaps(project string, p itemPlan) [][]Button {
+	var row []Button
 	if b, ok := tap("📄 Docs", project, "detail."+p.ID); ok && p.Doc != "" {
 		row = append(row, b)
 	}
@@ -169,7 +169,7 @@ func (r *Room) planTaps(project string, p itemPlan) [][]models.InlineKeyboardBut
 	if len(row) == 0 {
 		return nil
 	}
-	return [][]models.InlineKeyboardButton{row}
+	return [][]Button{row}
 }
 
 // waitingPlans answers /plans without an item: the plans waiting for approval, each with its
@@ -182,18 +182,18 @@ func (r *Room) waitingPlans(ctx context.Context, project string, replyTo int) {
 	}
 	if len(plans) == 0 {
 		b, _ := tap("📋 Todos", scope, "todos")
-		r.sayWith(ctx, "🗂 No plan in "+where+" waits for approval.", [][]models.InlineKeyboardButton{{b}}, replyTo)
+		r.sayWith(ctx, "🗂 No plan in "+where+" waits for approval.", [][]Button{{b}}, replyTo)
 		return
 	}
 	var text strings.Builder
-	var kb [][]models.InlineKeyboardButton
+	var kb [][]Button
 	text.WriteString("🗂 Waiting for approval in " + where + ":")
 	for _, p := range plans {
 		text.WriteString("\n#" + p.ID + " " + p.Title)
 		if project == "" {
 			text.WriteString(" · " + strings.Join(p.Projects, ", "))
 		}
-		var row []models.InlineKeyboardButton
+		var row []Button
 		if b, ok := tap("📋 #"+p.ID+" Plan", p.postProject(), "plan."+p.ID); ok {
 			row = append(row, b)
 		}

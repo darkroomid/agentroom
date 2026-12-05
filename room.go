@@ -263,7 +263,7 @@ func (r *Room) listProjects(ctx context.Context, replyTo int) {
 		b.WriteString(mark + p + flags + "\n")
 	}
 	b.WriteString("\nTap one, or /use <name>, to switch · #name in a message to target one project once")
-	var buttons []models.InlineKeyboardButton
+	var buttons []Button
 	for _, p := range r.cfg.Projects() {
 		if t, ok := tap("▶️ "+p, p, "use"); ok {
 			buttons = append(buttons, t)
@@ -289,7 +289,7 @@ func (r *Room) where(ctx context.Context, msg int) {
 	default:
 		text = "📂 This topic is " + here + ". Active project elsewhere: " + active
 	}
-	var buttons []models.InlineKeyboardButton
+	var buttons []Button
 	for _, name := range r.agentNames() {
 		if t, ok := tap("🧹 Reset "+name, here, "reset."+name); ok && here != "" {
 			buttons = append(buttons, t)
@@ -361,14 +361,14 @@ func (r *Room) noodleCmd(ctx context.Context, arg string, replyTo int) {
 		}
 		r.say(ctx, "🛑 Stopping Noodle for "+name+".", replyTo)
 	default:
-		state, b, _ := "stopped", models.InlineKeyboardButton{}, false
+		state, b, _ := "stopped", Button{}, false
 		if r.loops.Running(name) {
 			state = "running"
 			b, _ = tap("⏹ Stop", name, "stop")
 		} else {
 			b, _ = tap("▶️ Start", name, "start")
 		}
-		r.sayWith(ctx, "🍜 Noodle for "+name+": "+state+"\n/noodle start|stop [project]", [][]models.InlineKeyboardButton{{b}}, replyTo)
+		r.sayWith(ctx, "🍜 Noodle for "+name+": "+state+"\n/noodle start|stop [project]", [][]Button{{b}}, replyTo)
 	}
 }
 
@@ -492,7 +492,7 @@ func (r *Room) say(ctx context.Context, text string, replyTo int) {
 // Post sends a message as an agent, tagged with its project (in the project's topic, if the
 // group has Topics), and records it in the transcript once Telegram accepted it. Its text is
 // Markdown, shown formatted. It returns the ID of the first message it sent.
-func (r *Room) Post(ctx context.Context, agent, project, text string, buttons [][]models.InlineKeyboardButton, replyTo int) (int, error) {
+func (r *Room) Post(ctx context.Context, agent, project, text string, buttons [][]Button, replyTo int) (int, error) {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return 0, nil
@@ -509,7 +509,7 @@ func (r *Room) Post(ctx context.Context, agent, project, text string, buttons []
 // chunk. It stops at the first chunk Telegram rejects and returns that error. On success it
 // returns the first chunk's message ID, which is what a reply to this post points at.
 // A reply to a message in a forum topic goes to that topic.
-func (r *Room) Send(ctx context.Context, agent, text string, buttons [][]models.InlineKeyboardButton, replyTo int) (int, error) {
+func (r *Room) Send(ctx context.Context, agent, text string, buttons [][]Button, replyTo int) (int, error) {
 	return r.sendIn(ctx, agent, r.threadOf(replyTo), outgoing{text: text}, buttons, replyTo)
 }
 
@@ -551,7 +551,7 @@ func (o outgoing) pieces() []piece {
 }
 
 // sendIn sends o into forum topic topic (0 for General).
-func (r *Room) sendIn(ctx context.Context, agent string, topic int, o outgoing, buttons [][]models.InlineKeyboardButton, replyTo int) (int, error) {
+func (r *Room) sendIn(ctx context.Context, agent string, topic int, o outgoing, buttons [][]Button, replyTo int) (int, error) {
 	b := r.bots[agent]
 	if b == nil {
 		b, agent = r.bots[r.cfg.Listener], r.cfg.Listener
@@ -567,7 +567,7 @@ func (r *Room) sendIn(ctx context.Context, agent string, topic int, o outgoing, 
 			p.ReplyParameters = &models.ReplyParameters{MessageID: replyTo, AllowSendingWithoutReply: true}
 		}
 		if i == len(chunks)-1 && len(buttons) > 0 {
-			p.ReplyMarkup = &models.InlineKeyboardMarkup{InlineKeyboard: buttons}
+			p.ReplyMarkup = inlineKeyboard(buttons)
 		}
 		msg, err := b.SendMessage(ctx, p)
 		if err != nil && c.html && strings.Contains(err.Error(), "can't parse entities") {
