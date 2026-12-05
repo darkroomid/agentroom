@@ -210,7 +210,7 @@ func (r *Room) groupCmd(ctx context.Context, ui rooms, cmd, arg string, here Cha
 		members = append(members, agents...)
 	}
 	r.state.SetMembers(here.Name, members)
-	text := "👥 " + here.Name + ": " + r.handles(r.members(here.Name)) + ". @name picks one; else the default agent answers, or the first."
+	text := "👥 " + here.Name + ": " + r.handles(r.members(here.Name)) + ". @name asks one; a message that names nobody is just said to the room."
 	if len(r.members(here.Name)) == 0 {
 		text = "👥 " + here.Name + " has nobody yet. /invite <agent> … adds agents."
 	}

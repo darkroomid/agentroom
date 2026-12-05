@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log"
 	"regexp"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -110,7 +109,7 @@ func (r *Room) onMessage(ctx context.Context, in Inbound) {
 	}
 
 	agent := r.route(text, in.Quote, chat)
-	if agent == "" && chat.Kind == GroupChat {
+	if agent == "" && chat.Kind == GroupChat && len(r.members(chat.Name)) == 0 {
 		r.say(ctx, "Nobody is in this group yet. /invite <agent> … adds agents.", in.Msg)
 		return
 	}
@@ -393,44 +392,34 @@ func (r *Room) noodleCmd(ctx context.Context, arg string, replyTo int) {
 }
 
 // route picks the addressed agent: /pm, /eng, /qa, else an @mention, else the agent whose
-// message this replies to, else the default agent. A reply to a person addresses nobody.
+// message this replies to, else the default agent. Only agents in chat count: a DM's agent
+// always, a group's members, everyone in a project's room. A reply to a person addresses
+// nobody, and so does a message no member is named in when the default agent isn't one.
 // Commands are checked first because Telegram appends the listener bot's @username to a
-// command tapped from the "/" menu ("/eng@pm_bot"). A DM's agent always answers. In a group,
-// the member addressed does, else the default agent if it's a member, else the first member.
+// command tapped from the "/" menu ("/eng@pm_bot").
 func (r *Room) route(text string, quote *Quote, chat Chat) string {
-	cmd, _ := splitCommand(strings.ToLower(text))
-	switch chat.Kind {
-	case DMChat:
+	if chat.Kind == DMChat {
 		return chat.Name
-	case GroupChat:
-		members := r.members(chat.Name)
-		for _, name := range members {
-			if a := r.cfg.Agents[name]; (a.Command != "" && cmd == "/"+a.Command) || mentions(text, a) {
-				return name
-			}
-		}
-		if slices.Contains(members, r.cfg.DefaultAgent) {
-			return r.cfg.DefaultAgent
-		}
-		if len(members) > 0 {
-			return members[0]
-		}
-		return ""
 	}
-	for name, a := range r.cfg.Agents {
-		if a.Command != "" && cmd == "/"+a.Command {
+	cmd, _ := splitCommand(strings.ToLower(text))
+	names := r.agentNames()
+	for _, name := range names {
+		if a := r.cfg.Agents[name]; a.Command != "" && cmd == "/"+a.Command && r.inChat(chat, name) {
 			return name
 		}
 	}
-	for name, a := range r.cfg.Agents {
-		if mentions(text, a) {
+	for _, name := range names {
+		if mentions(text, r.cfg.Agents[name]) && r.inChat(chat, name) {
 			return name
 		}
 	}
-	if quote != nil {
+	if quote != nil && r.inChat(chat, quote.Agent) {
 		return quote.Agent
 	}
-	return r.cfg.DefaultAgent
+	if r.cfg.DefaultAgent != "" && r.inChat(chat, r.cfg.DefaultAgent) {
+		return r.cfg.DefaultAgent
+	}
+	return ""
 }
 
 func mentions(text string, a *AgentConfig) bool {
