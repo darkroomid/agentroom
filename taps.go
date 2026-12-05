@@ -120,7 +120,7 @@ func (r *Room) onTap(ctx context.Context, in Inbound, project, token string) {
 
 // sayWith is say with buttons under the message.
 func (r *Room) sayWith(ctx context.Context, text string, buttons [][]Button, replyTo int) {
-	r.Send(ctx, r.cfg.Listener, text, buttons, replyTo)
+	r.ui.Post(ctx, Post{Text: text, Buttons: buttons, ReplyTo: replyTo})
 }
 
 // planTaps are a plan's buttons beyond Approve / Change: its docs, and asking the engineer for

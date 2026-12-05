@@ -214,7 +214,7 @@ func (r *Room) groupCmd(ctx context.Context, ui rooms, cmd, arg string, here Cha
 	if len(r.members(here.Name)) == 0 {
 		text = "👥 " + here.Name + " has nobody yet. /invite <agent> … adds agents."
 	}
-	r.ui.Post(ctx, Post{As: r.cfg.Listener, Project: here.Key(), Text: text, Open: cmd == "/group"})
+	r.ui.Post(ctx, Post{Project: here.Key(), Text: text, Open: cmd == "/group"})
 }
 
 // listMembers answers /members in a group's room: a line per member, as "@handle (name)" when
