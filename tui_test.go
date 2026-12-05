@@ -128,7 +128,7 @@ func TestTUIADigitTapsTheNewestButtons(t *testing.T) {
 	}
 }
 
-func TestTUITabMovesWhichMessagesButtonsAltTaps(t *testing.T) {
+func TestTUITabMovesWhichMessagesButtonsDigitsTap(t *testing.T) {
 	h := newTUIHarness(t)
 	ctx := context.Background()
 	h.ui.Post(ctx, Post{Text: "older", Buttons: [][]Button{{{Label: "Old", Data: "run:other:use"}}}})
@@ -711,4 +711,15 @@ func TestTUIARowCutsItsNameNeverItsCount(t *testing.T) {
 		}
 	}
 	t.Errorf("no row for %s:\n%s", long, h.screen())
+}
+
+func TestTUIAProjectNamedDMIsAProjectsRoom(t *testing.T) {
+	h := newTUIHarness(t)
+	os.Mkdir(filepath.Join(h.room.cfg.WorkspaceRoot, "dm"), 0o755)
+	h.goTo(t, "dm")
+	h.typeLine("@pm_bot hi")
+	h.waitFor(t, "on it")
+	if turns := h.turns(); len(turns) != 1 || !strings.HasPrefix(turns[0], "Project: dm\n") {
+		t.Errorf("a message in the dm project's room made:\n%s", strings.Join(turns, "----\n"))
+	}
 }
