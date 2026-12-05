@@ -111,7 +111,7 @@ func (r *Room) onMessage(ctx context.Context, in Inbound) {
 
 	agent := r.route(text, in.Quote, chat)
 	if agent == "" && chat.Kind == GroupChat && len(r.members(chat.Name)) == 0 {
-		r.ui.Notice(ctx, nobodyHere, in.Msg)
+		r.ui.Notice(ctx, Post{Text: nobodyHere, ReplyTo: in.Msg})
 		return
 	}
 	if agent == "" {
@@ -128,48 +128,79 @@ func (r *Room) onMessage(ctx context.Context, in Inbound) {
 	}()
 }
 
-// quietCommands change a setting. That isn't conversation: their answers are notices, which the
-// terminal shows in its status line, and it doesn't show the typed line either. Telegram replies
-// to them as to any command.
-var quietCommands = map[string]bool{"/group": true, "/invite": true, "/remove": true, "/rename": true,
-	"/ungroup": true, "/use": true, "/reset": true, "/new": true}
+// answerKind is where a command's answers show.
+type answerKind uint8
 
-// quiet reports whether text is a command that changes a setting.
-func quiet(text string) bool {
-	cmd, _ := splitCommand(text)
-	return quietCommands[cmd]
+const (
+	inChat   answerKind = iota // in the room, as conversation
+	asNotice                   // outside the conversation: the terminal's status line
+)
+
+// answerKinds are the commands that don't answer in the chat. One that changes a setting, or
+// starts or stops Noodle, answers with notices. The terminal doesn't show their typed line
+// either. Telegram answers every kind in the chat.
+var answerKinds = map[string]answerKind{
+	"/group": asNotice, "/invite": asNotice, "/remove": asNotice, "/rename": asNotice, "/ungroup": asNotice,
+	"/use": asNotice, "/reset": asNotice, "/new": asNotice, "/noodle": asNotice,
 }
 
-// answer is how a command answers: say, in the room, or the front end's Notice for a command
-// that changes a setting.
-type answer func(ctx context.Context, text string, replyTo int)
+// kindOf is where the answers to text show: in the chat, unless it's a command listed above.
+func kindOf(text string) answerKind {
+	cmd, _ := splitCommand(text)
+	return answerKinds[cmd]
+}
+
+// answer sends a command's answers where its kind says.
+type answer struct {
+	r    *Room
+	kind answerKind
+}
+
+// answerTo is how the command text answers.
+func (r *Room) answerTo(text string) answer { return answer{r: r, kind: kindOf(text)} }
+
+// say answers text, as agentroom.
+func (a answer) say(ctx context.Context, text string, replyTo int) {
+	a.post(ctx, Post{Text: text, ReplyTo: replyTo})
+}
+
+// sayWith is say with buttons under the answer.
+func (a answer) sayWith(ctx context.Context, text string, buttons [][]Button, replyTo int) {
+	a.post(ctx, Post{Text: text, Buttons: buttons, ReplyTo: replyTo})
+}
+
+// post answers p.
+func (a answer) post(ctx context.Context, p Post) (int, error) {
+	if a.kind == asNotice {
+		a.r.ui.Notice(ctx, p)
+		return 0, nil
+	}
+	return a.r.ui.Post(ctx, p)
+}
 
 // command runs text if it's a workspace command, answered by agentroom directly (no Claude
 // call), replying to replyTo: a message typed in chat, or the message whose button was tapped.
 // It reports whether text was one.
 func (r *Room) command(ctx context.Context, text string, chat Chat, replyTo int) bool {
 	cmd, arg := splitCommand(text)
-	say := answer(r.say)
-	if quietCommands[cmd] {
-		say = r.ui.Notice
-	}
+	ans := r.answerTo(text)
 	switch cmd {
 	case "/group", "/invite", "/remove", "/rename", "/ungroup", "/members":
 		ui, ok := r.ui.(rooms)
 		if !ok {
 			return false
 		}
-		r.groupCmd(ctx, ui, say, cmd, arg, chat, replyTo)
+		r.groupCmd(ctx, ui, ans, cmd, arg, chat, replyTo)
 	case "/projects":
 		r.listProjects(ctx, replyTo)
 	case "/use":
-		r.useProject(ctx, say, arg, replyTo)
+		r.useProject(ctx, ans, arg, replyTo)
 	case "/where":
 		r.where(ctx, replyTo)
 	case "/new":
-		r.newProject(ctx, say, arg, replyTo)
+		r.newProject(ctx, ans, arg, replyTo)
 	case "/noodle":
-		r.noodleCmd(ctx, arg, replyTo)
+		r.noodleCmd(ctx, ans, arg, replyTo)
 	case "/todos":
 		r.todosCmd(ctx, arg, text, replyTo)
 	case "/plans":
@@ -181,7 +212,7 @@ func (r *Room) command(ctx context.Context, text string, chat Chat, replyTo int)
 	case "/backlog":
 		r.backlogCmd(ctx, arg, replyTo)
 	case "/reset":
-		r.resetCmd(ctx, say, arg, text, chat, replyTo)
+		r.resetCmd(ctx, ans, arg, text, chat, replyTo)
 	case "/menu", "/start":
 		r.ui.Menu(ctx, replyTo)
 	default:
@@ -193,7 +224,7 @@ func (r *Room) command(ctx context.Context, text string, chat Chat, replyTo int)
 // resetCmd answers /reset <agent> …: those agents start a fresh session in the room it was typed
 // in. A project's room means the project here, or the one a #project tag names. In a DM, a bare
 // /reset means the DM's agent.
-func (r *Room) resetCmd(ctx context.Context, say answer, arg, text string, chat Chat, replyTo int) {
+func (r *Room) resetCmd(ctx context.Context, ans answer, arg, text string, chat Chat, replyTo int) {
 	room, label := chat.Key(), "this chat"
 	if chat.Kind == DMChat && strings.TrimSpace(arg) == "" {
 		arg = chat.Name
@@ -206,7 +237,7 @@ func (r *Room) resetCmd(ctx context.Context, say answer, arg, text string, chat 
 			}
 		}
 		if room == "" {
-			say(ctx, r.noProject(), replyTo)
+			ans.say(ctx, r.noProject(), replyTo)
 			return
 		}
 		label = room
@@ -219,10 +250,10 @@ func (r *Room) resetCmd(ctx context.Context, say answer, arg, text string, chat 
 		}
 	}
 	if len(reset) == 0 {
-		say(ctx, "Usage: /reset <agent> … (agents: "+strings.Join(r.agentNames(), ", ")+")", replyTo)
+		ans.say(ctx, "Usage: /reset <agent> … (agents: "+strings.Join(r.agentNames(), ", ")+")", replyTo)
 		return
 	}
-	say(ctx, "🧹 Fresh session in "+label+" for "+strings.Join(reset, ", ")+".", replyTo)
+	ans.say(ctx, "🧹 Fresh session in "+label+" for "+strings.Join(reset, ", ")+".", replyTo)
 }
 
 // agentNames are the configured agents, sorted.
@@ -313,23 +344,23 @@ func (r *Room) where(ctx context.Context, msg int) {
 
 // useProject answers /use. In a topic it links that topic to the project; elsewhere it
 // switches the active project. A front end with rooms has no active project: see useRoom.
-func (r *Room) useProject(ctx context.Context, say answer, name string, replyTo int) {
+func (r *Room) useProject(ctx context.Context, ans answer, name string, replyTo int) {
 	if !r.hasActive() {
-		r.useRoom(ctx, say, name, replyTo)
+		r.useRoom(ctx, ans, name, replyTo)
 		return
 	}
 	if name == "" {
-		say(ctx, "Usage: /use <project>", replyTo)
+		ans.say(ctx, "Usage: /use <project>", replyTo)
 		return
 	}
 	dir, err := r.cfg.ProjectDir(name)
 	if err != nil {
-		say(ctx, "❌ "+err.Error(), replyTo)
+		ans.say(ctx, "❌ "+err.Error(), replyTo)
 		return
 	}
 	if _, linkable := r.ui.Place(replyTo); linkable {
 		r.ui.Bind(replyTo, name)
-		say(ctx, "📌 This topic is now "+name+". Its posts come here, and messages here are about it.", replyTo)
+		ans.say(ctx, "📌 This topic is now "+name+". Its posts come here, and messages here are about it.", replyTo)
 		return
 	}
 	r.state.SetActive(name)
@@ -337,71 +368,73 @@ func (r *Room) useProject(ctx context.Context, say answer, name string, replyTo 
 	if !isGitRepo(dir) {
 		note = "\n⚠️ Not a git repo yet. Noodle needs git (worktrees)."
 	}
-	say(ctx, "📂 Now working on "+name+note, replyTo)
+	ans.say(ctx, "📂 Now working on "+name+note, replyTo)
 }
 
 // useRoom answers /use in a front end with rooms. A DM or a group works in the project from then
 // on, or in the workspace again after a bare /use. A project's room is its project.
-func (r *Room) useRoom(ctx context.Context, say answer, name string, replyTo int) {
+func (r *Room) useRoom(ctx context.Context, ans answer, name string, replyTo int) {
 	here, linkable := r.ui.Place(replyTo)
 	if !linkable {
-		say(ctx, "This room is "+here+" already. /use picks the project of a DM or a group.", replyTo)
+		ans.say(ctx, "This room is "+here+" already. /use picks the project of a DM or a group.", replyTo)
 		return
 	}
 	if name != "" {
 		if _, err := r.cfg.ProjectDir(name); err != nil {
-			say(ctx, "❌ "+err.Error(), replyTo)
+			ans.say(ctx, "❌ "+err.Error(), replyTo)
 			return
 		}
 	}
 	r.ui.Bind(replyTo, name)
-	say(ctx, "📌 This chat works in "+cmp(name, "the workspace")+" now.", replyTo)
+	ans.say(ctx, "📌 This chat works in "+cmp(name, "the workspace")+" now.", replyTo)
 }
 
 // newProject answers /new: it makes the project and switches to it. A front end with rooms opens
 // the project's room instead.
-func (r *Room) newProject(ctx context.Context, say answer, name string, replyTo int) {
+func (r *Room) newProject(ctx context.Context, ans answer, name string, replyTo int) {
 	if _, err := r.cfg.CreateProject(name); err != nil {
-		say(ctx, "❌ "+err.Error(), replyTo)
+		ans.say(ctx, "❌ "+err.Error(), replyTo)
 		return
 	}
 	r.state.SetActive(name)
 	if ui, ok := r.ui.(rooms); ok {
 		ui.Open(name)
-		say(ctx, "🆕 Created "+name+" (git init). Its backlog is the workspace's.", replyTo)
+		ans.say(ctx, "🆕 Created "+name+" (git init). Its backlog is the workspace's.", replyTo)
 		return
 	}
-	say(ctx, "🆕 Created "+name+" (git init) and switched to it. Its backlog is the workspace's.", replyTo)
+	ans.say(ctx, "🆕 Created "+name+" (git init) and switched to it. Its backlog is the workspace's.", replyTo)
 }
 
-func (r *Room) noodleCmd(ctx context.Context, arg string, replyTo int) {
+// noodleCmd answers /noodle [start|stop|status] [project]: starts or stops the project's Noodle
+// loop, or says whether it runs, with a button that starts or stops it.
+func (r *Room) noodleCmd(ctx context.Context, ans answer, arg string, replyTo int) {
 	action, name, _ := strings.Cut(arg, " ")
 	name = strings.TrimSpace(name)
 	if name == "" {
 		name = r.projectHere(replyTo)
 	}
 	if name == "" {
-		r.say(ctx, r.noProject(), replyTo)
+		ans.say(ctx, r.noProject(), replyTo)
 		return
 	}
 	switch action {
 	case "start":
 		logPath, err := r.loops.Start(name)
 		if err != nil {
-			r.say(ctx, "❌ "+err.Error(), replyTo)
+			ans.say(ctx, "❌ "+err.Error(), replyTo)
 			return
 		}
 		account := "agentroom's default Claude account"
 		if env := r.cfg.ClaudeEnv(name); env != nil {
 			account = strings.TrimPrefix(env[0], "CLAUDE_CONFIG_DIR=")
 		}
-		r.say(ctx, "🍜 Noodle started for "+name+" on "+account+". Log: "+logPath, replyTo)
+		ans.say(ctx, "🍜 Noodle started for "+name+" on "+account+". Log: "+logPath, replyTo)
 	case "stop":
 		if err := r.loops.Stop(name); err != nil {
-			r.say(ctx, "❌ "+err.Error(), replyTo)
+			ans.say(ctx, "❌ "+err.Error(), replyTo)
 			return
 		}
-		r.say(ctx, "🛑 Stopping Noodle for "+name+".", replyTo)
+		ans.say(ctx, "🛑 Stopping Noodle for "+name+".", replyTo)
 	default:
 		state, b, _ := "stopped", Button{}, false
 		if r.loops.Running(name) {
@@ -410,7 +443,7 @@ func (r *Room) noodleCmd(ctx context.Context, arg string, replyTo int) {
 		} else {
 			b, _ = tap("▶️ Start", name, "start")
 		}
-		r.sayWith(ctx, "🍜 Noodle for "+name+": "+state+"\n/noodle start|stop [project]", [][]Button{{b}}, replyTo)
+		ans.sayWith(ctx, "🍜 Noodle for "+name+": "+state+"\n/noodle start|stop [project]", [][]Button{{b}}, replyTo)
 	}
 }
 

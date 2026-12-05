@@ -25,9 +25,7 @@ func (u *recordingUI) Post(ctx context.Context, p Post) (int, error) {
 	u.posts = append(u.posts, p)
 	return len(u.posts), nil
 }
-func (u *recordingUI) Notice(ctx context.Context, text string, replyTo int) {
-	u.Post(ctx, Post{Text: text, ReplyTo: replyTo})
-}
+func (u *recordingUI) Notice(ctx context.Context, p Post) { u.Post(ctx, p) }
 func (u *recordingUI) File(ctx context.Context, p Post, name string, page []byte) (int, error) {
 	return u.Post(ctx, p)
 }
