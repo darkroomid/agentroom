@@ -127,8 +127,23 @@ func (t *tui) notify() {
 	}
 }
 
+// oneCell drops U+FE0F, the selector that asks for an emoji's colour form. "▶️" and "⚠️" are
+// one-cell symbols with it: lipgloss counts them two cells wide, and terminals that draw them in
+// one cell (VS Code's, older Windows Terminal) shift every border after them. Without it they are
+// one cell everywhere. Emoji that are wide on their own ("📂", "🧹") don't carry it.
+var oneCell = strings.NewReplacer("\uFE0F", "")
+
 // add files m and returns its ID.
 func (t *tui) add(m *tuiMsg) int {
+	m.text = oneCell.Replace(m.text)
+	kb := make([][]Button, len(m.buttons)) // the room's own rows stay as they are
+	for r, row := range m.buttons {
+		kb[r] = make([]Button, len(row))
+		for i, b := range row {
+			kb[r][i] = Button{Label: oneCell.Replace(b.Label), Data: b.Data}
+		}
+	}
+	m.buttons = kb
 	t.mu.Lock()
 	t.nextID++
 	m.id = t.nextID
@@ -336,7 +351,7 @@ func (t *tui) answer(text string) {
 		return
 	}
 	t.mu.Lock()
-	t.status, t.until = text, time.Now().Add(6*time.Second)
+	t.status, t.until = oneCell.Replace(text), time.Now().Add(6*time.Second)
 	t.mu.Unlock()
 	t.notify()
 }

@@ -158,7 +158,7 @@ func TestTUITypingACommandAnswersInThePane(t *testing.T) {
 	if !strings.Contains(s, "@") || !strings.Contains(s, "/projects") {
 		t.Errorf("the typed line isn't on screen:\n%s", s)
 	}
-	if !strings.Contains(s, "[▶️ other] [▶️ proj]") {
+	if !strings.Contains(s, "[▶ other] [▶ proj]") {
 		t.Errorf("the answer's buttons aren't on screen:\n%s", s)
 	}
 	lines := strings.Split(h.m.View(), "\n")
@@ -179,7 +179,7 @@ func arrow(t tea.KeyType) tea.KeyMsg { return tea.KeyMsg{Type: t} }
 func TestTUITabThenRightThenEnterTapsTheSecondButton(t *testing.T) {
 	h := newTUIHarness(t)
 	h.typeLine("/projects")
-	h.waitFor(t, "[▶️ other] [▶️ proj]")
+	h.waitFor(t, "[▶ other] [▶ proj]")
 	h.press(escape, letter('1'), letter('2'))
 	h.press(tab, arrow(tea.KeyRight), enter)
 	h.waitFor(t, "This chat works in proj now")
@@ -229,7 +229,7 @@ func TestTUIChoosingHighlightsOneButtonAndDimsOtherMessages(t *testing.T) {
 func TestTUIEscLeavesTheButtonsWithoutTapping(t *testing.T) {
 	h := newTUIHarness(t)
 	h.typeLine("/projects")
-	h.waitFor(t, "[▶️ other]")
+	h.waitFor(t, "[▶ other]")
 	h.press(escape, tab)
 	if s := h.screen(); !strings.Contains(s, "←/→ choose") {
 		t.Fatalf("Tab in the room didn't choose a button:\n%s", s)
@@ -1572,3 +1572,28 @@ func TestTUIATinyTerminalStillDraws(t *testing.T) {
 		}
 	}
 }
+
+// A symbol with U+FE0F ("▶️") is one cell in some terminals and two in others, so its row's
+// border lands in a different column. The screen draws it without the selector: one cell
+// everywhere. The room's own buttons keep it, for Telegram.
+func TestTUIDrawsEmojiSymbolsInOneCell(t *testing.T) {
+	h := newTUIHarness(t)
+	kb := [][]Button{{{Label: "▶️ Start", Data: "run:proj:start"}}}
+	h.ui.Post(context.Background(), Post{Project: "proj", Text: "⚠️ Not a git repo yet", Buttons: kb})
+	h.goTo(t, "proj")
+	h.answerStatus("✏️ core is crew now.")
+	s := h.screen()
+	if strings.Contains(s, "\uFE0F") {
+		t.Errorf("the screen still has U+FE0F:\n%s", s)
+	}
+	for _, want := range []string{"⚠ Not a git repo yet", "▶ Start", "✏ core is crew now."} {
+		if !strings.Contains(s, want) {
+			t.Errorf("the screen doesn't show %q:\n%s", want, s)
+		}
+	}
+	if kb[0][0].Label != "▶️ Start" {
+		t.Errorf("the room's button became %q", kb[0][0].Label)
+	}
+}
+
+func (h *tuiHarness) answerStatus(text string) { h.ui.answer(text) }
