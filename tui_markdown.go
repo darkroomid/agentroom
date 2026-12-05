@@ -1,9 +1,15 @@
 package main
 
 import (
+	"context"
+	"io"
+	"os"
+	"os/exec"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/AlexanderGrooff/mermaid-ascii/pkg/diagram"
 	"github.com/AlexanderGrooff/mermaid-ascii/pkg/render"
@@ -346,7 +352,10 @@ func diagramLines(src string, w int) []string {
 }
 
 // drawDiagram draws src with mermaid-ascii, tightly so it fits a bubble, no wider than w when it
-// can. ok is false for a kind it doesn't draw, a source it can't read, or a panic.
+// can. ok is false for a kind it doesn't draw, a source it can't read, or a draw that fails.
+// The library writes to stdout and stderr on some errors, which would land on the screen, and
+// its path search has no bound, so it runs in a child ("agentroom mermaid <w>") that gets
+// mermaidTimeout to answer. The screen keeps only what the child printed.
 func drawDiagram(src string, w int) (pic string, ok bool) {
 	body, _ := diagram.StripFrontmatter(src)
 	first := ""
@@ -359,6 +368,39 @@ func drawDiagram(src string, w int) (pic string, ok bool) {
 	if kind := strings.Fields(first); len(kind) == 0 || !slices.Contains(drawable, kind[0]) {
 		return "", false
 	}
+	self, err := os.Executable()
+	if err != nil {
+		return "", false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), mermaidTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, self, "mermaid", strconv.Itoa(w))
+	cmd.Stdin = strings.NewReader(src)
+	out, err := cmd.Output()
+	return string(out), err == nil && strings.TrimSpace(string(out)) != ""
+}
+
+// mermaidTimeout is how long a diagram may take to draw before it shows as its source.
+var mermaidTimeout = 2 * time.Second
+
+// mermaidCLI is "agentroom mermaid <width>": it draws the mermaid source on stdin to stdout,
+// and exits 1 when it can't. Only drawDiagram runs it.
+func mermaidCLI(args []string, stdin io.Reader, stdout io.Writer) int {
+	w, err := strconv.Atoi(strings.Join(args, ""))
+	src, rerr := io.ReadAll(stdin)
+	if err != nil || rerr != nil {
+		return 1
+	}
+	pic, ok := renderDiagram(string(src), w)
+	if !ok {
+		return 1
+	}
+	_, err = io.WriteString(stdout, pic)
+	return map[bool]int{true: 0, false: 1}[err == nil]
+}
+
+// renderDiagram calls mermaid-ascii itself, in mermaidCLI's process.
+func renderDiagram(src string, w int) (pic string, ok bool) {
 	defer func() {
 		if recover() != nil {
 			pic, ok = "", false
