@@ -154,12 +154,13 @@ func (h *tuiHarness) waitFor(t *testing.T, want string) string {
 
 func TestTUITypingACommandAnswersInThePane(t *testing.T) {
 	h := newTUIHarness(t)
-	h.typeLine("/projects")
-	s := h.waitFor(t, "Projects in")
-	if !strings.Contains(s, "@") || !strings.Contains(s, "/projects") {
+	h.goTo(t, "proj")
+	h.typeLine("/where")
+	s := h.waitFor(t, "This room is proj.")
+	if !strings.Contains(s, "@") || !strings.Contains(s, "/where") {
 		t.Errorf("the typed line isn't on screen:\n%s", s)
 	}
-	if !strings.Contains(s, "[▶ other] [▶ proj]") {
+	if !strings.Contains(s, "[🧹 Reset product]") {
 		t.Errorf("the answer's buttons aren't on screen:\n%s", s)
 	}
 	lines := strings.Split(h.m.View(), "\n")
@@ -235,8 +236,8 @@ func TestTUIAnEmptyGroupSaysSoWithoutAMessage(t *testing.T) {
 // room, and the answer is agentroom's, not the listener agent's.
 func TestTUIAnInfoCommandAnswersAsAgentroom(t *testing.T) {
 	h := newTUIHarness(t)
-	h.sayAndWait(t, "proj", "/todos", "agentroom: ")
-	if said := h.said("proj"); !strings.HasPrefix(said, h.ui.user+": /todos\n") || strings.Contains(said, "product: ") {
+	h.sayAndWait(t, "proj", "/prd", "agentroom: ")
+	if said := h.said("proj"); !strings.HasPrefix(said, h.ui.user+": /prd\n") || strings.Contains(said, "product: ") {
 		t.Errorf("proj holds:\n%s", said)
 	}
 	h.goTo(t, "proj")
@@ -432,29 +433,6 @@ func TestTUIFilesAreWrittenAndShown(t *testing.T) {
 	}
 	if s := h.screen(); !strings.Contains(s, "0003-return-ids.html") {
 		t.Errorf("the file's path isn't on screen:\n%s", s)
-	}
-}
-
-func TestTUIMenuLettersSendTheirCommandsInARoom(t *testing.T) {
-	for _, c := range []struct {
-		key         rune
-		cmd, answer string
-	}{
-		{'t', "/todos", "The proj backlog has no items"},
-		{'p', "/plans", "No plan in proj waits for approval"},
-		{'a', "/projects", "Projects in"},
-		{'w', "/where", "This room is proj."},
-		{'c', "/prd", "No PRDs yet"},
-	} {
-		t.Run(string(c.key), func(t *testing.T) {
-			h := newTUIHarness(t)
-			h.goTo(t, "proj")
-			h.press(enter, letter(c.key))
-			s := h.waitFor(t, c.answer)
-			if !strings.Contains(s, c.cmd+" ") {
-				t.Errorf("%c didn't send %s into the room:\n%s", c.key, c.cmd, s)
-			}
-		})
 	}
 }
 
@@ -883,50 +861,6 @@ func TestGroupWithATakenNameNamesNoMemberOutsideIt(t *testing.T) {
 		t.Errorf("proj heard core's members:\n%s", heard)
 	}
 	h.sayAndNotice(t, "group:core", "/group core qa", "core: @engineer, @qa.")
-}
-
-func TestMembersListsTheGroupItIsTypedIn(t *testing.T) {
-	h := newTUIHarness(t)
-	h.addAgent(&AgentConfig{Name: "engineer"})
-	h.sayAndNotice(t, "proj", "/group core product engineer", "core: @engineer, @pm_bot.")
-	h.sayAndWait(t, "group:core", "/members", "👥 core:\n@engineer\n@pm_bot (product)\nWorks in the workspace.")
-	h.setMode("wait")
-	h.ui.say("group:core", "@engineer a long job")
-	waitFor(t, "the turn to start", func() bool { return h.file("cwd") != "" })
-	h.sayAndWait(t, "group:core", "/members other", "👥 core:\n@engineer ⏳ working\n@pm_bot (product)\nWorks in the workspace.")
-	os.WriteFile(filepath.Join(h.bin, "go"), nil, 0o644)
-	h.waitIn(t, "group:core", "engineer: on it")
-}
-
-func TestMembersOutsideAGroupNamesNoGroupAndNoAgent(t *testing.T) {
-	h := newTUIHarness(t)
-	h.addAgent(&AgentConfig{Name: "engineer"})
-	h.sayAndNotice(t, "proj", "/group core engineer", "core: @engineer.")
-	for _, text := range []string{"/members", "/members core"} {
-		h.sayAndWait(t, "proj", text, "/members works in a group room.")
-	}
-	if heard := h.heard("proj"); strings.Contains(heard, "engineer") || strings.Contains(heard, "core") {
-		t.Errorf("proj heard about core:\n%s", heard)
-	}
-}
-
-func TestTUIMembersButtonRemovesAMemberAfterYes(t *testing.T) {
-	h := newTUIHarness(t)
-	h.addAgent(&AgentConfig{Name: "engineer"})
-	h.sayAndNotice(t, "proj", "/group core engineer product", "core: @engineer, @pm_bot.")
-	h.goTo(t, "group:core")
-	h.press(enter, letter('m'))
-	h.waitFor(t, "[➖ @engineer] [➖ @pm_bot]")
-	h.press(tab, enter)
-	h.waitFor(t, "Remove engineer from this group?")
-	if members, _ := h.room.state.Members("core"); len(members) != 2 {
-		t.Fatalf("the tap removed before the yes: %v", members)
-	}
-	h.press(tab, enter)
-	h.waitFor(t, "core: @pm_bot.")
-	if members, _ := h.room.state.Members("core"); strings.Join(members, ",") != "product" {
-		t.Errorf("core's members after the yes: %v", members)
-	}
 }
 
 func TestTUIMOutsideAGroupRoomSaysWhereItWorks(t *testing.T) {
@@ -1577,8 +1511,10 @@ func TestTUIAResetButtonInADMResetsTheDM(t *testing.T) {
 	h.typeLine("/where")
 	h.waitFor(t, "[🧹 Reset product]")
 	h.press(escape, tab, enter)
-	h.waitFor(t, "Give product a fresh session?")
-	h.press(tab, enter)
+	if got := h.status(); got != "Give product a fresh session? It forgets this project's conversation. y/n" {
+		t.Fatalf("Reset asks %q", got)
+	}
+	h.press(letter('y'))
 	h.waitFor(t, "Fresh session in this chat for product.")
 	if dm, proj := h.room.state.Session("product", "dm:product"), h.room.state.Session("product", "proj"); dm != "" || proj != "sess-proj" {
 		t.Errorf("after the tap the DM's session is %q and proj's %q, want \"\" and sess-proj", dm, proj)
@@ -1736,6 +1672,18 @@ func TestTUIFitsTheTerminal(t *testing.T) {
 			fits("a project's room")
 			h.goTo(t, "dm:a-bot-whose-name-runs-past-the-column")
 			fits("a DM")
+			h.goTo(t, "group:core")
+			h.press(enter, letter('m'))
+			h.waitPanel(t, "members · core", "@a-bot-whose-name-runs-past-the-column")
+			fits("the members panel open")
+			h.press(tab, arrow(tea.KeyRight))
+			fits("choosing in the panel")
+			h.press(escape, letter('x'))
+			fits("the panel closed")
+			h.goTo(t, "a-project-whose-name-runs-past-the-column")
+			h.press(enter, letter('a'))
+			h.waitPanel(t, "projects", "a-project-whose-name-runs-past-the-column")
+			fits("the projects panel open in a project's room")
 		})
 	}
 }

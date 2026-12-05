@@ -188,7 +188,9 @@ var commandItem = regexp.MustCompile(`^(#?[0-9]+|[A-Za-z0-9][A-Za-z0-9._-]*#[0-9
 // plan, TRD and TSD, at any stage. One still waiting for approval comes with its buttons, so a
 // card that scrolled away can still be approved. /plans [project] lists the plans waiting for
 // approval. Words after the item are ignored: numbers are the workspace's, not a project's.
-func (r *Room) plansCmd(ctx context.Context, arg string, replyTo int) {
+// In a panel an item's card is no message: neither the transcript nor the announcements count
+// it, so the chat still gets its card when it's announced.
+func (r *Room) plansCmd(ctx context.Context, ans answer, arg string, replyTo int) {
 	first, rest, _ := strings.Cut(arg, " ")
 	detail := first == "detail"
 	usage := "Usage: /plans <id>, e.g. /plans 3. Whole doc: /plans detail <id>"
@@ -201,29 +203,30 @@ func (r *Room) plansCmd(ctx context.Context, arg string, replyTo int) {
 			if _, err := r.cfg.ProjectDir(project); first == "" || err == nil {
 				name := ""
 				if linked, _ := r.ui.Place(replyTo); first != "" || linked != "" {
-					if name, _, _ = r.commandProject(ctx, project, project, replyTo); name == "" {
+					if name, _, _ = r.commandProject(ctx, ans, project, project, replyTo); name == "" {
 						return
 					}
 				}
-				r.waitingPlans(ctx, name, replyTo)
+				r.waitingPlans(ctx, ans, name, replyTo)
 				return
 			}
 		}
 	}
 	if !commandItem.MatchString(first) {
-		r.say(ctx, usage, replyTo)
+		ans.say(ctx, usage, replyTo)
 		return
 	}
 	p, found := r.findPlan(first)
-	if !found {
-		r.say(ctx, "📋 No item "+first+" in the backlog. /todos lists it.", replyTo)
-		return
+	switch {
+	case !found:
+		ans.say(ctx, "📋 No item "+first+" in the backlog. /todos lists it.", replyTo)
+	case detail:
+		r.postPlanDetail(ctx, ans, p.postProject(), p, replyTo)
+	case ans.kind == inPanel:
+		ans.about("plan #"+p.ID, false).post(ctx, r.planCard(p.postProject(), p, replyTo))
+	default:
+		r.postPlan(ctx, p.postProject(), p, replyTo)
 	}
-	if detail {
-		r.postPlanDetail(ctx, p.postProject(), p, replyTo)
-		return
-	}
-	r.postPlan(ctx, p.postProject(), p, replyTo)
 }
 
 // onPlanButton applies a plan decision. Approve removes #awaiting-approval from the item's

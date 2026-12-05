@@ -66,7 +66,7 @@ func formatBacklog(project string, items []Item) string {
 // commandProject picks a workspace command's project: a #project tag anywhere in the message,
 // else the argument, else the project where it was sent (see projectHere).
 // It answers the user itself when there is none.
-func (r *Room) commandProject(ctx context.Context, arg, text string, replyTo int) (name, dir string, ok bool) {
+func (r *Room) commandProject(ctx context.Context, ans answer, arg, text string, replyTo int) (name, dir string, ok bool) {
 	name, _, _ = strings.Cut(arg, " ")
 	if mt := projectTag.FindStringSubmatch(text); mt != nil {
 		name = mt[1]
@@ -75,30 +75,30 @@ func (r *Room) commandProject(ctx context.Context, arg, text string, replyTo int
 		name = r.projectHere(replyTo)
 	}
 	if name == "" {
-		r.say(ctx, r.noProject(), replyTo)
+		ans.say(ctx, r.noProject(), replyTo)
 		return "", "", false
 	}
 	dir, err := r.cfg.ProjectDir(name)
 	if err != nil {
-		r.say(ctx, "❌ "+err.Error(), replyTo)
+		ans.say(ctx, "❌ "+err.Error(), replyTo)
 		return "", "", false
 	}
 	return name, dir, true
 }
 
 // todosCmd answers /todos [project]: that project's items, the topic's project's inside a
-// topic, else every project's.
-func (r *Room) todosCmd(ctx context.Context, arg, text string, replyTo int) {
+// topic, else every project's. A project's backlog is the room's own; the workspace's isn't.
+func (r *Room) todosCmd(ctx context.Context, ans answer, arg, text string, replyTo int) {
 	name := ""
 	if linked, _ := r.ui.Place(replyTo); arg != "" || projectTag.MatchString(text) || linked != "" {
 		var ok bool
-		if name, _, ok = r.commandProject(ctx, arg, text, replyTo); !ok {
+		if name, _, ok = r.commandProject(ctx, ans, arg, text, replyTo); !ok {
 			return
 		}
 	}
 	items, err := r.backlog().ListFor(name)
 	if err != nil {
-		r.say(ctx, "❌ Couldn't read the backlog: "+err.Error(), replyTo)
+		ans.say(ctx, "❌ Couldn't read the backlog: "+err.Error(), replyTo)
 		return
 	}
 	var buttons []Button
@@ -108,7 +108,8 @@ func (r *Room) todosCmd(ctx context.Context, arg, text string, replyTo int) {
 			buttons = append(buttons, t)
 		}
 	}
-	r.sayWith(ctx, formatBacklog(name, items), tapRows(4, buttons...), replyTo)
+	ans = ans.about("todos · "+cmp(name, "workspace"), name != "")
+	ans.sayWith(ctx, formatBacklog(name, items), tapRows(4, buttons...), replyTo)
 }
 
 // firstProject is the project an item's messages go to: its first.

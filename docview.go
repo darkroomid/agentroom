@@ -148,8 +148,9 @@ func docButton(project, id string, d itemDoc, section int) string {
 
 // postPlanDetail sends p's plan, TRD and TSD, each as an HTML file with its sections as
 // buttons. The plan's caption links the PRDs they cite; the last file carries Approve / Change
-// while p awaits approval.
-func (r *Room) postPlanDetail(ctx context.Context, project string, p itemPlan, replyTo int) {
+// while p awaits approval. A panel shows the three docs whole instead, so it needs no files or
+// section buttons.
+func (r *Room) postPlanDetail(ctx context.Context, ans answer, project string, p itemPlan, replyTo int) {
 	type file struct {
 		d        itemDoc
 		path, md string
@@ -159,7 +160,7 @@ func (r *Room) postPlanDetail(ctx context.Context, project string, p itemPlan, r
 	for _, d := range itemDocs {
 		raw, err := os.ReadFile(d.path(p.Doc))
 		if err != nil && d.key == "plan" {
-			r.say(ctx, "Item #"+p.ID+"'s plan "+r.rel(p.Doc)+" is missing.", replyTo)
+			ans.say(ctx, "Item #"+p.ID+"'s plan "+r.rel(p.Doc)+" is missing.", replyTo)
 			return
 		}
 		if err == nil && strings.TrimSpace(string(raw)) != "" {
@@ -168,6 +169,16 @@ func (r *Room) postPlanDetail(ctx context.Context, project string, p itemPlan, r
 		}
 	}
 
+	if ans.kind == inPanel {
+		var b strings.Builder
+		b.WriteString(r.planHead(p, r.rel(p.Doc), all.String()))
+		for _, f := range files {
+			fmt.Fprintf(&b, "\n\n---\n\n%s **%s** · %s\n\n%s", f.d.icon, f.d.label, f.path, strings.TrimSpace(f.md))
+		}
+		ans.about("plan #"+p.ID+" docs", false).post(ctx, Post{As: "product", Project: project, Text: b.String(),
+			Markdown: true, Buttons: planButtons(project, p), ReplyTo: replyTo})
+		return
+	}
 	for i, f := range files {
 		var caption strings.Builder
 		if f.d.key == "plan" {

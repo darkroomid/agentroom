@@ -79,6 +79,22 @@ type Inbound struct {
 // Quote is a message replied to: who wrote it, and which agent that is ("" for a person).
 type Quote struct{ From, Agent, Text string }
 
+// panel is a front end that shows what a command shows (the backlog, a plan, a group's members)
+// beside the rooms, as the terminal does, until the next such answer replaces it. Telegram has
+// none: it posts those answers in the chat.
+type panel interface {
+	Show(ctx context.Context, v view) (int, error)
+}
+
+// view is a command's answer as a panel shows it: its Post under title. cmd, run in the room the
+// Post replies to, shows it again as things stand. A view of that room's own (a group's members,
+// its project's backlog) closes when another room opens; the workspace's stays.
+type view struct {
+	Post
+	title, cmd string
+	own        bool
+}
+
 type Frontend interface {
 	// Run hands each Inbound to in until ctx ends.
 	Run(ctx context.Context, in func(context.Context, Inbound))
