@@ -339,6 +339,14 @@ func (t *tui) answer(text string) {
 	t.notify()
 }
 
+// hush clears the status line when the keys it spoke of stop applying.
+func (t *tui) hush() {
+	t.mu.Lock()
+	t.status = ""
+	t.mu.Unlock()
+	t.notify()
+}
+
 func (t *tui) clear(id int) {
 	t.mu.Lock()
 	if m := t.byID[id]; m != nil {
@@ -585,6 +593,7 @@ func (m *tuiModel) navKey(s string) tea.Cmd {
 		m.move(1)
 	case "enter":
 		m.mode = inRoom
+		m.t.hush()
 	case "q":
 		return m.quit()
 	case "r":
@@ -628,6 +637,7 @@ func (m *tuiModel) roomKey(s string) tea.Cmd {
 		return m.write("/")
 	case "esc":
 		m.mode = navigating
+		m.t.hush()
 	case "q":
 		return m.quit()
 	case "?":
@@ -1338,10 +1348,10 @@ func (m *tuiModel) keys() []tuiKey {
 			keys = append(keys, tuiKey{"o", "open file", 2})
 		}
 		for _, k := range tuiMenu {
-			keys = append(keys, tuiKey{string(k.key), k.label, 2})
+			keys = append(keys, tuiKey{string(k.key), k.label, 1})
 		}
 		return append(keys, tuiKey{"↑↓", "scroll", 3}, tuiKey{"pgup/pgdn", "scroll", 4},
-			tuiKey{"?", "help", 1}, tuiKey{"q", "quit", 1})
+			tuiKey{"?", "help", 2}, tuiKey{"q", "quit", 3})
 	case m.deleting != "":
 		return []tuiKey{{"y", "delete", 0}, {"any other key", "keeps it", 0}}
 	}

@@ -407,6 +407,10 @@ func TestTUIEscGoesBackOneStepAtATime(t *testing.T) {
 	if s := h.waitFor(t, "Press Enter to go into the room first."); strings.Count(h.said("other"), "/where") != 2 {
 		t.Errorf("w in the room list sent /where:\n%s", s)
 	}
+	h.press(enter)
+	if s := h.screen(); strings.Contains(s, "Press Enter to go into the room first.") {
+		t.Errorf("the hint stays once in the room:\n%s", s)
+	}
 	if h.said("proj") != "" {
 		t.Errorf("w sent into another room:\n%s", h.said("proj"))
 	}
@@ -1337,7 +1341,7 @@ func TestTUIKeyBarDropsTheLeastUsefulKeysWhenNarrow(t *testing.T) {
 	if got, want := bar(160), shown(room, "pgup/pgdn scroll"); got != want {
 		t.Errorf("a room's key bar at 160 columns:\n got %q\nwant %q", got, want)
 	}
-	if got, want := bar(100), shown(room, "pgup/pgdn scroll", "↑↓ scroll", "c PRDs", "w where", "a projects"); got != want {
+	if got, want := bar(100), shown(room, "pgup/pgdn scroll", "↑↓ scroll", "q quit", "? help", "o open file"); got != want {
 		t.Errorf("a room's key bar at 100 columns:\n got %q\nwant %q", got, want)
 	}
 }
