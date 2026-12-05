@@ -392,7 +392,7 @@ func (t *tui) look(pane string, n int) {
 // The screen.
 
 const (
-	sidebarWidth = 24
+	sidebarWidth = 30  // the room list's boxes, borders included
 	paneKeep     = 500 // a pane draws its newest this many messages, as the transcript keeps 500 lines
 	navHint      = "Enter to write here, ? for keys"
 )
@@ -740,9 +740,18 @@ func (m *tuiModel) openFile() {
 	m.t.answer("The file is at " + file)
 }
 
+// The screen, top to bottom: the title bar, the boxes, the key bar. On the right the room's box
+// holds its header (two lines and a rule) above its messages; below it come the status line
+// and the input's box.
+const (
+	bars      = 2 // the title bar and the key bar
+	chatHead  = 3 // the room's name, where it works, a rule
+	inputRows = 4 // the status line and the input's box
+)
+
 func (m *tuiModel) layout() {
-	m.view.Width = max(20, m.w-sidebarWidth-1)
-	m.view.Height = max(3, m.h-4) // header, status, input, key bar
+	m.view.Width = max(20, m.w-sidebarWidth-4) // the box's borders and a space each side
+	m.view.Height = max(3, m.h-bars-inputRows-2-chatHead)
 	m.input.Width = m.view.Width - 3
 }
 
@@ -823,7 +832,7 @@ func (m *tuiModel) content() string {
 			m.cache[msg.id] = c
 		}
 		if f := msg.id == focus; c.full == "" || c.focused != f || c.buttons != len(msg.buttons) {
-			c.full, c.focused, c.buttons = drawMsg(msg, c.body, f), f, len(msg.buttons)
+			c.full, c.focused, c.buttons = drawMsg(msg, c.body, f, w), f, len(msg.buttons)
 		}
 		b.WriteString(c.full)
 	}
@@ -841,15 +850,28 @@ type tuiBlock struct {
 	buttons    int
 }
 
-func drawMsg(msg tuiMsg, body string, focused bool) string {
-	s := colorOf(msg.from).Render(msg.from) + " " + dim.Render(msg.at.Format("15:04")) + "\n" + body + "\n"
+func drawMsg(msg tuiMsg, body string, focused bool, w int) string {
+	s := colorOf(msg.from).Render("● "+msg.from) + " " + dim.Render(msg.at.Format("15:04")) + "\n" + body + "\n"
 	if msg.file != "" {
-		s += dim.Render("📎 "+msg.file+"  (o in the room list opens the newest)") + "\n"
+		s += dim.Render(wrapPath("📎 "+msg.file, w)) + "\n" + dim.Width(w).Render("o in the room list opens the newest") + "\n"
 	}
 	if len(msg.buttons) > 0 {
 		s += buttonLine(msg.buttons, focused) + "\n"
 	}
 	return s + "\n"
+}
+
+// wrapPath breaks path after a "/" wherever it would pass w, so a file's name stays whole.
+func wrapPath(path string, w int) string {
+	var lines []string
+	line := ""
+	for _, part := range strings.SplitAfter(path, "/") {
+		if line != "" && lipgloss.Width(line+part) > w {
+			lines, line = append(lines, line), ""
+		}
+		line += part
+	}
+	return strings.Join(append(lines, line), "\n")
 }
 
 func (m *tuiModel) body(msg tuiMsg, w int) string {
@@ -886,26 +908,104 @@ func buttonLine(kb [][]Button, focused bool) string {
 }
 
 func (m *tuiModel) View() string {
-	return lipgloss.JoinHorizontal(lipgloss.Top, m.sidebar(), " ", m.main())
+	if m.w <= 0 || m.h <= 0 {
+		return ""
+	}
+	rows := m.rows()
+	body := max(1, m.h-bars)
+	left, right := m.sidebar(rows, body), m.main(m.w-sidebarWidth, body)
+	lines := make([]string, 0, m.h)
+	lines = append(lines, ansi.Truncate(m.titleBar(rows), m.w, "…"))
+	for i := range body {
+		lines = append(lines, left[i]+right[i])
+	}
+	return strings.Join(append(lines, ansi.Truncate(dim.Render(m.keyBar()), m.w, "…")), "\n")
 }
 
-func (m *tuiModel) sidebar() string {
-	rows, now := m.rows(), time.Now()
-	var lines []string
-	for i, title := range []string{"BOTS", "GROUPS", "PROJECTS"} {
-		if i > 0 {
-			lines = append(lines, "")
-		}
-		lines = append(lines, dim.Render(title))
-		if i == 1 && len(rows[i]) == 0 {
-			lines = append(lines, dim.Render("  n: new group"))
-		}
-		for _, r := range rows[i] {
-			lines = append(lines, r.draw(sidebarWidth, r.key == m.pane, now))
+var (
+	brand  = fg("212").Bold(true)
+	border = fg("240")
+	focus  = fg("212")
+)
+
+// titleBar is the app's name and live counts, then the open room.
+func (m *tuiModel) titleBar(rows [3][]tuiRow) string {
+	waiting, unread := 0, 0
+	for _, section := range rows {
+		for _, r := range section {
+			if r.state == roomWaiting {
+				waiting++
+			}
+			unread += r.unread
 		}
 	}
-	return lipgloss.NewStyle().Width(sidebarWidth).Height(max(1, m.h)).MaxHeight(max(1, m.h)).
-		Render(strings.Join(lines, "\n"))
+	return brand.Render("agentroom") + fmt.Sprintf("  bots %d · working %d · waiting %d · unread %d  │  %s",
+		len(m.t.cfg.Agents), len(m.snap.working), waiting, unread, parseChat(m.pane).Name)
+}
+
+// sidebar is the room list, h lines: a box per section, BOTS and GROUPS as tall as their rooms
+// and PROJECTS the rest. A section with more rooms than its box shows the open one.
+func (m *tuiModel) sidebar(rows [3][]tuiRow, h int) []string {
+	heights, now := sectionHeights([3]int{len(rows[0]), len(rows[1]), len(rows[2])}, h), time.Now()
+	var out []string
+	for i, title := range []string{"BOTS", "GROUPS", "PROJECTS"} {
+		var lines []string
+		if i == 1 && len(rows[i]) == 0 {
+			lines = append(lines, dim.Render(" n: new group"))
+		}
+		shown, from := heights[i]-2, 0
+		if sel := slices.IndexFunc(rows[i], func(r tuiRow) bool { return r.key == m.pane }); sel >= shown {
+			from = min(sel-shown+1, len(rows[i])-shown)
+		}
+		for _, r := range rows[i][from:min(len(rows[i]), from+shown)] {
+			lines = append(lines, r.draw(sidebarWidth-2, r.key == m.pane, now))
+		}
+		out = append(out, box(title, lines, sidebarWidth, heights[i], border)...)
+	}
+	for len(out) < h {
+		out = append(out, strings.Repeat(" ", sidebarWidth))
+	}
+	return out[:h]
+}
+
+// sectionHeights splits h lines among the room list's boxes, whose sections hold n rooms:
+// each box as tall as its rooms, at least one, the tallest giving way first when they don't
+// fit, and PROJECTS taking what's left.
+func sectionHeights(n [3]int, h int) [3]int {
+	rows := [3]int{max(1, n[0]), max(1, n[1]), max(1, n[2])}
+	for avail := h - 6; rows[0]+rows[1]+rows[2] > avail; {
+		i := 0
+		for j := range rows {
+			if rows[j] > rows[i] {
+				i = j
+			}
+		}
+		if rows[i] == 1 {
+			break
+		}
+		rows[i]--
+	}
+	rows[2] = max(1, h-6-rows[0]-rows[1])
+	return [3]int{rows[0] + 2, rows[1] + 2, rows[2] + 2}
+}
+
+// box draws lines in a rounded box w wide and h tall, its title set into the top border. A line
+// too wide is cut, and missing lines are blank.
+func box(title string, lines []string, w, h int, edge lipgloss.Style) []string {
+	in := max(0, w-2)
+	if title != "" {
+		title = " " + ansi.Truncate(title, max(0, in-2), "…") + " "
+	}
+	out := []string{edge.Render("╭") + fg("244").Render(title) + edge.Render(strings.Repeat("─", in-lipgloss.Width(title))+"╮")}
+	side := edge.Render("│")
+	for i := range max(0, h-2) {
+		line := ""
+		if i < len(lines) {
+			line = ansi.Truncate(lines[i], in, "")
+		}
+		out = append(out, side+line+strings.Repeat(" ", in-lipgloss.Width(line))+side)
+	}
+	return append(out, edge.Render("╰"+strings.Repeat("─", in)+"╯"))
 }
 
 // roomState is what a room's row says at a glance. A room shows the most urgent state that
@@ -1034,8 +1134,9 @@ func (r tuiRow) draw(w int, selected bool, now time.Time) string {
 	return " " + roomLooks[r.state].style.Render(glyph) + " " + text.Render(name) + tail + col.Render(right)
 }
 
-// header names the open room, says what it is, and where its agents work.
-func (m *tuiModel) header() string {
+// header is the open room's name and, to draw dim under it, what it is and where its agents
+// work.
+func (m *tuiModel) header() (string, string) {
 	c := parseChat(m.pane)
 	what, project := "project", c.Name
 	switch c.Kind {
@@ -1049,7 +1150,7 @@ func (m *tuiModel) header() string {
 		}
 		what, project = "group: "+who, m.t.state.RoomProject(m.pane)
 	}
-	return bold.Render(c.Name) + dim.Render("  · "+what+" · works in "+cmp(project, "the workspace"))
+	return c.Name, what + " · works in " + cmp(project, "the workspace")
 }
 
 // keyBar is the keys that work now.
@@ -1068,7 +1169,8 @@ func (m *tuiModel) keyBar() string {
 	return "↑↓ move · enter type · n new group · r refresh · ? help · q quit"
 }
 
-func (m *tuiModel) main() string {
+// main is the open room's box, the status line and the input's box, w wide and h tall.
+func (m *tuiModel) main(w, h int) []string {
 	status := dim.Render(m.snap.status)
 	if _, handles, first := m.mention(); m.input.Focused() && len(handles) > 0 {
 		status = m.mentionList(handles, first)
@@ -1083,7 +1185,19 @@ func (m *tuiModel) main() string {
 		sort.Strings(w)
 		status = dim.Render(strings.Join(w, " · "))
 	}
-	fit := lipgloss.NewStyle().MaxWidth(m.view.Width)
-	return lipgloss.JoinVertical(lipgloss.Left, fit.Render(m.header()), m.view.View(), fit.Render(status),
-		fit.Render(m.input.View()), fit.Render(dim.Render(m.keyBar())))
+	name, place := m.header()
+	lines := []string{" " + bold.Render(name), " " + dim.Render(place), ""}
+	for _, l := range strings.Split(m.view.View(), "\n") {
+		lines = append(lines, " "+l)
+	}
+	out := box(parseChat(m.pane).Name, lines, w, max(3, h-inputRows), border)
+	if len(out) > chatHead+1 {
+		out[chatHead] = border.Render("├" + strings.Repeat("─", w-2) + "┤")
+	}
+	edge := border
+	if m.input.Focused() {
+		edge = focus
+	}
+	out = append(out, ansi.Truncate(" "+status, w, "")+strings.Repeat(" ", max(0, w-1-lipgloss.Width(status))))
+	return append(out, box("", []string{" " + m.input.View()}, w, 3, edge)...)
 }

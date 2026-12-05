@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -92,7 +93,7 @@ func (h *tuiHarness) rows() map[string]listRow {
 func listRows(screen string) map[string]listRow {
 	out := map[string]listRow{}
 	for _, l := range strings.Split(screen, "\n") {
-		raw := ansi.Cut(l, 0, sidebarWidth)
+		raw := ansi.Cut(l, 1, sidebarWidth-1) // inside its box
 		plain := ansi.Strip(raw)
 		w := lipgloss.Width(plain)
 		r := listRow{glyph: ansi.Cut(plain, 1, 2), raw: raw,
@@ -117,6 +118,20 @@ func (h *tuiHarness) row(t *testing.T, name string) listRow {
 		t.Fatalf("no row %q in the room list:\n%s", name, h.screen())
 	}
 	return r
+}
+
+// header is the open room's header: its name, then where it works, as "name · place".
+func (h *tuiHarness) header() string {
+	lines := strings.Split(h.screen(), "\n")
+	in := func(l string) string { return strings.TrimSpace(ansi.Cut(l, sidebarWidth+1, h.m.w-1)) }
+	return in(lines[2]) + " · " + in(lines[3])
+}
+
+// waitHeader fails unless the open room's header starts with want within 5s.
+func (h *tuiHarness) waitHeader(t *testing.T, want string) string {
+	t.Helper()
+	waitFor(t, "a header "+want, func() bool { return strings.HasPrefix(h.header(), want) })
+	return h.screen()
 }
 
 // waitFor fails unless the screen shows want within 5s.
@@ -563,7 +578,7 @@ func TestTUIADMReachesOnlyItsAgent(t *testing.T) {
 	h.goTo(t, "dm:engineer")
 	h.typeLine("@pm_bot are you there?")
 	s := h.waitFor(t, "eng in the workspace")
-	if !strings.Contains(s, "engineer  · private chat · works in the workspace") {
+	if !strings.HasPrefix(h.header(), "engineer · private chat · works in the workspace") {
 		t.Errorf("the DM's header:\n%s", s)
 	}
 	if n := len(h.turns()); n != 1 || !strings.Contains(h.file("env"), "AGENTROOM_AGENT=engineer") {
@@ -584,7 +599,7 @@ func TestTUIMakesAGroupAndInvitesToIt(t *testing.T) {
 		t.Fatalf("n starts the line with %q", v)
 	}
 	h.press(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("core")}, enter, escape)
-	h.waitFor(t, "core  · group: nobody yet · works in the workspace")
+	h.waitHeader(t, "core · group: nobody yet · works in the workspace")
 	if s := h.screen(); !h.listed("core") || strings.Contains(s, "n: new group") {
 		t.Errorf("the new group in the list:\n%s", s)
 	}
@@ -602,9 +617,9 @@ func TestTUIDeletesAGroupOnlyWhenYouSayYes(t *testing.T) {
 	h := newTUIHarness(t)
 	h.addAgent(&AgentConfig{Name: "engineer"})
 	h.typeLine("/group core engineer")
-	h.waitFor(t, "core  · group: engineer") // each command runs on its own; the later one must open last
+	h.waitHeader(t, "core · group: engineer") // each command runs on its own; the later one must open last
 	h.typeLine("/group crew engineer")
-	h.waitFor(t, "crew  · group: engineer")
+	h.waitHeader(t, "crew · group: engineer")
 	h.press(escape)
 	h.goTo(t, "group:core")
 	h.typeLine("an old word")
@@ -620,11 +635,11 @@ func TestTUIDeletesAGroupOnlyWhenYouSayYes(t *testing.T) {
 	h.press(letter('d'), letter('y'))
 	waitFor(t, "core to go", func() bool { _, ok := h.room.state.Members("core"); return !ok })
 	s := h.waitFor(t, "Deleted the group core")
-	if h.listed("core") || !strings.Contains(s, "crew  · group: engineer") {
+	if h.listed("core") || !strings.HasPrefix(h.header(), "crew · group: engineer") {
 		t.Errorf("after y, the next group down should be open:\n%s", s)
 	}
 	h.typeLine("/group core engineer")
-	if s := h.waitFor(t, "core  · group: engineer"); strings.Contains(s, "an old word") {
+	if s := h.waitHeader(t, "core · group: engineer"); strings.Contains(s, "an old word") {
 		t.Errorf("the new core shows the old one's messages:\n%s", s)
 	}
 	h.press(escape)
@@ -639,7 +654,7 @@ func TestTUIRenamesAGroupWithE(t *testing.T) {
 	h := newTUIHarness(t)
 	h.addAgent(&AgentConfig{Name: "engineer"})
 	h.typeLine("/group core engineer")
-	h.waitFor(t, "core  · group: engineer")
+	h.waitHeader(t, "core · group: engineer")
 	h.typeLine("kept across the rename")
 	h.waitFor(t, "on it")
 	h.press(escape, letter('e'))
@@ -648,7 +663,7 @@ func TestTUIRenamesAGroupWithE(t *testing.T) {
 	}
 	h.press(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("crew")}, enter)
 	s := h.waitFor(t, "core is crew now")
-	if !strings.Contains(s, "crew  · group: engineer") || !strings.Contains(s, "kept across the rename") || h.listed("core") {
+	if !strings.HasPrefix(h.header(), "crew · group: engineer") || !strings.Contains(s, "kept across the rename") || h.listed("core") {
 		t.Errorf("after the rename:\n%s", s)
 	}
 }
@@ -656,7 +671,7 @@ func TestTUIRenamesAGroupWithE(t *testing.T) {
 func TestTUIDotsShowWhileAnAgentWorks(t *testing.T) {
 	h := newTUIHarness(t)
 	h.typeLine("/group core product")
-	h.waitFor(t, "core  · group: product")
+	h.waitHeader(t, "core · group: product")
 	h.setMode("wait")
 	h.typeLine("take your time")
 	waitFor(t, "the turn to start", func() bool { return h.file("cwd") != "" })
@@ -704,7 +719,7 @@ func TestTUIAtListsAGroupsMembersFirstAndEscClosesIt(t *testing.T) {
 	h.addAgent(&AgentConfig{Name: "engineer"})
 	h.addAgent(&AgentConfig{Name: "qa"})
 	h.typeLine("/group core qa")
-	h.waitFor(t, "core  · group: qa")
+	h.waitHeader(t, "core · group: qa")
 	h.write("@")
 	s := h.screen()
 	if i, j, k := strings.Index(s, "@qa"), strings.Index(s, "@engineer"), strings.Index(s, "@pm_bot"); i < 0 || j < i || k < j {
@@ -888,16 +903,16 @@ func TestTUIHeaderSaysWhereTheRoomWorks(t *testing.T) {
 	h := newTUIHarness(t)
 	h.room.state.SetActive("other")
 	h.goTo(t, "proj")
-	if s := h.screen(); !strings.Contains(s, "proj  · project · works in proj") || strings.Contains(s, "active project") {
+	if s := h.screen(); h.header() != "proj · project · works in proj" || strings.Contains(s, "active project") {
 		t.Errorf("proj's header:\n%s", s)
 	}
 	h.press(escape)
 	h.goTo(t, "dm:product")
-	h.waitFor(t, "product  · private chat · works in the workspace")
+	h.waitHeader(t, "product · private chat · works in the workspace")
 	h.typeLine("/use proj")
-	h.waitFor(t, "product  · private chat · works in proj")
+	h.waitHeader(t, "product · private chat · works in proj")
 	h.typeLine("/use")
-	h.waitFor(t, "product  · private chat · works in the workspace")
+	h.waitHeader(t, "product · private chat · works in the workspace")
 }
 
 func TestTUIAResetButtonInADMResetsTheDM(t *testing.T) {
@@ -922,7 +937,7 @@ func TestTUINewOpensTheNewProjectsRoom(t *testing.T) {
 	h := newTUIHarness(t)
 	h.goTo(t, "dm:product")
 	h.typeLine("/new fresh")
-	s := h.waitFor(t, "fresh  · project · works in fresh")
+	s := h.waitHeader(t, "fresh · project · works in fresh")
 	if !strings.Contains(s, "Created fresh (git init). Its backlog is the workspace's.") || strings.Contains(s, "switched") {
 		t.Errorf("fresh's room after /new:\n%s", s)
 	}
@@ -989,5 +1004,51 @@ func TestTUIARowsRightColumnHoldsItsCountElseItsAge(t *testing.T) {
 	h.ui.Post(context.Background(), Post{As: "qa", Project: "other", Text: "news"})
 	if r := h.row(t, "other"); r.col != "1" {
 		t.Errorf("a new message in other: its column is %q, want the count 1", r.col)
+	}
+}
+
+func TestTUIFitsTheTerminal(t *testing.T) {
+	for _, size := range [][2]int{{100, 30}, {160, 50}} {
+		t.Run(fmt.Sprintf("%dx%d", size[0], size[1]), func(t *testing.T) {
+			inColour(t)
+			h := newTUIHarness(t)
+			ctx := context.Background()
+			for _, name := range []string{"engineer", "qa", "a-bot-whose-name-runs-past-the-column"} {
+				h.addAgent(&AgentConfig{Name: name})
+			}
+			os.Mkdir(filepath.Join(h.room.cfg.WorkspaceRoot, "a-project-whose-name-runs-past-the-column"), 0o755)
+			h.typeLine("/group core engineer qa a-bot-whose-name-runs-past-the-column")
+			h.waitFor(t, "core: a-bot-whose-name-runs-past-the-column, engineer, qa.")
+			h.ui.Post(ctx, Post{As: "engineer", Project: "group:core", Markdown: true,
+				Text: "A plan:\n\n| step | what |\n|---|---|\n| 1 | " + strings.Repeat("a long cell ", 20) + "|\n\n`" + strings.Repeat("x", 300) + "`"})
+			h.ui.Post(ctx, Post{As: "qa", Project: "group:core", Text: "Merge?", Buttons: [][]Button{{{Label: "✅ Approve", Data: "x:proj:1"}, {Label: "❌ Reject", Data: "x:proj:2"}}}})
+			h.ui.File(ctx, Post{As: "product", Project: "group:core", Text: "📄 the plan"}, "0001-"+strings.Repeat("long-", 30)+".html", nil)
+			stop := h.ui.Typing(ctx, "engineer", h.ui.add(&tuiMsg{pane: "group:core", from: "@me", text: "go"}))
+			defer stop()
+			h.m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+			fits := func(when string) {
+				t.Helper()
+				h.m.refresh()
+				lines := strings.Split(h.m.View(), "\n")
+				if len(lines) != size[1] {
+					t.Errorf("%s: %d lines on a %d-line terminal", when, len(lines), size[1])
+				}
+				for i, l := range lines {
+					w := lipgloss.Width(ansi.Strip(l))
+					if w > size[0] || (i > 0 && i < len(lines)-1 && w != size[0]) {
+						t.Errorf("%s: line %d is %d wide on a %d-wide terminal: %q", when, i, w, size[0], ansi.Strip(l))
+					}
+				}
+			}
+			fits("a group with a turn running")
+			h.press(enter)
+			h.write("ask @")
+			fits("the @ list open")
+			h.press(escape, escape)
+			h.goTo(t, "a-project-whose-name-runs-past-the-column")
+			fits("a project's room")
+			h.goTo(t, "dm:a-bot-whose-name-runs-past-the-column")
+			fits("a DM")
+		})
 	}
 }
