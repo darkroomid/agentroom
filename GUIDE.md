@@ -931,8 +931,9 @@ The room list has a box for each of its three sections:
 - **BOTS** holds a private chat with each agent. Only that agent answers there, and it hands
   off to nobody.
 - **GROUPS** holds the groups you make. Only a group's members answer there and take
-  handoffs. The member you mention answers. Otherwise `default_agent` answers if it is a
-  member, else the first member.
+  handoffs. As in a project's room, the member you mention answers, or `default_agent` if it
+  is a member. A message that names no member gets no answer; it is just said to the room,
+  and the next member you ask reads it.
 - **PROJECTS** holds a room per project. A project's room works like a topic in a group with
   Topics on. A message you type there is about that project, and so is a command such as
   `/todos` or `/noodle`. A `#project` tag moves one message to another project.

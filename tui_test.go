@@ -710,9 +710,16 @@ func TestAGroupAnswersFromItsMembersOnly(t *testing.T) {
 	h.sayAndWait(t, "group:core", "/invite engineer nobody", "No agent nobody")
 	h.sayAndWait(t, "group:core", "/invite engineer", "core: @engineer.")
 
-	h.sayAndWait(t, "group:core", "@pm_bot are you there?", "engineer: @qa can you check?")
-	if env := h.file("env"); !strings.Contains(env, "AGENTROOM_AGENT=engineer") {
-		t.Errorf("a mention of a non-member went to:\n%s", env)
+	// Like a project's room: a message that names no member is just said to the room.
+	h.ui.say("group:core", "@pm_bot are you there?")
+	h.ui.say("group:core", "morning all")
+	time.Sleep(300 * time.Millisecond) // a turn would have started
+	if n := len(h.turns()); n != 0 {
+		t.Fatalf("%d turns for messages that name no member", n)
+	}
+	h.sayAndWait(t, "group:core", "@engineer status?", "engineer: @qa can you check?")
+	if turn := h.turns()[0]; !strings.Contains(turn, "morning all") {
+		t.Errorf("the engineer's turn didn't get the earlier messages:\n%s", turn)
 	}
 	time.Sleep(300 * time.Millisecond) // a handoff to qa, who isn't a member, would have started
 	if n := len(h.turns()); n != 1 {
@@ -856,7 +863,7 @@ func TestRenamingAGroupKeepsItsConversation(t *testing.T) {
 		t.Errorf("core is still a group: %v", h.room.state.GroupNames())
 	}
 
-	h.sayAndWait(t, "group:crew", "carry on", "engineer: on it")
+	h.sayAndWait(t, "group:crew", "@engineer carry on", "engineer: on it")
 	resumes := strings.Fields(h.file("resumes"))
 	if len(resumes) != 1 || resumes[0] != "sess-core" || !strings.Contains(h.turns()[0], "said before the rename") {
 		t.Errorf("the turn after the rename resumed %v with:\n%s", resumes, h.turns()[0])
@@ -868,7 +875,7 @@ func TestDeletingAGroupForgetsIt(t *testing.T) {
 	h.addAgent(&AgentConfig{Name: "engineer"})
 	h.ui.say("proj", "/group core engineer")
 	h.waitIn(t, "group:core", "core: @engineer.")
-	h.sayAndWait(t, "group:core", "remember the cache", "engineer: on it")
+	h.sayAndWait(t, "group:core", "@engineer remember the cache", "engineer: on it")
 	waitFor(t, "engineer's turn to end", func() bool { return h.room.working("group:core") == "" }) // the answer shows before the turn ends
 	h.sayAndWait(t, "proj", "/ungroup core", "Deleted the group core")
 	if _, ok := h.room.state.Members("core"); ok || h.said("group:core") != "" ||
@@ -884,7 +891,7 @@ func TestDeletingAGroupForgetsIt(t *testing.T) {
 
 	h.ui.say("proj", "/group core engineer")
 	h.waitIn(t, "group:core", "core: @engineer.")
-	h.sayAndWait(t, "group:core", "fresh start", "engineer: on it")
+	h.sayAndWait(t, "group:core", "@engineer fresh start", "engineer: on it")
 	if turns := h.turns(); strings.Contains(turns[len(turns)-1], "remember the cache") {
 		t.Errorf("the new core remembers the old one:\n%s", turns[len(turns)-1])
 	}
@@ -896,7 +903,7 @@ func TestAGroupStaysWhileAnAgentWorksInIt(t *testing.T) {
 	h.ui.say("proj", "/group core engineer")
 	h.waitIn(t, "group:core", "core: @engineer.")
 	h.setMode("wait")
-	h.ui.say("group:core", "a long job")
+	h.ui.say("group:core", "@engineer a long job")
 	waitFor(t, "the turn to start", func() bool { return h.file("cwd") != "" })
 	h.sayAndWait(t, "proj", "/ungroup core", "An agent is still working in core, try again when it's done")
 	h.sayAndWait(t, "proj", "/rename core crew", "An agent is still working in core")
@@ -950,7 +957,7 @@ func TestTUIMakesAGroupAndInvitesToIt(t *testing.T) {
 	}
 	h.press(enter)
 	h.waitFor(t, "group: engineer · works in the workspace")
-	h.typeLine("hello team")
+	h.typeLine("@engineer hello team")
 	h.waitFor(t, "engineer here")
 }
 
@@ -1059,7 +1066,7 @@ func TestTUIDeletesAGroupOnlyWhenYouSayYes(t *testing.T) {
 	h.waitHeader(t, "crew · group: engineer")
 	h.press(escape)
 	h.goTo(t, "group:core")
-	h.typeLine("an old word")
+	h.typeLine("@engineer an old word")
 	h.waitFor(t, "on it") // its answer
 	h.press(escape, escape, letter('d'))
 	if s := h.screen(); !strings.Contains(s, "Delete group core? y/n") {
@@ -1092,7 +1099,7 @@ func TestTUIRenamesAGroupWithE(t *testing.T) {
 	h.addAgent(&AgentConfig{Name: "engineer"})
 	h.typeLine("/group core engineer")
 	h.waitHeader(t, "core · group: engineer")
-	h.typeLine("kept across the rename")
+	h.typeLine("@engineer kept across the rename")
 	h.waitFor(t, "on it")
 	h.press(escape, escape, letter('e'))
 	if s := h.screen(); h.m.input.Value() != "" || !strings.Contains(s, "rename core › new name") {
@@ -1110,7 +1117,7 @@ func TestTUIDotsShowWhileAnAgentWorks(t *testing.T) {
 	h.typeLine("/group core product")
 	h.waitHeader(t, "core · group: product")
 	h.setMode("wait")
-	h.typeLine("take your time")
+	h.typeLine("@pm_bot take your time")
 	waitFor(t, "the turn to start", func() bool { return h.file("cwd") != "" })
 	for _, name := range []string{"product", "core"} {
 		if r := h.row(t, name); !working(r) {
@@ -1322,7 +1329,7 @@ func TestAGroupKeepsItsProjectWhenRenamedAndLosesItWhenDeleted(t *testing.T) {
 	h.sayAndWait(t, "group:core", "/use other", "This chat works in other now.")
 	h.ui.say("group:core", "/rename core crew")
 	h.waitIn(t, "group:crew", "core is crew now")
-	h.ask(t, "group:crew", "after the rename")
+	h.ask(t, "group:crew", "@engineer after the rename")
 	if cwd := strings.TrimSpace(h.file("cwd")); cwd != filepath.Join(root, "other") {
 		t.Errorf("the renamed group's turn ran in %s, want other", cwd)
 	}
@@ -1330,7 +1337,7 @@ func TestAGroupKeepsItsProjectWhenRenamedAndLosesItWhenDeleted(t *testing.T) {
 	h.sayAndWait(t, "proj", "/ungroup crew", "Deleted the group crew")
 	h.ui.say("proj", "/group crew engineer")
 	h.waitIn(t, "group:crew", "crew: @engineer.")
-	h.ask(t, "group:crew", "a new crew")
+	h.ask(t, "group:crew", "@engineer a new crew")
 	if cwd := strings.TrimSpace(h.file("cwd")); cwd != root {
 		t.Errorf("a new group by a deleted one's name ran in %s, want the workspace", cwd)
 	}
