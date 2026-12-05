@@ -17,7 +17,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/charmbracelet/bubbles/textinput"
+	binding "github.com/charmbracelet/bubbles/key"
+	"github.com/charmbracelet/bubbles/textarea"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/glamour"
@@ -634,10 +635,10 @@ type tuiModel struct {
 	prompt    tuiPrompt      // the command the input line finishes, while typing
 	back      tuiMode        // where Esc goes from the input line
 	view      viewport.Model
-	side      viewport.Model  // the panel's answer
-	sideOf    [2]int          // the panel answer side holds, and its width
-	sideTitle string          // the title of the panel side holds
-	input     textinput.Model // focused while typing
+	side      viewport.Model // the panel's answer
+	sideOf    [2]int         // the panel answer side holds, and its width
+	sideTitle string         // the title of the panel side holds
+	input     textarea.Model // focused while typing
 	w, h      int
 	snap      tuiSnapshot
 	cache     map[int]*tuiBlock // message ID -> how it's drawn, at width cacheW
@@ -647,10 +648,21 @@ type tuiModel struct {
 }
 
 func newTUIModel(t *tui) *tuiModel {
-	m := &tuiModel{t: t, view: viewport.New(80, 20), side: viewport.New(0, 0), input: textinput.New(),
+	m := &tuiModel{t: t, view: viewport.New(80, 20), side: viewport.New(0, 0), input: newInput(),
 		cache: map[int]*tuiBlock{}, renderers: map[int]*glamour.TermRenderer{}}
 	m.refresh()
 	return m
+}
+
+// newInput is the input line: as many lines as the message has, a new one with ctrl+j or
+// alt+enter. Terminals send shift+enter and ctrl+enter as a plain Enter, which sends.
+func newInput() textarea.Model {
+	in := textarea.New()
+	in.ShowLineNumbers, in.MaxHeight, in.CharLimit = false, 0, 0
+	in.FocusedStyle.CursorLine, in.BlurredStyle.CursorLine = lipgloss.NewStyle(), lipgloss.NewStyle()
+	in.KeyMap.InsertNewline = binding.NewBinding(binding.WithKeys("ctrl+j", "alt+enter"))
+	in.SetHeight(1)
+	return in
 }
 
 func (m *tuiModel) Init() tea.Cmd { return tea.Batch(m.waitDirty(), tick(false)) }
@@ -961,7 +973,7 @@ func menuCmd(s string) string {
 // come first, the rest after them. In a prompt the list is its own, all first; once the line
 // names an agent, it opens again only as the next word starts.
 func (m *tuiModel) mention() (at int, handles []string, first int) {
-	line, pos := []rune(m.input.Value()), m.input.Position()
+	line, pos := m.cursorLine()
 	at = pos
 	for at > 0 && !unicode.IsSpace(line[at-1]) {
 		at--
@@ -1002,9 +1014,18 @@ func (m *tuiModel) mention() (at int, handles []string, first int) {
 
 // complete puts "@handle " in place of the @ being written at the cursor, which starts at at.
 func (m *tuiModel) complete(at int, handle string) {
-	line, pos := []rune(m.input.Value()), m.input.Position()
-	m.input.SetValue(string(line[:at]) + "@" + handle + " " + string(line[pos:]))
-	m.input.SetCursor(at + len([]rune(handle)) + 2)
+	_, pos := m.cursorLine()
+	for range pos - at {
+		m.input, _ = m.input.Update(tea.KeyMsg{Type: tea.KeyBackspace})
+	}
+	m.input.InsertString("@" + handle + " ")
+}
+
+// cursorLine is the input's line the cursor is on, and the cursor's place in it.
+func (m *tuiModel) cursorLine() ([]rune, int) {
+	line := []rune(strings.Split(m.input.Value(), "\n")[m.input.Line()])
+	li := m.input.LineInfo()
+	return line, min(len(line), li.StartColumn+li.ColumnOffset)
 }
 
 // mentionList draws the @ list: the highlighted agent reversed, agents outside the group dim.
@@ -1235,10 +1256,35 @@ func (m *tuiModel) openFile() {
 // holds its header (three lines and a rule) above its messages; below it come the status line
 // and the input's box.
 const (
-	bars      = 2 // the title bar and the key bar
-	chatHead  = 4 // the room's name, where it works, whether Noodle runs there, a rule
-	inputRows = 4 // the status line and the input's box
+	bars     = 2 // the title bar and the key bar
+	chatHead = 4 // the room's name, where it works, whether Noodle runs there, a rule
+	inputMax = 6 // the input line's most rows; a longer message scrolls in it
 )
+
+// inputRows are the status line and the input's box, as tall as its text.
+func (m *tuiModel) inputRows() int { return 3 + m.input.Height() }
+
+// sizeInput fits the input line to a column w wide: its prompt, and a row for each line of its
+// text and each time one wraps, up to inputMax.
+func (m *tuiModel) sizeInput(w int) {
+	prompt, hint := "› ", placeholders[m.mode]
+	if m.prompt.cmd != "" {
+		prompt, hint = m.prompt.label+" › ", m.prompt.hint
+	}
+	m.input.Placeholder = hint
+	m.input.SetPromptFunc(lipgloss.Width(prompt), func(i int) string {
+		if i == 0 {
+			return prompt
+		}
+		return ""
+	})
+	m.input.SetWidth(max(1, w-4))
+	rows := 0
+	for _, l := range strings.Split(m.input.Value(), "\n") {
+		rows += lipgloss.Width(l)/max(1, m.input.Width()) + 1
+	}
+	m.input.SetHeight(min(rows, inputMax))
+}
 
 // panelFrom is how wide a terminal shows the panel beside the room's box. On a narrower one the
 // panel takes the box's place.
@@ -1261,11 +1307,16 @@ func (m *tuiModel) layout() {
 		return
 	}
 	pw := m.panelWidth()
+	m.sizeInput(m.w - sidebarWidth - pw)
+	atBottom := m.view.AtBottom()
 	m.view.Width = max(20, m.w-sidebarWidth-pw-4) // the box's borders and a space each side
-	m.view.Height = max(3, m.h-bars-inputRows-2-chatHead)
+	m.view.Height = max(3, m.h-bars-m.inputRows()-2-chatHead)
+	if atBottom {
+		m.view.GotoBottom()
+	}
 	w, h := pw, m.h-bars
 	if pw == 0 {
-		w, h = m.w-sidebarWidth, m.h-bars-inputRows
+		w, h = m.w-sidebarWidth, m.h-bars-m.inputRows()
 	}
 	m.side.Width = max(1, w-4)
 	rows := len(panelButtons(m.snap.panel.buttons, plainButtons, m.side.Width))
@@ -1564,6 +1615,7 @@ func (m *tuiModel) View() string {
 	if m.w <= 0 || m.h <= 0 {
 		return ""
 	}
+	m.layout() // the input line grows and shrinks with what's typed
 	rows := m.rows()
 	body := max(1, m.h-bars)
 	pw := m.panelWidth()
@@ -1880,10 +1932,10 @@ func (m *tuiModel) keys() []tuiKey {
 	case m.mode == typing && m.prompt.cmd != "":
 		return []tuiKey{{"enter", "send", 0}, {"esc", "cancel", 0}}
 	case m.mode == typing && m.reply != 0:
-		return []tuiKey{{"enter", "send the reply", 0}, {"esc", "don't reply", 0}, {"@", "an agent", 1},
-			{"pgup/pgdn", "scroll", 2}, {"ctrl+c", "quit", 1}}
+		return []tuiKey{{"enter", "send the reply", 0}, {"esc", "don't reply", 0}, {"ctrl+j", "new line", 1},
+			{"@", "an agent", 1}, {"pgup/pgdn", "scroll", 2}, {"ctrl+c", "quit", 1}}
 	case m.mode == typing:
-		return []tuiKey{{"enter", "send", 0}, {"@", "an agent", 1}, {"esc", "back", 0},
+		return []tuiKey{{"enter", "send", 0}, {"ctrl+j", "new line", 1}, {"@", "an agent", 1}, {"esc", "back", 0},
 			{"pgup/pgdn", "scroll", 2}, {"ctrl+c", "quit", 1}}
 	case m.mode == choosing && panel.id != 0:
 		return []tuiKey{{"←/→", "choose", 0}, {"enter", "tap", 0}, {"↑/↓", "other row", 1}, {"esc", "back", 0},
@@ -2003,27 +2055,26 @@ func (m *tuiModel) main(w, h int) []string {
 	}
 	var out []string
 	if m.snap.panel.id != 0 && m.panelWidth() == 0 {
-		out = m.panelBox(w, max(3, h-inputRows))
+		out = m.panelBox(w, max(3, h-m.inputRows()))
 	} else {
 		name, place, noodle := m.header()
 		lines := []string{" " + bold.Render(name), " " + dim.Render(place), " " + noodle, ""}
 		for _, l := range strings.Split(m.view.View(), "\n") {
 			lines = append(lines, " "+l)
 		}
-		out = box(parseChat(m.pane).Name, lines, w, max(3, h-inputRows), room)
+		out = box(parseChat(m.pane).Name, lines, w, max(3, h-m.inputRows()), room)
 		if len(out) > chatHead+1 {
 			out[chatHead] = room.Render("├" + strings.Repeat("─", max(0, w-2)) + "┤")
 		}
 	}
-	m.input.Prompt, m.input.Placeholder = "› ", placeholders[m.mode]
-	if m.prompt.cmd != "" {
-		m.input.Prompt, m.input.Placeholder = m.prompt.label+" › ", m.prompt.hint
-	}
-	m.input.Width = max(1, w-5-lipgloss.Width(m.input.Prompt))
 	title := ""
 	if q, ok := m.replying(); ok {
 		title = "↩ " + q.from + ": " + firstLine(q.text)
 	}
 	out = append(out, ansi.Truncate(" "+status, w, "…")+strings.Repeat(" ", max(0, w-1-lipgloss.Width(status))))
-	return append(out, box(title, []string{" " + m.input.View()}, w, 3, edge)...)
+	var in []string
+	for _, l := range strings.Split(m.input.View(), "\n") {
+		in = append(in, " "+l)
+	}
+	return append(out, box(title, in, w, 2+m.input.Height(), edge)...)
 }

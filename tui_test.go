@@ -632,7 +632,7 @@ func TestTUIShowsTheThreeSections(t *testing.T) {
 		t.Errorf("a room's keys:\n%s", s)
 	}
 	h.press(enter)
-	if s := h.screen(); !strings.Contains(s, "enter send • @ an agent • esc back") {
+	if s := h.screen(); !strings.Contains(s, "enter send • ctrl+j new line • @ an agent • esc back") {
 		t.Errorf("the input line's keys:\n%s", s)
 	}
 }
