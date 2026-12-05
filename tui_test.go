@@ -556,6 +556,7 @@ func TestTUIDeletesAGroupOnlyWhenYouSayYes(t *testing.T) {
 	h := newTUIHarness(t)
 	h.addAgent(&AgentConfig{Name: "engineer"})
 	h.typeLine("/group core engineer")
+	h.waitFor(t, "core  · group: engineer") // each command runs on its own; the later one must open last
 	h.typeLine("/group crew engineer")
 	h.waitFor(t, "crew  · group: engineer")
 	h.press(escape)
@@ -721,5 +722,18 @@ func TestTUIAProjectNamedDMIsAProjectsRoom(t *testing.T) {
 	h.waitFor(t, "on it")
 	if turns := h.turns(); len(turns) != 1 || !strings.HasPrefix(turns[0], "Project: dm\n") {
 		t.Errorf("a message in the dm project's room made:\n%s", strings.Join(turns, "----\n"))
+	}
+}
+
+func TestResetInADMResetsTheDM(t *testing.T) {
+	h := newTUIHarness(t)
+	h.room.state.SetSession("product", "dm:product", "sess-dm")
+	h.room.state.SetSession("product", "proj", "sess-proj")
+	h.sayAndWait(t, "dm:product", "/reset", "Fresh session for this chat")
+	if got := h.room.state.Session("product", "dm:product"); got != "" {
+		t.Errorf("the DM's session is still %q", got)
+	}
+	if got := h.room.state.Session("product", "proj"); got != "sess-proj" {
+		t.Errorf("the project's session became %q, want sess-proj", got)
 	}
 }

@@ -161,7 +161,7 @@ func (r *Room) command(ctx context.Context, text string, chat Chat, replyTo int)
 	case "/backlog":
 		r.backlogCmd(ctx, arg, replyTo)
 	case "/reset":
-		r.resetCmd(ctx, arg, text, replyTo)
+		r.resetCmd(ctx, arg, text, chat, replyTo)
 	case "/menu", "/start":
 		r.ui.Menu(ctx, replyTo)
 	default:
@@ -170,24 +170,32 @@ func (r *Room) command(ctx context.Context, text string, chat Chat, replyTo int)
 	return true
 }
 
-// resetCmd answers /reset <agent> …: those agents start a fresh session for the project here,
-// or the one a #project tag names.
-func (r *Room) resetCmd(ctx context.Context, arg, text string, replyTo int) {
-	project := r.projectHere(replyTo)
-	if mt := projectTag.FindStringSubmatch(text); mt != nil {
-		if _, err := r.cfg.ProjectDir(mt[1]); err == nil {
-			project = mt[1]
-		}
+// resetCmd answers /reset <agent> …: those agents start a fresh session in the room it was typed
+// in. A project's room means the project here, or the one a #project tag names. In a DM, a bare
+// /reset means the DM's agent.
+func (r *Room) resetCmd(ctx context.Context, arg, text string, chat Chat, replyTo int) {
+	room, label := chat.Key(), "this chat"
+	if chat.Kind == DMChat && strings.TrimSpace(arg) == "" {
+		arg = chat.Name
 	}
-	if project == "" {
-		r.say(ctx, "No active project. Use /use <name> first.", replyTo)
-		return
+	if chat.Kind == ProjectChat {
+		room = r.projectHere(replyTo)
+		if mt := projectTag.FindStringSubmatch(text); mt != nil {
+			if _, err := r.cfg.ProjectDir(mt[1]); err == nil {
+				room = mt[1]
+			}
+		}
+		if room == "" {
+			r.say(ctx, "No active project. Use /use <name> first.", replyTo)
+			return
+		}
+		label = room
 	}
 	reset := false
 	for _, name := range strings.Fields(arg) {
 		if _, ok := r.cfg.Agents[name]; ok {
-			r.state.SetSession(name, project, "")
-			r.Send(ctx, name, "Fresh session for "+project+".", nil, replyTo)
+			r.state.SetSession(name, room, "")
+			r.Send(ctx, name, "Fresh session for "+label+".", nil, replyTo)
 			reset = true
 		}
 	}
