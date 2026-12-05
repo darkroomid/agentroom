@@ -961,6 +961,11 @@ in the bubble's top border. Your messages are on the right. The agents' and agen
 messages are on the left, with their buttons under the bubble. A message that follows its
 sender's previous one within three minutes drops the sender and the time.
 
+Enter sends what you wrote. Ctrl+J or Alt+Enter starts a new line in the same message, and
+the input's box grows with it, up to six rows. Most terminals send Shift+Enter and Ctrl+Enter
+as a plain Enter, which sends. To make them start a new line, have the terminal send Alt+Enter
+for them (see The terminal UI under Troubleshooting). A pasted text keeps its lines.
+
 Click a message to reply to it, as in Telegram. The input line opens with
 `↩ engineer: <its first line>` in its top border. Enter sends the reply, and Esc drops the
 reply but keeps what you wrote. A reply to an agent's message goes to that agent (see Replies
@@ -1497,6 +1502,7 @@ file Noodle's web UI writes) and waits up to 60 s for Noodle's answer in
 | `/group` doesn't make a group in Telegram | Groups and private chats exist only in the terminal UI |
 | The first keys you type vanish | At start, agentroom asks the terminal for its background colour. A terminal that never answers, such as some serial consoles, takes the first keys as the answer. Use a terminal emulator, or type again |
 | Lines wrap and the screen breaks up | Widen the terminal to at least 100 columns |
+| Shift+Enter or Ctrl+Enter sends instead of starting a new line | The terminal sends them as a plain Enter. Ctrl+J and Alt+Enter work in any terminal. To use Shift+Enter, have the terminal send Alt+Enter for it. In WezTerm, add `{ key = "Enter", mods = "SHIFT", action = wezterm.action.SendString("\x1b\r") }` to `config.keys`, and the same with `mods = "CTRL"` for Ctrl+Enter. In Windows Terminal, add an action `{ "command": { "action": "sendInput", "input": "\u001b\r" }, "keys": "shift+enter" }` |
 | Nothing shows in the screen when something fails | Read `agentroom.log` next to `state_file` |
 
 ---
