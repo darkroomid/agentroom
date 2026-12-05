@@ -93,7 +93,7 @@ Anything only a human can decide. Never guess an answer to one.
 ```
 
 Leave out a TRD section that doesn't apply rather than writing "N/A". Keep each `##` heading
-short: every one becomes a button in Telegram. Size it to the item: a `~small` item gets a few
+short: every one becomes a button in the chat. Size it to the item: a `~small` item gets a few
 lines per section, a `~large` one about a page per file. Be concrete: names, paths, types and
 numbers, not adjectives.
 

@@ -12,8 +12,8 @@ import (
 
 type AgentConfig struct {
 	Name            string   `yaml:"-"`
-	TokenEnv        string   `yaml:"token_env"`        // env var holding the bot token
-	Username        string   `yaml:"username"`         // bot @username, without @
+	TokenEnv        string   `yaml:"token_env"`        // env var holding the bot token (Telegram)
+	Username        string   `yaml:"username"`         // bot @username, without @ (Telegram)
 	Command         string   `yaml:"command"`          // e.g. "pm" -> /pm
 	PromptFile      string   `yaml:"prompt_file"`      // role prompt appended to Claude's system prompt
 	AllowedTools    string   `yaml:"allowed_tools"`    // passed to claude --allowedTools
@@ -24,13 +24,22 @@ type AgentConfig struct {
 	ReadOnly        bool     `yaml:"-"` // a turn another agent started: ignore settings files' allow rules
 }
 
+// Handle is how the chat @mentions the agent: its bot's username, else its name.
+func (a *AgentConfig) Handle() string {
+	if a.Username != "" {
+		return a.Username
+	}
+	return a.Name
+}
+
 type Config struct {
-	ChatID         int64   `yaml:"chat_id"`
+	Frontend       string  `yaml:"frontend"` // where the team talks: telegram (default) or tui
+	ChatID         int64   `yaml:"chat_id"`  // Telegram only, like allowed_users and the agents' tokens
 	AllowedUsers   []int64 `yaml:"allowed_users"`
 	WorkspaceRoot  string  `yaml:"workspace_root"`  // every direct subfolder is a project
 	DefaultProject string  `yaml:"default_project"` // active project on first start
 	StateFile      string  `yaml:"state_file"`
-	Listener       string  `yaml:"listener"`      // which agent's bot receives group messages
+	Listener       string  `yaml:"listener"`      // which agent's bot receives group messages; it answers commands
 	DefaultAgent   string  `yaml:"default_agent"` // who answers untargeted messages ("" = nobody)
 	ClaudeBin      string  `yaml:"claude_bin"`
 	TimeoutMin     int     `yaml:"timeout_minutes"`
@@ -50,15 +59,22 @@ func LoadConfig(path string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	cfg := &Config{ClaudeBin: "claude", TimeoutMin: 20, SessionMaxTokens: 150_000, StateFile: "state.json",
+	cfg := &Config{Frontend: "telegram", ClaudeBin: "claude", TimeoutMin: 20, SessionMaxTokens: 150_000, StateFile: "state.json",
 		NoodleCmd: []string{"noodle", "start"}}
 	if err := yaml.Unmarshal(raw, cfg); err != nil {
 		return nil, err
 	}
-	if cfg.ChatID == 0 || cfg.WorkspaceRoot == "" {
-		return nil, fmt.Errorf("chat_id and workspace_root are required")
+	tg := cfg.Frontend == "telegram"
+	if !tg && cfg.Frontend != "tui" {
+		return nil, fmt.Errorf("frontend %q: use telegram or tui", cfg.Frontend)
 	}
-	if len(cfg.AllowedUsers) == 0 { // nobody could command the agents or tap a button
+	if cfg.WorkspaceRoot == "" {
+		return nil, fmt.Errorf("workspace_root is required")
+	}
+	if tg && cfg.ChatID == 0 {
+		return nil, fmt.Errorf("chat_id is required for Telegram")
+	}
+	if tg && len(cfg.AllowedUsers) == 0 { // nobody could command the agents or tap a button
 		return nil, fmt.Errorf("allowed_users is empty: add your numeric Telegram user ID")
 	}
 	root, err := filepath.Abs(cfg.WorkspaceRoot)
@@ -99,15 +115,17 @@ func LoadConfig(path string) (*Config, error) {
 				return nil, fmt.Errorf("agent %s: prompt_file: %w", name, err)
 			}
 		}
-		a.Token = os.Getenv(a.TokenEnv)
-		if a.Token == "" {
-			return nil, fmt.Errorf("agent %s: env %s is empty", name, a.TokenEnv)
+		if tg {
+			a.Token = os.Getenv(a.TokenEnv)
+			if a.Token == "" {
+				return nil, fmt.Errorf("agent %s: env %s is empty", name, a.TokenEnv)
+			}
+			id, _, _ := strings.Cut(a.Token, ":")
+			if a.ID, err = strconv.ParseInt(id, 10, 64); err != nil || a.ID <= 0 {
+				return nil, fmt.Errorf("agent %s: env %s doesn't hold a bot token (<bot id>:<secret>)", name, a.TokenEnv)
+			}
 		}
-		id, _, _ := strings.Cut(a.Token, ":")
-		if a.ID, err = strconv.ParseInt(id, 10, 64); err != nil || a.ID <= 0 {
-			return nil, fmt.Errorf("agent %s: env %s doesn't hold a bot token (<bot id>:<secret>)", name, a.TokenEnv)
-		}
-		for _, k := range []string{"/" + a.Command, "@" + strings.ToLower(a.Username)} {
+		for _, k := range []string{"/" + a.Command, "@" + strings.ToLower(a.Handle())} {
 			if k == "/" || k == "@" {
 				continue
 			}
@@ -117,7 +135,7 @@ func LoadConfig(path string) (*Config, error) {
 			owner[k] = name
 		}
 	}
-	if _, ok := cfg.Agents[cfg.Listener]; !ok {
+	if _, ok := cfg.Agents[cfg.Listener]; !ok && (tg || cfg.Listener != "") {
 		return nil, fmt.Errorf("listener %q is not an agent", cfg.Listener)
 	}
 	if _, ok := cfg.Agents[cfg.DefaultAgent]; cfg.DefaultAgent != "" && !ok {

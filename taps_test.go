@@ -199,7 +199,7 @@ func TestChangeTellsYouHowToAddressProductAsConfigured(t *testing.T) {
 	for _, c := range []struct{ command, username, want string }{
 		{"plan", "pm_bot", "Say what to change: /plan #proj change plan 3: …"},
 		{"", "pm_bot", "Say what to change: @pm_bot #proj change plan 3: …"},
-		{"", "", "Say what to change: reply to this message with #proj change plan 3: …"},
+		{"", "", "Say what to change: @product #proj change plan 3: …"}, // an agent without a bot is @<its name>
 	} {
 		product.Command, product.Username = c.command, c.username
 		msgs, _ := h.sentBy(func() { h.tapOn("plan-no:proj:3", 500) })

@@ -144,8 +144,8 @@ func (r *Room) addressProduct(text string) string {
 	switch {
 	case a != nil && a.Command != "":
 		return "/" + a.Command + " " + text
-	case a != nil && a.Username != "":
-		return "@" + a.Username + " " + text
+	case a != nil && a.Handle() != "":
+		return "@" + a.Handle() + " " + text
 	}
 	return "reply to this message with " + text
 }
