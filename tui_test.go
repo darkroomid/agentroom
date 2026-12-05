@@ -534,6 +534,7 @@ func TestDeletingAGroupForgetsIt(t *testing.T) {
 	h.ui.say("proj", "/group core engineer")
 	h.waitIn(t, "group:core", "core: engineer.")
 	h.sayAndWait(t, "group:core", "remember the cache", "engineer: on it")
+	waitFor(t, "engineer's turn to end", func() bool { return h.room.working("group:core") == "" }) // the answer shows before the turn ends
 	h.sayAndWait(t, "proj", "/ungroup core", "Deleted the group core")
 	if _, ok := h.room.state.Members("core"); ok || h.said("group:core") != "" ||
 		h.room.state.Session("engineer", "group:core") != "" {
