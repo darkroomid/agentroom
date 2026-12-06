@@ -978,7 +978,14 @@ Click a message to reply to it, as in Telegram. The input line opens with
 `↩ engineer: <its first line>` in its top border. Enter sends the reply, and Esc drops the
 reply but keeps what you wrote. A reply to an agent's message goes to that agent (see Replies
 and handoffs). Your bubble starts with the line it replies to. The mouse wheel scrolls the
-room, or the panel while one is open. To select text with the mouse, hold Shift as you drag.
+room, or the panel while one is open.
+
+Right-click a message to copy its text to the clipboard as it was sent, Markdown and all.
+While you reply to a message, Ctrl+Y copies it. The status line says
+`📋 Copied engineer's message`. The copy goes through the terminal as an OSC 52 sequence,
+which WezTerm and Windows Terminal take. To select what the screen shows instead, bubble
+borders and all, hold Shift as you drag. WezTerm and Windows Terminal then select text rather
+than send the mouse events to agentroom.
 
 The rest works with the mouse too. Click a room in the room list to open it and go into it. A
 click on a button taps it as Tab and Enter would, so a tap that can't be undone still asks y/n.
@@ -1149,6 +1156,7 @@ The highlighted button is reversed. While you choose, the other messages' button
 | Key on the input line | Does |
 |---|---|
 | Enter | Send the line |
+| Ctrl+Y | While you reply, copy the message you reply to. Otherwise the line above the input says how to copy |
 | @ | List the agents whose handle or name starts with what you type next. In a group, its members come first. Tab or Enter puts the highlighted one in the line, ↑ and ↓ move the highlight, and Esc closes the list |
 | Esc | Go back to the room |
 
@@ -1529,6 +1537,7 @@ file Noodle's web UI writes) and waits up to 60 s for Noodle's answer in
 | The first keys you type vanish | At start, agentroom asks the terminal for its background colour. A terminal that never answers, such as some serial consoles, takes the first keys as the answer. Use a terminal emulator, or type again |
 | Lines wrap and the screen breaks up | Widen the terminal to at least 100 columns |
 | Shift+Enter or Ctrl+Enter sends instead of starting a new line | The terminal sends them as a plain Enter. Ctrl+J and Alt+Enter work in any terminal. To use Shift+Enter, have the terminal send Alt+Enter for it. In WezTerm, add `{ key = "Enter", mods = "SHIFT", action = wezterm.action.SendString("\x1b\r") }` to `config.keys`, and the same with `mods = "CTRL"` for Ctrl+Enter. In Windows Terminal, add an action `{ "command": { "action": "sendInput", "input": "\u001b\r" }, "keys": "shift+enter" }` |
+| The status line says `📋 Copied` but nothing pastes | agentroom copies with an OSC 52 sequence. The terminal ignored the sequence, or a program between the terminal and agentroom, such as tmux, dropped it. WezTerm and Windows Terminal take OSC 52. To select the text in the terminal instead, hold Shift as you drag in WezTerm or Windows Terminal |
 | Nothing shows in the screen when something fails | Read `agentroom.log` next to `state_file` |
 
 ---
