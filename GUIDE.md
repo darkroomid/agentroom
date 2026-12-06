@@ -922,8 +922,9 @@ Noodle loops and review cards work the same way.
 
 The top line counts the bots, the agents at work, the rooms waiting on you and the unread
 messages, then names the open room. Below it, the room list is on the left and the open room
-is on the right, with the input line in its own box under it. The open room's box starts with
-the room's name, where it works and whether Noodle runs there. The bottom line lists the keys
+is on the right, with the input line in its own box under it. The open room's box has the
+room's name in its top border, then says where it works and whether Noodle runs there. The
+bottom line lists the keys
 that work now. On a narrow terminal it leaves out the least used ones.
 
 The room list has a box for each of its three sections:
@@ -972,6 +973,10 @@ reply but keeps what you wrote. A reply to an agent's message goes to that agent
 and handoffs). Your bubble starts with the line it replies to. The mouse wheel scrolls the
 room, or the panel while one is open. To select text with the mouse, hold Shift as you drag.
 
+The rest works with the mouse too. Click a room in the room list to open it and go into it. A
+click on a button taps it as Tab and Enter would, so a tap that can't be undone still asks y/n.
+In the panel, a click taps its buttons, and one on `x close` closes it.
+
 An agent's Markdown keeps its line breaks, as in Telegram. A code block keeps its lines
 whole: the language shows dim above it, the code is coloured, and a line too wide for the
 bubble is cut with `…`. Lines laid out in columns, such as a diffstat, show as code so the
@@ -995,11 +1000,12 @@ command.
 
 #### The panel
 
-A command that shows a list, a plan or where the room works isn't conversation either:
-`/todos`, `/plans`, `/projects`, `/members` and `/where`, typed or sent with t, p, a, m or w.
+A command that shows a list, a plan, where the room works or the keys isn't conversation
+either: `/todos`, `/plans`, `/projects`, `/members`, `/where` and `/menu`, typed or sent with
+t, p, a, m, w or ?.
 Its answer opens a panel, and neither the line nor the answer shows in a room. The panel's top
 border names what it shows, such as `todos · kebun`, `plans · workspace`, `plan #3`,
-`plan #3 docs`, `members · core` or `where · kebun`, then `x close`. The next such command replaces the panel.
+`plan #3 docs`, `members · core`, `where · kebun` or `keys`, then `x close`. The next such command replaces the panel.
 
 From 140 columns, the panel sits to the right of the room's box and takes 40% of the space
 right of the room list. On a narrower terminal, the panel takes the room's box's place until
@@ -1082,7 +1088,7 @@ open, the panel's box is pink in a room instead, because the scroll keys and Tab
 | d | In a group, delete it. y confirms, and any other key keeps the group |
 | x | Close the panel |
 | r | Read the project folders again and redraw the screen |
-| ? | Show the keys in the open room |
+| ? | Show the keys in the panel |
 | q | Stop agentroom |
 
 In the room list, a key that works in a room, such as w or Tab, sends nothing. The line above
@@ -1102,7 +1108,7 @@ the input says `Press Enter to go into the room first.`
 | / | Write a command. The line starts with `/` |
 | ↑ ↓, j k | Scroll the panel one line while it's open, else the room |
 | Esc | Go back to the room list |
-| ? | Show the keys in the room |
+| ? | Show the keys in the panel |
 | q | Stop agentroom |
 
 In a room, a key of the room list, such as n or d, does nothing. The line above the input says
