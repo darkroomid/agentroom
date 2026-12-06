@@ -392,7 +392,7 @@ func (t *tui) Menu(ctx context.Context, replyTo int) {
 	for _, k := range tuiMenu {
 		keys = append(keys, fmt.Sprintf("%c %s", k.key, k.cmd))
 	}
-	t.Post(ctx, Post{Text: "⌨️ Keys in the room list:\n" +
+	t.Show(ctx, view{title: "keys", Post: Post{Text: "⌨️ Keys in the room list:\n" +
 		"↑ ↓ or j k   move between rooms\n" +
 		"Enter        go into the room\n" +
 		"n            new group · e rename it · d delete it\n" +
@@ -407,13 +407,15 @@ func (t *tui) Menu(ctx context.Context, replyTo int) {
 		"↑ ↓ or j k   scroll\n" +
 		strings.Join(keys[:3], " · ") + "\n" + strings.Join(keys[3:], " · ") + "\n" +
 		"Esc          back to the room list · ? these keys · q quit\n\n" +
-		"The panel, where t, p, a and m show what they list:\n" +
+		"The mouse: click a room to open it, a message to reply to it,\n" +
+		"a button to tap it, and x close to close the panel.\n\n" +
+		"The panel, where t, p, a, w, m and ? show what they list:\n" +
 		"x            close it, from the room list or a room\n" +
 		"↑ ↓ or j k   scroll it, from a room\n" +
 		"Tab          choose its buttons; close it for the room's\n\n" +
 		"b asks y/n before it starts or stops Noodle.\n" +
 		"While you write, @ suggests agents.",
-		ReplyTo: replyTo})
+		ReplyTo: replyTo}})
 }
 
 // say sends text as typed by the person in pane. A command whose answers don't show in the
@@ -628,6 +630,8 @@ type tuiModel struct {
 	pane      string         // the open room
 	button    tuiButton      // the highlighted button while choosing
 	reply     int            // the message the input line replies to, 0 for none
+	drawn     []string       // the screen as last drawn, a line a row
+	roomAt    []string       // the room each of the room list's rows shows, "" for none
 	spans     map[int][2]int // message ID -> its first line in the pane and its buttons' line
 	confirm   tuiConfirm     // a question the status line asks, until the next key answers it
 	pick      int            // the highlighted agent in the @ list
@@ -780,16 +784,89 @@ func (m *tuiModel) mouse(e tea.MouseMsg) tea.Cmd {
 	case e.Button == tea.MouseButtonWheelDown:
 		m.scroller().ScrollDown(3)
 	case e.Action == tea.MouseActionPress && e.Button == tea.MouseButtonLeft && m.prompt.cmd == "":
-		id := m.msgAt(e.X, e.Y)
-		if id == 0 {
-			return nil
-		}
-		m.reply, m.confirm = id, tuiConfirm{}
-		if m.mode != typing {
-			return m.write("")
-		}
+		m.confirm = tuiConfirm{}
+		return m.click(e.X, e.Y)
 	}
 	return nil
+}
+
+// click acts on what's drawn at column x and row y: it opens a room in the room list, taps a
+// button, closes the panel at its "x close", or replies to a message.
+func (m *tuiModel) click(x, y int) tea.Cmd {
+	if x < sidebarWidth {
+		if y < len(m.roomAt) && m.roomAt[y] != "" {
+			if m.mode == typing {
+				m.stopWriting()
+			}
+			m.t.show(m.roomAt[y])
+			m.refresh()
+			m.mode = inRoom
+			m.t.hush()
+		}
+		return nil
+	}
+	if y >= len(m.drawn) {
+		return nil
+	}
+	line := ansi.Strip(m.drawn[y])
+	if p := m.snap.panel; p.id != 0 {
+		left, bottom := m.w-m.panelWidth(), len(m.drawn)-1
+		if m.panelWidth() == 0 {
+			left, bottom = sidebarWidth, len(m.drawn)-1-m.inputRows()
+		}
+		if x >= left && y < bottom {
+			if y == 1 && cellAt(line, "x close", left, x) {
+				m.t.closePanel()
+				m.refresh()
+			} else if i := buttonAt(line, slices.Concat(p.buttons...), left, x); i >= 0 {
+				m.press(tuiButton{p.id, i})
+			}
+			return nil
+		}
+	}
+	id := m.msgAt(x, y)
+	if id == 0 {
+		return nil
+	}
+	if span := m.spans[id]; m.view.YOffset+y-2-chatHead == span[1] {
+		if i := buttonAt(line, m.buttons(id), sidebarWidth, x); i >= 0 {
+			m.press(tuiButton{id, i})
+			return nil
+		}
+	}
+	m.reply = id
+	if m.mode != typing {
+		return m.write("")
+	}
+	return nil
+}
+
+// buttonAt is the index of the button among buttons drawn at column x of line, from column
+// from on; -1 for none.
+func buttonAt(line string, buttons []Button, from, x int) int {
+	for i, b := range buttons {
+		if cellAt(line, "["+b.Label+"]", from, x) {
+			return i
+		}
+	}
+	return -1
+}
+
+// cellAt reports whether text is drawn in line, from column from on, over column x.
+func cellAt(line, text string, from, x int) bool {
+	rest, at := ansi.Cut(line, from, lipgloss.Width(line)), from
+	for {
+		i := strings.Index(rest, text)
+		if i < 0 {
+			return false
+		}
+		start := at + lipgloss.Width(rest[:i])
+		end := start + lipgloss.Width(text)
+		if x >= start && x < end {
+			return true
+		}
+		at, rest = end, rest[i+len(text):]
+	}
 }
 
 // msgAt is the ID of the message drawn at column x and row y of the screen, 0 for none. The
@@ -1257,7 +1334,7 @@ func (m *tuiModel) openFile() {
 // and the input's box.
 const (
 	bars     = 2 // the title bar and the key bar
-	chatHead = 4 // the room's name, where it works, whether Noodle runs there, a rule
+	chatHead = 3 // where the room works, whether Noodle runs there, a rule
 	inputMax = 6 // the input line's most rows; a longer message scrolls in it
 )
 
@@ -1645,7 +1722,8 @@ func (m *tuiModel) View() string {
 		lines = append(lines, line)
 	}
 	lines = append(lines, ansi.Truncate(keyBar(m.keys(), m.w), m.w, "…"))
-	return strings.Join(lines[:min(len(lines), m.h)], "\n")
+	m.drawn = lines[:min(len(lines), m.h)]
+	return strings.Join(m.drawn, "\n")
 }
 
 var (
@@ -1676,6 +1754,7 @@ func (m *tuiModel) titleBar(rows [3][]tuiRow) string {
 func (m *tuiModel) sidebar(rows [3][]tuiRow, h int) []string {
 	heights, now := sectionHeights([3]int{len(rows[0]), len(rows[1]), len(rows[2])}, h), time.Now()
 	var out []string
+	m.roomAt = []string{""} // the title bar
 	for i, title := range []string{"BOTS", "GROUPS", "PROJECTS"} {
 		var lines []string
 		if i == 1 && len(rows[i]) == 0 {
@@ -1685,7 +1764,11 @@ func (m *tuiModel) sidebar(rows [3][]tuiRow, h int) []string {
 		if sel := slices.IndexFunc(rows[i], func(r tuiRow) bool { return r.key == m.pane }); sel >= shown {
 			from = min(sel-shown+1, len(rows[i])-shown)
 		}
+		at := make([]string, heights[i]) // under the box's top border, a row a line
 		for _, r := range rows[i][from:min(len(rows[i]), from+shown)] {
+			if 1+len(lines) < len(at)-1 {
+				at[1+len(lines)] = r.key
+			}
 			look := rowPlain
 			if r.key == m.pane {
 				look = rowOpen
@@ -1696,6 +1779,7 @@ func (m *tuiModel) sidebar(rows [3][]tuiRow, h int) []string {
 			lines = append(lines, r.draw(sidebarWidth-2, look, now))
 		}
 		out = append(out, box(title, lines, sidebarWidth, heights[i], border)...)
+		m.roomAt = append(m.roomAt, at...)
 	}
 	for len(out) < h {
 		out = append(out, strings.Repeat(" ", sidebarWidth))
@@ -1887,7 +1971,7 @@ func (r tuiRow) draw(w int, look rowLook, now time.Time) string {
 
 // header is the open room's name and, to draw dim under it, what it is and where its agents
 // work, then whether Noodle runs for that project ("" for a room in the workspace).
-func (m *tuiModel) header() (name, place, noodle string) {
+func (m *tuiModel) header() (place, noodle string) {
 	c := parseChat(m.pane)
 	what := "project"
 	switch c.Kind {
@@ -1902,7 +1986,7 @@ func (m *tuiModel) header() (name, place, noodle string) {
 		what = "group: " + who
 	}
 	project := m.t.project(m.pane)
-	return c.Name, what + " · works in " + cmp(project, "the workspace"), m.noodleLine(project)
+	return what + " · works in " + cmp(project, "the workspace"), m.noodleLine(project)
 }
 
 // noodleLine says whether Noodle runs for project, green since when it started or dim stopped,
@@ -2068,12 +2152,12 @@ func (m *tuiModel) main(w, h int) []string {
 	if m.snap.panel.id != 0 && m.panelWidth() == 0 {
 		out = m.panelBox(w, max(3, h-m.inputRows()))
 	} else {
-		name, place, noodle := m.header()
-		lines := []string{" " + bold.Render(name), " " + dim.Render(place), " " + noodle, ""}
+		place, noodle := m.header()
+		lines := []string{" " + dim.Render(place), " " + noodle, ""}
 		for _, l := range strings.Split(m.view.View(), "\n") {
 			lines = append(lines, " "+l)
 		}
-		out = box(parseChat(m.pane).Name, lines, w, max(3, h-m.inputRows()), room)
+		out = box(bold.Render(parseChat(m.pane).Name), lines, w, max(3, h-m.inputRows()), room)
 		if len(out) > chatHead+1 {
 			out[chatHead] = room.Render("├" + strings.Repeat("─", max(0, w-2)) + "┤")
 		}

@@ -122,11 +122,12 @@ func (h *tuiHarness) row(t *testing.T, name string) listRow {
 	return r
 }
 
-// header is the open room's header: its name, then where it works, as "name · place".
+// header is the open room's header: its name in the box's top border, then where it works, as
+// "name · place".
 func (h *tuiHarness) header() string {
 	lines := strings.Split(h.screen(), "\n")
 	in := func(l string) string { return strings.TrimSpace(ansi.Cut(l, sidebarWidth+1, h.m.w-1)) }
-	return in(lines[2]) + " · " + in(lines[3])
+	return strings.Trim(in(lines[1]), "─ ") + " · " + in(lines[2])
 }
 
 // waitHeader fails unless the open room's header starts with want within 5s.
@@ -1466,7 +1467,7 @@ func TestTUIHeaderSaysWhereTheRoomWorks(t *testing.T) {
 // noodleLine is the open room's header line about Noodle, under where the room works.
 func (h *tuiHarness) noodleLine() string {
 	lines := strings.Split(h.screen(), "\n")
-	return strings.TrimSpace(ansi.Cut(lines[4], sidebarWidth+1, h.m.w-1))
+	return strings.TrimSpace(ansi.Cut(lines[3], sidebarWidth+1, h.m.w-1))
 }
 
 // The header says whether Noodle runs for the room's project, in a project's room and in a DM or
