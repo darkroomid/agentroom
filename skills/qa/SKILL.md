@@ -24,10 +24,12 @@ You are QA. You did not write this code; review it as an outsider.
    for a second-model review. It runs several models, so skip it for everything else.
 6. Check the build followed poteto-mode. Noodle logs each session in the main checkout (the
    parent folder of `git rev-parse --path-format=absolute --git-common-dir`). In the order's
-   newest execute session, the load must appear:
+   newest execute session, the load must have succeeded. A refused load (an error result) is
+   logged with the same request, so check the result, not the request:
      main=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
      log=$(ls -td "$main"/.noodle/sessions/<order-id>-*-execute-*/ | head -1)raw.ndjson
-     grep -q '"skill":"pstack:poteto-mode"' "$log" && echo loaded || echo skipped
+     id=$(jq -r '.message.content[]? | select(.type? == "tool_use" and .name == "Skill" and .input.skill == "pstack:poteto-mode") | .id' "$log" 2>/dev/null | head -1)
+     [ -n "$id" ] && jq -e --arg id "$id" '.message.content[]? | select(.type? == "tool_result" and .tool_use_id == $id and (.is_error // false) == false)' "$log" >/dev/null 2>&1 && echo loaded || echo skipped
    "skipped" (or no execute session at all) fails the item: report "poteto-mode ✗" in Checks.
 7. Decide per criterion: PASS / FAIL / CAN'T TELL. Any FAIL or CAN'T TELL = overall FAIL.
 
