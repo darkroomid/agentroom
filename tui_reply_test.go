@@ -12,9 +12,15 @@ import (
 // clickOn clicks the screen where it shows text.
 func (h *tuiHarness) clickOn(t *testing.T, text string) {
 	t.Helper()
+	h.pressOn(t, text, tea.MouseButtonLeft)
+}
+
+// pressOn presses the mouse's button on the screen where it shows text.
+func (h *tuiHarness) pressOn(t *testing.T, text string, button tea.MouseButton) {
+	t.Helper()
 	for y, l := range strings.Split(h.screen(), "\n") {
 		if x := strings.Index(l, text); x >= 0 {
-			h.m.Update(tea.MouseMsg{X: lipgloss.Width(l[:x]), Y: y, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+			h.m.Update(tea.MouseMsg{X: lipgloss.Width(l[:x]), Y: y, Action: tea.MouseActionPress, Button: button})
 			return
 		}
 	}

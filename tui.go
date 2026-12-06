@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"hash/fnv"
+	"io"
 	"maps"
 	"os"
 	"os/exec"
@@ -49,6 +51,7 @@ type tui struct {
 	panel  *tuiPanel         // what a command shows beside the rooms; nil while there's none
 	status string            // a tap's answer or a notice, shown until `until`
 	until  time.Time
+	copy   func(text string) error // puts text on the clipboard, through the screen's terminal
 }
 
 // tuiPanel is a command's answer beside the rooms, until another replaces it or x closes it. Its
@@ -87,7 +90,8 @@ func newTUI(cfg *Config, state *State, stop context.CancelFunc) *tui {
 		user = "you"
 	}
 	t := &tui{cfg: cfg, state: state, loops: NewLoops(cfg), stop: stop, user: "@" + user, ctx: context.Background(),
-		dirty: make(chan struct{}, 1), byID: map[int]*tuiMsg{}, turns: map[*tuiTurn]bool{}, open: state.ActiveProject()}
+		dirty: make(chan struct{}, 1), byID: map[int]*tuiMsg{}, turns: map[*tuiTurn]bool{}, open: state.ActiveProject(),
+		copy: func(text string) error { return osc52(os.Stdout, text) }}
 	for _, e := range state.Transcript() {
 		if e.Project != "" {
 			quote, text := splitReply(e.Text)
@@ -131,6 +135,14 @@ func (t *tui) Run(ctx context.Context, in func(context.Context, Inbound)) {
 	}
 	t.stop()
 	fmt.Fprintln(os.Stderr, "agentroom: stopping; waiting for agent turns to end")
+}
+
+// osc52 writes to w the sequence that asks a terminal to put text on the system clipboard:
+// OSC 52, which is ESC ] 52 ; c ; the text in base64, then BEL. A terminal without OSC 52
+// ignores it, so the copy fails only when w can't be written.
+func osc52(w io.Writer, text string) error {
+	_, err := io.WriteString(w, "\x1b]52;c;"+base64.StdEncoding.EncodeToString([]byte(text))+"\a")
+	return err
 }
 
 func (t *tui) notify() {
@@ -409,7 +421,9 @@ func (t *tui) Menu(ctx context.Context, replyTo int) {
 		strings.Join(keys[:3], " · ") + "\n" + strings.Join(keys[3:], " · ") + "\n" +
 		"Esc          back to the room list · ? these keys · q quit\n\n" +
 		"The mouse: click a room to open it, a message to reply to it,\n" +
-		"a button to tap it, and x close to close the panel.\n\n" +
+		"a button to tap it, and x close to close the panel.\n" +
+		"Right-click a message to copy its text. Ctrl+Y copies the\n" +
+		"message you reply to.\n\n" +
 		"The panel, where t, p, a, w, m and ? show what they list:\n" +
 		"x            close it, from the room list or a room\n" +
 		"↑ ↓ or j k   scroll it, from a room\n" +
@@ -744,6 +758,14 @@ func (m *tuiModel) key(k tea.KeyMsg) (tea.Cmd, bool) {
 	switch s {
 	case "ctrl+c":
 		return m.quit(), true
+	case "ctrl+y":
+		m.confirm = tuiConfirm{}
+		if msg, ok := m.byID(m.reply); ok {
+			m.copyMsg(msg)
+		} else {
+			m.t.answer("Right-click a message to copy it, or click it and press Ctrl+Y.")
+		}
+		return nil, true
 	case "pgup":
 		m.scroller().PageUp()
 		return nil, true
@@ -806,7 +828,7 @@ func (m *tuiModel) key(k tea.KeyMsg) (tea.Cmd, bool) {
 
 // mouse scrolls with the wheel, and a click on a message in the open room replies to it: the
 // input line opens, saying whose message it answers. A click while the line finishes a command
-// does nothing.
+// does nothing. A right-click on a message copies it.
 func (m *tuiModel) mouse(e tea.MouseMsg) tea.Cmd {
 	switch {
 	case e.Button == tea.MouseButtonWheelUp:
@@ -816,8 +838,23 @@ func (m *tuiModel) mouse(e tea.MouseMsg) tea.Cmd {
 	case e.Action == tea.MouseActionPress && e.Button == tea.MouseButtonLeft && m.prompt.cmd == "":
 		m.confirm = tuiConfirm{}
 		return m.click(e.X, e.Y)
+	case e.Action == tea.MouseActionPress && e.Button == tea.MouseButtonRight:
+		m.confirm = tuiConfirm{}
+		if msg, ok := m.byID(m.msgAt(e.X, e.Y)); ok {
+			m.copyMsg(msg)
+		}
 	}
 	return nil
+}
+
+// copyMsg puts msg's text on the clipboard as it was sent, Markdown and all, and says so in the
+// status line.
+func (m *tuiModel) copyMsg(msg tuiMsg) {
+	if err := m.t.copy(msg.text); err != nil {
+		m.t.Notice(m.t.ctx, Post{Text: "❌ Couldn't copy " + msg.from + "'s message: " + err.Error()})
+		return
+	}
+	m.t.answer("📋 Copied " + msg.from + "'s message")
 }
 
 // click acts on what's drawn at column x and row y: it opens a room in the room list, taps a
@@ -934,10 +971,10 @@ func (m *tuiModel) firstUnread() int {
 	return 0
 }
 
-// replying is the message the input line replies to; ok is false for none.
-func (m *tuiModel) replying() (tuiMsg, bool) {
+// byID is message id as the screen last read it; ok is false for none.
+func (m *tuiModel) byID(id int) (tuiMsg, bool) {
 	for _, msg := range m.snap.msgs {
-		if msg.id == m.reply {
+		if msg.id == id {
 			return msg, true
 		}
 	}
@@ -2111,8 +2148,8 @@ func (m *tuiModel) keys() []tuiKey {
 	case m.mode == typing && m.prompt.cmd != "":
 		return []tuiKey{{"enter", "send", 0}, {"esc", "cancel", 0}}
 	case m.mode == typing && m.reply != 0:
-		return []tuiKey{{"enter", "send the reply", 0}, {"esc", "don't reply", 0}, {"ctrl+j", "new line", 1},
-			{"@", "an agent", 1}, {"pgup/pgdn", "scroll", 2}, {"ctrl+c", "quit", 1}}
+		return []tuiKey{{"enter", "send the reply", 0}, {"esc", "don't reply", 0}, {"ctrl+y", "copy it", 1},
+			{"ctrl+j", "new line", 1}, {"@", "an agent", 1}, {"pgup/pgdn", "scroll", 2}, {"ctrl+c", "quit", 1}}
 	case m.mode == typing:
 		return []tuiKey{{"enter", "send", 0}, {"ctrl+j", "new line", 1}, {"@", "an agent", 1}, {"esc", "back", 0},
 			{"pgup/pgdn", "scroll", 2}, {"ctrl+c", "quit", 1}}
@@ -2247,7 +2284,7 @@ func (m *tuiModel) main(w, h int) []string {
 		}
 	}
 	title := ""
-	if q, ok := m.replying(); ok {
+	if q, ok := m.byID(m.reply); ok {
 		title = "↩ " + q.from + ": " + firstLine(q.text)
 	}
 	out = append(out, ansi.Truncate(" "+status, w, "…")+strings.Repeat(" ", max(0, w-1-lipgloss.Width(status))))
