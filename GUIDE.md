@@ -920,12 +920,14 @@ Noodle loops and review cards work the same way.
    go run . config.yaml
    ```
 
-The top line counts the bots, the agents at work, the rooms waiting on you and the unread
-messages, then names the open room. Below it, the room list is on the left and the open room
-is on the right, with the input line in its own box under it. The open room's box has the
-room's name in its top border, then says where it works and whether Noodle runs there. The
-bottom line lists the keys
-that work now. On a narrow terminal it leaves out the least used ones.
+The top line counts what needs a look, each in its rooms' colour: the agents at work in green,
+the rooms waiting on you in orange and the unread messages in blue. A count of 0 is left out,
+so with nothing going on the line only names the open room. Below it, the room list is on the
+left and the open room is on the right, with the input line in its own box under it. The open
+room's box has the room's name in its top border, then says where it works and whether Noodle
+runs there. The bottom line lists the keys that work now. On a narrow terminal it leaves out
+the least used ones, and below 110 columns the room list narrows to 20 columns, cutting long
+names with `…`.
 
 The room list has a box for each of its three sections:
 
@@ -960,7 +962,11 @@ room that works in the workspace, the line is blank, so the header is as tall in
 The open room reads like a chat app. Each message sits in a bubble with its sender and time
 in the bubble's top border. Your messages are on the right. The agents' and agentroom's
 messages are on the left, with their buttons under the bubble. A message that follows its
-sender's previous one within three minutes drops the sender and the time.
+sender's previous one within three minutes drops the sender and the time. An agent's error,
+`⚠ I hit an error: …`, has a red border.
+
+When you open a room with unread messages, a dim `── new ──` rule sits over the first of them,
+and it stays there while the room is open.
 
 Enter sends what you wrote. Ctrl+J or Alt+Enter starts a new line in the same message, and
 the input's box grows with it, up to six rows. Most terminals send Shift+Enter and Ctrl+Enter
@@ -1062,10 +1068,11 @@ Each room's row starts with a mark that says what the room is doing:
 
 The column on the right of a row counts the messages that came since you last opened the
 room, and the room's name is bold. With none, the column says how long ago the room's newest
-message came, such as `17s`, `6m`, `3h` or `2d`. Your own messages don't count. 🍜 marks a
+message came, such as `now`, `17s`, `6m`, `3h` or `2d`. Your own messages don't count. 🍜 marks a
 running Noodle loop.
 
-Each room starts with its transcript, so a restart keeps the conversation. A room shows its
+Each room starts with its transcript, so a restart keeps the conversation, and a reply keeps
+its `↩` line. A room shows its
 newest 500 messages.
 
 #### Keys
