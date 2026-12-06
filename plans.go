@@ -108,8 +108,14 @@ var planFooters = map[backlogStage]string{
 }
 
 // postPlan posts p's card in the chat. A plan awaiting approval is recorded as announced.
+// The terminal approves in its panel, so there the chat gets one line without buttons: a card
+// would keep buttons that go stale once the panel settles the plan.
 func (r *Room) postPlan(ctx context.Context, project string, p itemPlan, replyTo int) {
 	card := r.planCard(project, p, replyTo)
+	if r.cfg.Frontend == "tui" && p.Stage == stageAwaiting {
+		card.Text = fmt.Sprintf("📋 Plan #%s %s waits for approval · /plans %s opens it", p.ID, p.Title, p.ID)
+		card.Buttons, card.Markdown = nil, false
+	}
 	if _, err := r.Post(ctx, card.As, project, card.Text, card.Buttons, replyTo); err != nil {
 		return // not announced; try again after the next run
 	}

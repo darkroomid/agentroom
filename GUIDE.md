@@ -1038,6 +1038,11 @@ another panel, such as a plan's Docs, replaces the panel instead.
 
 `/plans detail 3` shows the plan, TRD and TSD whole in the panel, instead of the HTML files it
 sends in Telegram. A plan shown in the panel isn't a message, so it doesn't count as announced.
+
+A plan waiting for approval is announced in its room as one line with no buttons, such as
+`📋 Plan #3 Return IDs waits for approval · /plans 3 opens it`. You approve or change it in the
+panel, so the room never keeps a card whose buttons have gone stale. Telegram still gets the
+whole card with its buttons.
 The room still gets the plan's card when Product writes it, and again when Product revises it
 after a Change.
 

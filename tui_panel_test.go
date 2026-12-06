@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -360,5 +361,28 @@ func TestTUIMembersButtonRemovesAMemberAfterYes(t *testing.T) {
 	})
 	if said := h.said("group:core"); said != "" {
 		t.Errorf("core holds:\n%s", said)
+	}
+}
+
+// In the terminal a plan waiting for approval is announced in its room as one line without
+// buttons: approving happens in the panel, so no card is left behind with stale buttons.
+func TestTUIAnnouncesAPlanAsALineWithoutButtons(t *testing.T) {
+	h := newTUIHarness(t)
+	h.returnIDs(t)
+	h.room.announcePlans(context.Background())
+	h.waitIn(t, "proj", "product: 📋 Plan #1 Return IDs waits for approval · /plans 1 opens it\n")
+	h.waitIn(t, "proj", "product: 📋 Plan #2 Export CSV waits for approval · /plans 2 opens it\n")
+	if heard := h.heard("proj"); strings.Contains(heard, "📋 Plan for") {
+		t.Errorf("a plan card landed in the room:\n%s", heard)
+	}
+	h.ui.mu.Lock()
+	for _, m := range h.ui.msgs {
+		if len(m.buttons) > 0 {
+			t.Errorf("%q has buttons %v", m.text, m.buttons)
+		}
+	}
+	h.ui.mu.Unlock()
+	if a := readLines(h.room.announcedPath()); !a["1"] || !a["2"] {
+		t.Errorf("announced %v, want 1 and 2", a)
 	}
 }
