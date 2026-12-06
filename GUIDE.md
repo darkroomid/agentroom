@@ -368,7 +368,7 @@ part, and the item is done once every project's build has landed.
 |---|---|---|
 | `agentroom backlog new --project api[,web] --kind feature\|bug\|chore --size small\|medium\|large [--jira KEY] "title"` | Product, QA, you | files an item awaiting approval, prints its number and `plan.md` path, commits it |
 | `agentroom backlog sync [project]` | `backlog-sync` | the project's approved items as Noodle's JSON lines; `plan` is the absolute path of `plan.md` |
-| `agentroom backlog done <id>` | `backlog-done` | marks the item built in this project with its merge commit, commits that and the project's spec; always exits 0 |
+| `agentroom backlog done <id>` | `backlog-done` | marks the item built in this project with its build commit, commits that and the project's spec. With no `feat(<id>)`/`fix(<id>)` commit or `Agentroom-Item: <id>` trailer on the checkout's branch, it leaves the item open and warns the chat; always exits 0 |
 | `agentroom backlog bundle <id>` | the build stage | squashes the item's worktree branch into one `feat(12): title` commit with an `Agentroom-Item: 12` trailer |
 | `agentroom backlog migrate [--dry-run] [--out dir]` | you, once | moves every project's old backlog in (6.5) |
 

@@ -238,12 +238,37 @@ func writeSync(b Backlog, project string, w io.Writer) error {
 	return nil
 }
 
-// markDone records that item id's build for project landed (checkout's HEAD), and commits it
-// in the workspace repo. Run again, it changes nothing.
+// buildCommit is the newest commit reachable from checkout's HEAD that builds item id: one with
+// bundle's "Agentroom-Item: <id>" trailer, or a "feat(<id>): " (fix, chore) subject. "" for none.
+func buildCommit(checkout string, id int) string {
+	if checkout == "" {
+		return ""
+	}
+	n := strconv.Itoa(id)
+	out, err := exec.Command("git", "-C", checkout, "log", "-1", "--format=%h", "-E",
+		"--grep=^Agentroom-Item: "+n+"$", "--grep=^(feat|fix|chore)\\("+n+"\\): ", "HEAD").Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// markDone records that item id's build for project landed (its build commit in checkout), and
+// commits it in the workspace repo. Run again, it changes nothing. An order that finished with
+// no build commit on checkout's branch leaves the item open, and the chat hears why.
 func markDone(b Backlog, id int, project, checkout string) error {
-	head := ""
-	if out, err := exec.Command("git", "-C", checkout, "rev-parse", "--short", "HEAD").Output(); checkout != "" && err == nil {
-		head = strings.TrimSpace(string(out))
+	head := buildCommit(checkout, id)
+	if head == "" {
+		if it, ok := b.Find(strconv.Itoa(id)); ok && it.Stage(project) != stageDone {
+			branch := "its checkout"
+			if out, err := exec.Command("git", "-C", checkout, "symbolic-ref", "-q", "--short", "HEAD").Output(); checkout != "" && err == nil {
+				branch = strings.TrimSpace(string(out))
+			}
+			postOutbox("engineer", fmt.Sprintf("⚠️ Noodle finished #%d %s in %s, but no commit for it is on %s, so it stays open. "+
+				"Check the order's worktree was cut from the branch the plan names.", id, it.Title, project, branch))
+		}
+		return fmt.Errorf("no commit for #%d in %s: none on %q's HEAD has an Agentroom-Item: %d trailer or a feat(%d)/fix(%d) subject; left open",
+			id, project, checkout, id, id, id)
 	}
 	changed := false
 	it, err := b.Update(id, func(it *Item) error {

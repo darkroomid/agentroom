@@ -17,7 +17,8 @@ one folder per item (`0012-presign-put/` is item `"12"`), where the workspace is
 above this project. The backlog adapter lists this project's items whose plan a human
 approved. The build stage lands item 12 as one commit, `feat(12): <title>`. When the order
 finishes, Noodle passes the order `id` to the `backlog-done` adapter, which marks the item
-built in this project.
+built in this project. With no such commit on the checkout's branch the item stays open, and
+the chat is told.
 
 - An order for a backlog item uses the item's `id` **exactly**: `"12"`. Not `"item-12"`,
   `"ord-12"` or `"12-presign-put"`; anything else leaves the item open forever.
