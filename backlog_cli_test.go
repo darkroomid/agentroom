@@ -248,6 +248,49 @@ func TestNewFilesAnItemForProduct(t *testing.T) {
 	}
 }
 
+// Noodle cuts every worktree from the branch its project's checkout has, so an item that must
+// be built on another branch is held from Noodle until that branch is checked out, and /todos
+// says what it waits for.
+func TestAnItemOnABranchWaitsUntilThatBranchIsCheckedOut(t *testing.T) {
+	_, repo, b := cliWorkspace(t, true)
+	if _, stderr, code := runCLI(t, repo, "new", "--branch", "feat/esign", "Sign it"); code != 0 {
+		t.Fatalf("new --branch: %d %s", code, stderr)
+	}
+	it, _ := b.Find("4")
+	if len(it.Projects) != 1 || it.Projects[0].Branch != "feat/esign" {
+		t.Fatalf("item 4's projects: %+v", it.Projects)
+	}
+	b.Update(4, func(it *Item) error { it.Approved = true; return nil })
+
+	out, stderr, code := runCLI(t, repo, "sync")
+	if code != 0 || strings.Contains(out, `"id":"4"`) || !strings.Contains(out, `"id":"1"`) {
+		t.Errorf("sync on main: %d\n%s", code, out)
+	}
+	if !strings.Contains(stderr, "#4 waits for branch feat/esign; proj has main checked out") {
+		t.Errorf("sync's note: %q", stderr)
+	}
+	if got := formatBacklog("proj", mustList(t, b, "proj"), checkedOut(filepath.Dir(repo))); !strings.Contains(got, "4. Sign it #feature · ⏸ waits for feat/esign (proj is on main)") {
+		t.Errorf("/todos on main:\n%s", got)
+	}
+
+	gitIn(t, repo, "checkout", "-q", "-b", "feat/esign")
+	if out, _, _ := runCLI(t, repo, "sync"); !strings.Contains(out, `"id":"4"`) {
+		t.Errorf("sync on feat/esign:\n%s", out)
+	}
+	if got := formatBacklog("proj", mustList(t, b, "proj"), checkedOut(filepath.Dir(repo))); !strings.Contains(got, "4. Sign it #feature · feat/esign\n") && !strings.HasSuffix(got, "4. Sign it #feature · feat/esign") {
+		t.Errorf("/todos on feat/esign:\n%s", got)
+	}
+}
+
+func mustList(t *testing.T, b Backlog, project string) []Item {
+	t.Helper()
+	items, err := b.ListFor(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return items
+}
+
 // The adapters Noodle runs are wrappers: run them as Noodle does, against a built agentroom.
 func TestTheNoodleAdaptersRunAgentroom(t *testing.T) {
 	ws, repo, b := cliWorkspace(t, false)

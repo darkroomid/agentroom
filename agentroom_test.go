@@ -1089,7 +1089,7 @@ func TestPlanApprovalFlow(t *testing.T) {
 	}
 	syncIDs := func() string {
 		var out strings.Builder
-		writeSync(h.room.backlog(), "proj", &out)
+		writeSync(h.room.backlog(), "proj", "", &out, io.Discard)
 		return out.String()
 	}
 

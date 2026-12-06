@@ -348,7 +348,8 @@ with a `.gitignore` that leaves projects and `.shared-*` out). Projects stay cod
 ```
 .backlog/
 ├── items/0012-presign-put/
-│   ├── item.yaml     id, title, kind, size, approved, projects (each with done and its commit),
+│   ├── item.yaml     id, title, kind, size, approved, projects (each with done, its commit and
+│   │                 the branch it must be built on, if any),
 │   │                 prd, jira, tags, legacy (old numbers such as onboarding#11)
 │   ├── plan.md       Product's: goal, story, acceptance criteria, ## Plan, ## Spec changes
 │   ├── trd.md        the engineer's: requirements
@@ -366,8 +367,8 @@ part, and the item is done once every project's build has landed.
 
 | Command | Who runs it | What it does |
 |---|---|---|
-| `agentroom backlog new --project api[,web] --kind feature\|bug\|chore --size small\|medium\|large [--jira KEY] "title"` | Product, QA, you | files an item awaiting approval, prints its number and `plan.md` path, commits it |
-| `agentroom backlog sync [project]` | `backlog-sync` | the project's approved items as Noodle's JSON lines; `plan` is the absolute path of `plan.md` |
+| `agentroom backlog new --project api[,web] --kind feature\|bug\|chore --size small\|medium\|large [--jira KEY] [--branch BRANCH] "title"` | Product, QA, you | files an item awaiting approval, prints its number and `plan.md` path, commits it. `--branch` names the branch it must be built on |
+| `agentroom backlog sync [project]` | `backlog-sync` | the project's approved items as Noodle's JSON lines; `plan` is the absolute path of `plan.md`. An item whose branch isn't the one checked out is held back (Noodle cuts every worktree from the checked-out branch), with a note on stderr; `/todos` shows `⏸ waits for <branch>` |
 | `agentroom backlog done <id>` | `backlog-done` | marks the item built in this project with its build commit, commits that and the project's spec. With no `feat(<id>)`/`fix(<id>)` commit or `Agentroom-Item: <id>` trailer on the checkout's branch, it leaves the item open and warns the chat; always exits 0 |
 | `agentroom backlog bundle <id>` | the build stage | squashes the item's worktree branch into one `feat(12): title` commit with an `Agentroom-Item: 12` trailer |
 | `agentroom backlog migrate [--dry-run] [--out dir]` | you, once | moves every project's old backlog in (6.5) |

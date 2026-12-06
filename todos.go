@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -30,8 +31,9 @@ func (r *Room) rel(path string) string {
 }
 
 // formatBacklog groups items by stage, leaving out empty stages. Of project ("" for every
-// project, each item then naming its projects).
-func formatBacklog(project string, items []Item) string {
+// project, each item then naming its projects). A build that must be on a branch names it, and
+// says it waits while its project has another checked out (on gives a project's branch).
+func formatBacklog(project string, items []Item, on func(project string) string) string {
 	where, empty := "the workspace", "📋 The workspace backlog has no items."
 	if project != "" {
 		where, empty = project, "📋 The "+project+" backlog has no items."
@@ -57,6 +59,15 @@ func formatBacklog(project string, items []Item) string {
 			}
 			if project == "" {
 				b.WriteString(" · " + it.ProjectNames())
+			}
+			for _, p := range it.Projects {
+				switch {
+				case p.Branch == "" || p.Done || project != "" && p.Name != project:
+				case p.waits(on(p.Name)):
+					fmt.Fprintf(&b, " · ⏸ waits for %s (%s is on %s)", p.Branch, p.Name, cmp(on(p.Name), "no branch"))
+				default:
+					b.WriteString(" · " + p.Branch)
+				}
 			}
 		}
 	}
@@ -109,7 +120,7 @@ func (r *Room) todosCmd(ctx context.Context, ans answer, arg, text string, reply
 		}
 	}
 	ans = ans.about("todos · "+cmp(name, "workspace"), name != "")
-	ans.sayWith(ctx, formatBacklog(name, items), tapRows(4, buttons...), replyTo)
+	ans.sayWith(ctx, formatBacklog(name, items, checkedOut(r.cfg.WorkspaceRoot)), tapRows(4, buttons...), replyTo)
 }
 
 // firstProject is the project an item's messages go to: its first.
