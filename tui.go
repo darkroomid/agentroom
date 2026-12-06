@@ -1415,12 +1415,14 @@ func (m *tuiModel) layout() {
 }
 
 // refresh rereads the room's state and redraws the open pane. The open room is the one the
-// front end says, unless that room isn't made yet, such as a group being renamed.
+// front end says, unless that room isn't made yet, such as a group being renamed. A rename or a
+// delete moves the open room before the room list, so the list is read first: a list without
+// the old room comes with the open room already moved, and the open room is never lost.
 func (m *tuiModel) refresh() {
+	m.sections = m.t.rooms()
 	m.snap = m.t.snapshot()
 	m.layout()
 	m.showPanel()
-	m.sections = m.t.rooms()
 	all := slices.Concat(m.sections[:]...)
 	was := m.pane
 	switch {
