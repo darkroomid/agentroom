@@ -139,12 +139,13 @@ const (
 
 // answerKinds are the commands that don't answer in the chat. One that changes a setting, or
 // starts or stops Noodle, answers with notices. One that shows the backlog, the plans, the
-// projects, a group's members or where the room works answers in a panel. The terminal doesn't
-// show their typed line either. Telegram answers every kind in the chat.
+// projects, a group's members, where the room works or the keys answers in a panel. The
+// terminal doesn't show their typed line either. Telegram answers every kind in the chat.
 var answerKinds = map[string]answerKind{
 	"/group": asNotice, "/invite": asNotice, "/remove": asNotice, "/rename": asNotice, "/ungroup": asNotice,
 	"/use": asNotice, "/reset": asNotice, "/new": asNotice, "/noodle": asNotice,
 	"/todos": inPanel, "/plans": inPanel, "/projects": inPanel, "/members": inPanel, "/where": inPanel,
+	"/menu": inPanel, "/start": inPanel,
 }
 
 // kindOf is where the answers to text show: in the chat, unless it's a command listed above.
