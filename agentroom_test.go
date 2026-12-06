@@ -1459,7 +1459,7 @@ func TestTodosCommandShowsTheBacklog(t *testing.T) {
 		return msgs[len(msgs)-1]
 	}
 
-	if got := say("/todos"); got != "📋 The workspace backlog has no items." {
+	if got := say("/todos"); !strings.HasPrefix(got, "📋 The workspace backlog has no items.\nAsk Product") {
 		t.Errorf("empty workspace: %q", got)
 	}
 
@@ -1493,7 +1493,7 @@ func TestTodosCommandShowsTheBacklog(t *testing.T) {
 	if got := say("/todos other"); got != "📋 Backlog for other\n\nQueued\n4. Shared client #chore\n5. Other only #feature" {
 		t.Errorf("other: %q", got)
 	}
-	if got := say("/todos third"); got != "📋 The third backlog has no items." {
+	if got := say("/todos third"); !strings.HasPrefix(got, "📋 The third backlog has no items.\nAsk Product") {
 		t.Errorf("empty backlog: %q", got)
 	}
 	if got := say("/todos nope"); !strings.Contains(got, `project "nope" not found`) {

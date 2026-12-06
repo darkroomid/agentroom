@@ -90,7 +90,8 @@ func newTUI(cfg *Config, state *State, stop context.CancelFunc) *tui {
 		dirty: make(chan struct{}, 1), byID: map[int]*tuiMsg{}, turns: map[*tuiTurn]bool{}, open: state.ActiveProject()}
 	for _, e := range state.Transcript() {
 		if e.Project != "" {
-			t.add(&tuiMsg{pane: e.Project, from: e.Author, text: e.Text, md: !isPerson(e.Author), at: e.At})
+			quote, text := splitReply(e.Text)
+			t.add(&tuiMsg{pane: e.Project, from: e.Author, text: text, quote: quote, md: !isPerson(e.Author), at: e.At})
 		}
 	}
 	t.seen = t.counts() // the transcript was there before; only what comes now is new
@@ -445,6 +446,24 @@ func (t *tui) sayTo(pane, text string, to int) {
 	go t.in(t.ctx, Inbound{Msg: id, From: t.user, Text: text, Chat: parseChat(pane), Quote: quote})
 }
 
+// splitReply takes a transcript entry apart as the room wrote it for a reply,
+// `(replying to who: "text") rest`: the quote a bubble starts with, "who: text's first line",
+// and the rest. An entry that isn't a reply is all rest.
+func splitReply(entry string) (quote, rest string) {
+	head, ok := strings.CutPrefix(entry, "(replying to ")
+	who, after, found := strings.Cut(head, ": ")
+	if !ok || !found {
+		return "", entry
+	}
+	q, err := strconv.QuotedPrefix(after)
+	text, err2 := strconv.Unquote(q)
+	rest, ok = strings.CutPrefix(after[len(q):], ") ")
+	if err != nil || err2 != nil || !ok {
+		return "", entry
+	}
+	return who + ": " + firstLine(text), rest
+}
+
 // firstLine is text's first line that isn't blank.
 func firstLine(text string) string {
 	for _, l := range strings.Split(text, "\n") {
@@ -572,9 +591,19 @@ func (t *tui) look(pane string, n int) {
 // The screen.
 
 const (
-	sidebarWidth = 30  // the room list's boxes, borders included
+	sidebarWidth = 30  // the room list's boxes, borders included, from wideFrom columns
+	narrowList   = 20  // the room list on a narrower screen: glyphs and short names
+	wideFrom     = 110 // how wide a screen gives the room list its full width
 	paneKeep     = 500 // a pane draws its newest this many messages, as the transcript keeps 500 lines
 )
+
+// listW is how wide the room list is: narrower on a narrow screen, so the room keeps its space.
+func (m *tuiModel) listW() int {
+	if m.w < wideFrom {
+		return narrowList
+	}
+	return sidebarWidth
+}
 
 type (
 	tuiDirty struct{}
@@ -630,6 +659,7 @@ type tuiModel struct {
 	pane      string         // the open room
 	button    tuiButton      // the highlighted button while choosing
 	reply     int            // the message the input line replies to, 0 for none
+	newID     int            // the open room's first message that was unread when it opened
 	drawn     []string       // the screen as last drawn, a line a row
 	roomAt    []string       // the room each of the room list's rows shows, "" for none
 	spans     map[int][2]int // message ID -> its first line in the pane and its buttons' line
@@ -793,7 +823,7 @@ func (m *tuiModel) mouse(e tea.MouseMsg) tea.Cmd {
 // click acts on what's drawn at column x and row y: it opens a room in the room list, taps a
 // button, closes the panel at its "x close", or replies to a message.
 func (m *tuiModel) click(x, y int) tea.Cmd {
-	if x < sidebarWidth {
+	if x < m.listW() {
 		if y < len(m.roomAt) && m.roomAt[y] != "" {
 			if m.mode == typing {
 				m.stopWriting()
@@ -812,7 +842,7 @@ func (m *tuiModel) click(x, y int) tea.Cmd {
 	if p := m.snap.panel; p.id != 0 {
 		left, bottom := m.w-m.panelWidth(), len(m.drawn)-1
 		if m.panelWidth() == 0 {
-			left, bottom = sidebarWidth, len(m.drawn)-1-m.inputRows()
+			left, bottom = m.listW(), len(m.drawn)-1-m.inputRows()
 		}
 		if x >= left && y < bottom {
 			if y == 1 && cellAt(line, "x close", left, x) {
@@ -829,7 +859,7 @@ func (m *tuiModel) click(x, y int) tea.Cmd {
 		return nil
 	}
 	if span := m.spans[id]; m.view.YOffset+y-2-chatHead == span[1] {
-		if i := buttonAt(line, m.buttons(id), sidebarWidth, x); i >= 0 {
+		if i := buttonAt(line, m.buttons(id), m.listW(), x); i >= 0 {
 			m.press(tuiButton{id, i})
 			return nil
 		}
@@ -876,7 +906,7 @@ func (m *tuiModel) msgAt(x, y int) int {
 		return 0
 	}
 	row := y - 2 - chatHead
-	if x <= sidebarWidth || x > sidebarWidth+1+m.view.Width || row < 0 || row >= m.view.Height {
+	if x <= m.listW() || x > m.listW()+1+m.view.Width || row < 0 || row >= m.view.Height {
 		return 0
 	}
 	line := m.view.YOffset + row
@@ -884,6 +914,22 @@ func (m *tuiModel) msgAt(x, y int) int {
 		if span[0] <= line && line <= span[1] {
 			return id
 		}
+	}
+	return 0
+}
+
+// firstUnread is the open room's first message from others since it was last on screen, 0 for
+// none.
+func (m *tuiModel) firstUnread() int {
+	n := m.snap.seen[m.pane]
+	for _, msg := range m.snap.msgs {
+		if msg.pane != m.pane || msg.from == m.t.user {
+			continue
+		}
+		if n == 0 {
+			return msg.id
+		}
+		n--
 	}
 	return 0
 }
@@ -1384,7 +1430,7 @@ func (m *tuiModel) panelWidth() int {
 	if m.snap.panel.id == 0 || m.w < panelFrom {
 		return 0
 	}
-	return (m.w - sidebarWidth) * 2 / 5
+	return (m.w - m.listW()) * 2 / 5
 }
 
 // layout sizes the room's messages and the panel's answer to the screen. Beside the room's box
@@ -1395,16 +1441,16 @@ func (m *tuiModel) layout() {
 		return
 	}
 	pw := m.panelWidth()
-	m.sizeInput(m.w - sidebarWidth - pw)
+	m.sizeInput(m.w - m.listW() - pw)
 	atBottom := m.view.AtBottom()
-	m.view.Width = max(20, m.w-sidebarWidth-pw-4) // the box's borders and a space each side
+	m.view.Width = max(20, m.w-m.listW()-pw-4) // the box's borders and a space each side
 	m.view.Height = max(3, m.h-bars-m.inputRows()-2-chatHead)
 	if atBottom {
 		m.view.GotoBottom()
 	}
 	w, h := pw, m.h-bars
 	if pw == 0 {
-		w, h = m.w-sidebarWidth, m.h-bars-m.inputRows()
+		w, h = m.w-m.listW(), m.h-bars-m.inputRows()
 	}
 	m.side.Width = max(1, w-4)
 	rows := len(panelButtons(m.snap.panel.buttons, plainButtons, m.side.Width))
@@ -1437,7 +1483,7 @@ func (m *tuiModel) refresh() {
 		m.t.show(m.pane)
 	}
 	if m.pane != was {
-		m.reply = 0
+		m.reply, m.newID = 0, m.firstUnread()
 	}
 	m.t.look(m.pane, m.snap.counts[m.pane])
 	m.snap.seen[m.pane] = m.snap.counts[m.pane]
@@ -1521,13 +1567,19 @@ func (m *tuiModel) content() string {
 			c = &tuiBlock{body: m.body(msg, bubbleText(w))}
 			m.cache[msg.id] = c
 		}
-		cont := i > 0 && follows(shown[i-1], msg)
+		cont := i > 0 && follows(shown[i-1], msg) && msg.id != m.newID
 		look := plainButtons
-		if m.mode == choosing {
+		switch {
+		case m.mode == choosing && msg.id == m.button.msg:
+			look = m.button.i
+		case m.mode == choosing:
 			look = dimButtons
-			if msg.id == m.button.msg {
-				look = m.button.i
-			}
+		case m.mode == typing && msg.id == m.reply:
+			look = replyLook
+		}
+		if msg.id == m.newID {
+			b.WriteString("\n" + newRule(w) + "\n")
+			line += 2
 		}
 		if c.full == "" || c.look != look || c.buttons != len(msg.buttons) || c.cont != cont {
 			c.full, c.look, c.buttons, c.cont = drawMsg(msg, c.body, look, cont, w), look, len(msg.buttons), cont
@@ -1566,10 +1618,19 @@ type tuiBlock struct {
 }
 
 // How a message's buttons look: plain, dim, or, from 0, the index of the highlighted one.
+// replyLook is plain buttons on the message the input line replies to, its border pink.
 const (
 	plainButtons = -1
 	dimButtons   = -2
+	replyLook    = -3
 )
+
+// newRule is the dim line w wide over the first message that came while the room was away.
+func newRule(w int) string {
+	label := " new "
+	left := max(0, (w-lipgloss.Width(label))/2)
+	return dim.Render(strings.Repeat("─", left) + label + strings.Repeat("─", max(0, w-left-lipgloss.Width(label))))
+}
 
 // follows reports whether msg comes from prev's sender, about the same project, within a few
 // minutes: it draws without its own header, right under prev.
@@ -1585,8 +1646,8 @@ func bubbleText(w int) int { return max(1, w*3/4-4) }
 // previous message (cont): the line it replies to, its body and its file in a rounded bubble
 // shrink-wrapped to them, on the right for a person's message and on the left for others'. The
 // bubble's top border says who sent it, about which project and when, unless cont. Its
-// buttons, as look says, go under it, and its border turns pink while one of them is
-// highlighted.
+// buttons, as look says, go under it. An error's border is red, and it turns pink while one of
+// its buttons is highlighted or the input line replies to it.
 func drawMsg(msg tuiMsg, body []string, look int, cont bool, w int) string {
 	lines := body
 	if msg.quote != "" {
@@ -1611,10 +1672,13 @@ func drawMsg(msg tuiMsg, body []string, look int, cont bool, w int) string {
 	}
 	in = min(in, bubbleText(w))
 	edge, indent := border, ""
-	if isPerson(msg.from) {
+	switch {
+	case isPerson(msg.from):
 		edge, indent = yours, strings.Repeat(" ", max(0, w-in-4))
+	case strings.HasPrefix(msg.text, "⚠"):
+		edge = failed
 	}
-	if look >= 0 {
+	if look >= 0 || look == replyLook {
 		edge = focus
 	}
 	top := edge.Render("╭" + strings.Repeat("─", in+2) + "╮")
@@ -1709,7 +1773,7 @@ func (m *tuiModel) View() string {
 	rows := m.rows()
 	body := max(1, m.h-bars)
 	pw := m.panelWidth()
-	left, right := m.sidebar(rows, body), m.main(m.w-sidebarWidth-pw, body)
+	left, right := m.sidebar(rows, body), m.main(m.w-m.listW()-pw, body)
 	lines := make([]string, 0, m.h)
 	lines = append(lines, ansi.Truncate(m.titleBar(rows), m.w, "…"))
 	var side []string
@@ -1733,10 +1797,13 @@ var (
 	border   = fg("240")
 	yours    = fg("61") // a person's bubble
 	focus    = fg("212")
+	failed   = fg("203") // an error's bubble
 	keyStyle = fg("250")
 )
 
-// titleBar is the app's name and live counts, then the open room.
+// titleBar is the app's name, then what needs a look, each in its rooms' colour: the agents at
+// work, the rooms waiting on you and the unread messages, each left out while it's 0. Then the
+// open room.
 func (m *tuiModel) titleBar(rows [3][]tuiRow) string {
 	waiting, unread := 0, 0
 	for _, section := range rows {
@@ -1747,8 +1814,21 @@ func (m *tuiModel) titleBar(rows [3][]tuiRow) string {
 			unread += r.unread
 		}
 	}
-	return brand.Render("agentroom") + fmt.Sprintf("  bots %d · working %d · waiting %d · unread %d  │  %s",
-		len(m.t.cfg.Agents), len(m.snap.working), waiting, unread, parseChat(m.pane).Name)
+	var counts []string
+	for _, c := range []struct {
+		n     int
+		what  string
+		state roomState
+	}{{len(m.snap.working), "working", roomWorking}, {waiting, "waiting", roomWaiting}, {unread, "unread", roomUnread}} {
+		if c.n > 0 {
+			counts = append(counts, roomLooks[c.state].style.Render(fmt.Sprintf("%d %s", c.n, c.what)))
+		}
+	}
+	bar := brand.Render("agentroom") + "  "
+	if len(counts) > 0 {
+		bar += strings.Join(counts, dim.Render(" · ")) + "  "
+	}
+	return bar + dim.Render("│") + "  " + parseChat(m.pane).Name
 }
 
 // sidebar is the room list, h lines: a box per section, BOTS and GROUPS as tall as their rooms
@@ -1778,13 +1858,13 @@ func (m *tuiModel) sidebar(rows [3][]tuiRow, h int) []string {
 					look = rowSelected
 				}
 			}
-			lines = append(lines, r.draw(sidebarWidth-2, look, now))
+			lines = append(lines, r.draw(m.listW()-2, look, now))
 		}
-		out = append(out, box(title, lines, sidebarWidth, heights[i], border)...)
+		out = append(out, box(title, lines, m.listW(), heights[i], border)...)
 		m.roomAt = append(m.roomAt, at...)
 	}
 	for len(out) < h {
-		out = append(out, strings.Repeat(" ", sidebarWidth))
+		out = append(out, strings.Repeat(" ", m.listW()))
 	}
 	return out[:h]
 }
@@ -1906,7 +1986,7 @@ func (m *tuiModel) row(key string) tuiRow {
 	return r
 }
 
-const colW = 4 // the room list's right column: "99+", "17s", "6m", "3h", "2d"
+const colW = 4 // the room list's right column: "99+", "now", "17s", "6m", "3h", "2d"
 
 // column is what r's right column says: how many messages came since it was on screen, else
 // how long ago its newest one came.
@@ -1922,11 +2002,13 @@ func (r tuiRow) column(now time.Time) string {
 	return age(now.Sub(r.last))
 }
 
-// age is d as claude-monitor shows it: 17s, 6m, 3h, 2d.
+// age is d as claude-monitor shows it: now, 17s, 6m, 3h, 2d.
 func age(d time.Duration) string {
 	switch {
+	case d < 10*time.Second:
+		return "now"
 	case d < time.Minute:
-		return fmt.Sprintf("%ds", max(0, int(d.Seconds())))
+		return fmt.Sprintf("%ds", int(d.Seconds()))
 	case d < time.Hour:
 		return fmt.Sprintf("%dm", int(d.Minutes()))
 	case d < 24*time.Hour:

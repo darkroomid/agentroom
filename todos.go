@@ -37,7 +37,7 @@ func formatBacklog(project string, items []Item) string {
 		where, empty = project, "📋 The "+project+" backlog has no items."
 	}
 	if len(items) == 0 {
-		return empty
+		return empty + "\nAsk Product for a feature or a fix: it files the item here, with its plan."
 	}
 	var b strings.Builder
 	b.WriteString("📋 Backlog for " + where)
