@@ -96,63 +96,79 @@ Decisions this shape makes:
 Doc captions are Markdown now. Telegram turns them into the same HTML as before, except a
 title with `*x*` or `_x_` in it renders as emphasis instead of literally.
 
+## Status (2026-12-06)
+
+All five PRs landed on `feat/tui` as commits c2a50ae, 06f63e8, ca36d05, c4c3557 and 7246ec7, not
+yet merged to main. A box is ticked only when a commit, a test or a check run on 2026-12-06 shows it.
+Still open:
+
+- PR1, PR2 and PR3's live checks against the real Telegram group. No run is recorded.
+- PR4's live scenario 4 (a Noodle review card). It needs a Noodle loop.
+- PR4's operator review of the key bindings and layout, before merge.
+
+Checked on 2026-12-06: `grep -l 'models\.' *.go` and `grep -l 'go-telegram' *.go` (tests aside)
+each list only commands.go, telegram.go and topics.go, a stricter result than PR1 and PR2 promised.
+`go test -race ./...` passes. PR2's recording front end gave way to the TUI itself, the second
+Frontend the tests drive. The @name handoff is TestGroupCommandsTakeAnAgentsNameOrHandle's
+`@engineer`. PR3's config test is TestTheTUIFrontEndNeedsNoTelegramSettings.
+
 ## PR1: the room's own Button type
 
-- [ ] Depends on: nothing
-- [ ] Files: new chat.go (Button, Post); every file listed for PR1 above
-- [ ] Change: replace `models.InlineKeyboardButton` with `Button` in all room code. `sendIn`
+- [x] Depends on: nothing
+- [x] Files: new chat.go (Button, Post); every file listed for PR1 above
+- [x] Change: replace `models.InlineKeyboardButton` with `Button` in all room code. `sendIn`
       converts to Telegram's type at the last step. This is a mechanical swap, so write it as
       a gofmt -r rule or an ast-grep rewrite and commit the rule in the PR description.
-- [ ] Result: `grep -l 'models\.' *.go` lists only room.go, topics.go, taps.go (menu),
+- [x] Result: `grep -l 'models\.' *.go` lists only room.go, topics.go, taps.go (menu),
       commands.go and docview.go (SendDocument).
-- [ ] Unit: `go test -race ./...` green with no test edited except type names
+- [x] Unit: `go test -race ./...` green with no test edited except type names
 - [ ] Live: run against the real group, `/plans`, tap Plan, tap Approve. Same buttons, same result.
-- [ ] Perf: n/a, no hot path
+- [x] Perf: n/a, no hot path
 
 ## PR2: the Frontend seam, Telegram behind it
 
-- [ ] Depends on: PR1
-- [ ] Files: new telegram.go takes bots, onMessage's Telegram half, onButton's parsing,
+- [x] Depends on: PR1
+- [x] Files: new telegram.go takes bots, onMessage's Telegram half, onButton's parsing,
       topics.go, showMenu, RegisterCommands, typing, sendIn and the SendDocument half of
       docview. `Room` keeps `ui Frontend` in place of `bots`. `command`, `onButton` and
       `onTap` take an `Inbound`, so `replyTo`, `Here` and the closures travel together.
-- [ ] Change: `Room.onInbound(ctx, Inbound)` becomes the single entry point. It is today's
+- [x] Change: `Room.onInbound(ctx, Inbound)` becomes the single entry point. It is today's
       onMessage after the Telegram filtering, plus onButton after the allow-list check.
       The allow-list stays in the Telegram front end, because it is a Telegram boundary.
-- [ ] Result: `grep -l 'go-telegram' *.go` lists only telegram.go, topics.go, commands.go and
+- [x] Result: `grep -l 'go-telegram' *.go` lists only telegram.go, topics.go, commands.go and
       tests. (topics.go and commands.go are Telegram's own; telegram_html.go never imported it.)
-- [ ] Unit: the harness builds the room through `newTelegram(cfg, bots)` against fakeTelegram.
+- [x] Unit: the harness builds the room through `newTelegram(cfg, bots)` against fakeTelegram.
       Every existing test passes unchanged in what it asserts. Add one test: a fake Frontend
       that records Posts runs `/projects` and gets the same text and buttons the Telegram
       test sees. That proves the room no longer needs Telegram.
 - [ ] Live: real group with Topics on. A post lands in its project's topic, `/use` inside a
       topic links it, a review card's Approve merges, `/plans detail <id>` sends the HTML files.
-- [ ] Perf: n/a
+- [x] Perf: n/a
 
 ## PR3: config picks the front end; agents stop saying "Telegram"
 
-- [ ] Depends on: PR2
-- [ ] Files: config.go, room.go (runAgent prompt), prompts/*.md, config.example.yaml, main.go
+- [x] Depends on: PR2
+- [x] Files: config.go, room.go (runAgent prompt), prompts/*.md, config.example.yaml, main.go
       (as built: also plans.go's addressProduct, and the descriptions of the execute, qa,
       telegram-post and tech-spec skills; the telegram-post skill keeps its name)
-- [ ] Change: `frontend: telegram | tui`, defaulting to telegram. Only telegram requires
+- [x] Change: `frontend: telegram | tui`, defaulting to telegram. Only telegram requires
       chat_id, allowed_users, tokens and listener tokens. Add `AgentConfig.Handle()`, which
       returns `Username` or else the agent's name. `mentions` uses it, so `@engineer` hands
       off in the TUI where no bot usernames exist. The prompts say "the team chat"
       instead of "Telegram group", and room.go:456 says the same.
-- [ ] Result: a config with `frontend: tui` and no tokens loads. A telegram config with a
+- [x] Result: a config with `frontend: tui` and no tokens loads. A telegram config with a
       missing token still fails with today's message.
-- [ ] Unit: table test over LoadConfig for both modes. Handoff test with an empty Username
+- [x] Unit: table test over LoadConfig for both modes. Handoff test with an empty Username
       and `@engineer` in the reply.
 - [ ] Live: `go run . config.yaml` with today's config behaves as before.
-- [ ] Perf: n/a
+- [x] Perf: n/a
 
 ## PR4: the TUI front end
 
-- [ ] Depends on: PR3
-- [ ] Files: tui.go (or `tui/` if it grows past ~600 lines), main.go, go.mod
+- [x] Depends on: PR3
+- [x] Files: tui.go (or `tui/` if it grows past ~600 lines), main.go, go.mod
       (bubbletea, bubbles, lipgloss, glamour)
-- [ ] Change: `newTUI(cfg, state)` implements Frontend.
+- [x] Change: `newTUI(cfg, state)` implements Frontend.
   - Layout: a project list on the left (▶ active, 🍜 when Noodle runs, a dot for unread), the
     selected project's chat in a viewport, and an input line at the bottom. A pane for the
     workspace holds answers with `Project == ""`.
@@ -172,8 +188,8 @@ title with `*x*` or `_x_` in it renders as emphasis instead of literally.
     screen.
   - Quit: Ctrl+C cancels ctx. Shutdown waits for Claude runs as `Listen` does today, and shows
     "waiting for N runs" until they end.
-- [ ] Result: `go run . config.yaml` with `frontend: tui` opens the UI and works end to end.
-- [ ] Unit: drive the bubbletea model with key messages (teatest). Typing `/projects` shows the
+- [x] Result: `go run . config.yaml` with `frontend: tui` opens the UI and works end to end.
+- [x] Unit: drive the bubbletea model with key messages (teatest). Typing `/projects` shows the
       list, Alt+1 on it switches project, and a fake Post with buttons renders `[1 …]`.
 - [ ] Live (control-cli, tmux send-keys plus capture-pane, pass predicates):
   1. Typing `/projects` shows every workspace folder.
@@ -183,7 +199,7 @@ title with `*x*` or `_x_` in it renders as emphasis instead of literally.
      queued in `/todos`.
   4. `/noodle start`, then a review card from QA. Approve merges, and `noodle status` agrees.
   5. Ctrl+C during a run exits after the run and leaves the terminal clean (`stty -a` unchanged).
-- [ ] Perf: a pane with 2,000 transcript lines scrolls and redraws under 16 ms per frame.
+- [x] Perf: a pane with 2,000 transcript lines scrolls and redraws under 16 ms per frame.
       Probe: a teatest benchmark of View(). The baseline is measured on the first commit of
       this PR. Fails at more than 16 ms.
 - [ ] Operator review before merge: the key bindings and layout are an interaction call.
@@ -206,10 +222,10 @@ As built:
 
 ## PR5: docs
 
-- [ ] Depends on: PR4
-- [ ] Files: README.md (a "Run in the terminal" section), GUIDE.md (choosing a front end, TUI
+- [x] Depends on: PR4
+- [x] Files: README.md (a "Run in the terminal" section), GUIDE.md (choosing a front end, TUI
       keys), config.example.yaml (`frontend:` with a comment)
-- [ ] Verify: a fresh reader can start the TUI from the README alone. Check it by following
+- [x] Verify: a fresh reader can start the TUI from the README alone. Check it by following
       the README in a clean shell.
 
 As built: README "Run in the terminal", GUIDE 10.4 (how-to and keys), a pointer from the
