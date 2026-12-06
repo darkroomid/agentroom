@@ -110,7 +110,7 @@ func listRows(screen string) map[string]listRow {
 func (h *tuiHarness) listed(name string) bool { _, ok := h.rows()[name]; return ok }
 
 // isAge reports whether col is an age, as the right column shows one: 17s, 6m, 3h, 2d.
-func isAge(col string) bool { return regexp.MustCompile(`^\d+[smhd]$`).MatchString(col) }
+func isAge(col string) bool { return regexp.MustCompile(`^(now|\d+[smhd])$`).MatchString(col) }
 
 // row is room name's row in the room list. It fails the test if there is none.
 func (h *tuiHarness) row(t *testing.T, name string) listRow {

@@ -229,7 +229,8 @@ func TestTUIThePanelSitsBesideTheRoomOnlyWhenWide(t *testing.T) {
 		h.m.Update(tea.WindowSizeMsg{Width: c.w, Height: c.h})
 		top := strings.Split(h.screen(), "\n")[1]
 		room, panel := column(top, "╭ proj "), column(top, "╭ projects ─ x close")
-		if beside := room == sidebarWidth && panel > room; beside != c.beside || (!c.beside && panel != sidebarWidth) {
+		list := h.m.listW() // the room list is narrower on a narrow screen
+		if beside := room == list && panel > room; beside != c.beside || (!c.beside && panel != list) {
 			t.Errorf("%dx%d: the room's box at %d, the panel at %d:\n%s", c.w, c.h, room, panel, h.screen())
 		}
 		if c.beside && panel != c.w-(c.w-sidebarWidth)*2/5 {
@@ -237,7 +238,7 @@ func TestTUIThePanelSitsBesideTheRoomOnlyWhenWide(t *testing.T) {
 		}
 	}
 	h.press(letter('x'))
-	if top := strings.Split(h.screen(), "\n")[1]; column(top, "╭ proj ") != sidebarWidth {
+	if top := strings.Split(h.screen(), "\n")[1]; column(top, "╭ proj ") != h.m.listW() {
 		t.Errorf("after x the room's box is back:\n%s", h.screen())
 	}
 }
