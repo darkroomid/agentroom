@@ -1213,6 +1213,18 @@ func TestTUIAtListsAGroupsMembersFirstAndEscClosesIt(t *testing.T) {
 	if v := h.m.input.Value(); v != "@engineer " {
 		t.Fatalf("Tab, Tab, Shift+Tab then Enter made the line %q", v)
 	}
+	// The highlight goes round: past the last agent to the first, before the first to the last.
+	h.write("@")
+	h.press(tab, tab, tab, enter)
+	if v := h.m.input.Value(); v != "@engineer @qa " {
+		t.Fatalf("Tab past the last agent should come back to the first; the line is %q", v)
+	}
+	h.write("@")
+	h.press(tea.KeyMsg{Type: tea.KeyShiftTab}, enter)
+	if v := h.m.input.Value(); v != "@engineer @qa @pm_bot " {
+		t.Fatalf("Shift+Tab on the first agent should go to the last; the line is %q", v)
+	}
+	h.m.input.Reset()
 	h.write("@q")
 	h.press(escape)
 	if s := h.screen(); strings.Contains(s, "esc close the list") || !h.m.input.Focused() {

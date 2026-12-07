@@ -824,8 +824,8 @@ func (m *tuiModel) key(k tea.KeyMsg) (tea.Cmd, bool) {
 			m.complete(at, handles[min(m.pick, len(handles)-1)])
 			return nil, true
 		case "tab", "down", "shift+tab", "up":
-			step := map[string]int{"tab": 1, "down": 1, "shift+tab": -1, "up": -1}[s]
-			m.pick = max(0, min(len(handles)-1, m.pick+step))
+			step, n := map[string]int{"tab": 1, "down": 1, "shift+tab": -1, "up": -1}[s], len(handles)
+			m.pick = (min(m.pick, n-1) + step + n) % n // past either end it goes round
 			return nil, true
 		case "esc":
 			if m.prompt.cmd == "" {

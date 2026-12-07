@@ -1164,7 +1164,7 @@ The highlighted button is reversed. While you choose, the other messages' button
 | Key on the input line | Does |
 |---|---|
 | Enter | Send the line |
-| @ | List the agents whose handle or name starts with what you type next. In a group, its members come first. Enter puts the highlighted one in the line, Tab and ↓ move the highlight down, Shift+Tab and ↑ move it up, and Esc closes the list |
+| @ | List the agents whose handle or name starts with what you type next. In a group, its members come first. Enter puts the highlighted one in the line, Tab and ↓ move the highlight down, Shift+Tab and ↑ move it up, going round from one end of the list to the other, and Esc closes the list |
 | Esc | Go back to the room |
 
 | Key anywhere | Does |
