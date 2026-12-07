@@ -40,6 +40,7 @@ func newTUIHarness(t *testing.T) *tuiHarness {
 	h.m = newTUIModel(h.ui)
 	h.m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
 	t.Cleanup(h.room.runs.Wait)
+	t.Cleanup(h.ui.ins.Wait) // first, as in Run: the turns a typed line starts are counted before that wait
 	return h
 }
 

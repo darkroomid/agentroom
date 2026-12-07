@@ -39,6 +39,8 @@ type tui struct {
 	user  string             // the transcript's name for whoever sits at the terminal
 	ctx   context.Context
 	in    func(context.Context, Inbound)
+	ins   sync.WaitGroup // calls of in still running: Run waits for them, so every agent turn
+	// they start is counted before the room waits for its turns
 	dirty chan struct{} // something changed; the screen redraws
 
 	mu     sync.Mutex
@@ -135,6 +137,7 @@ func (t *tui) Run(ctx context.Context, in func(context.Context, Inbound)) {
 	}
 	t.stop()
 	fmt.Fprintln(os.Stderr, "agentroom: stopping; waiting for agent turns to end")
+	t.ins.Wait()
 }
 
 // osc52 writes to w the sequence that asks a terminal to put text on the system clipboard:
@@ -457,7 +460,7 @@ func (t *tui) sayTo(pane, text string, to int) {
 	} else {
 		id = t.file(m)
 	}
-	go t.in(t.ctx, Inbound{Msg: id, From: t.user, Text: text, Chat: parseChat(pane), Quote: quote})
+	t.ins.Go(func() { t.in(t.ctx, Inbound{Msg: id, From: t.user, Text: text, Chat: parseChat(pane), Quote: quote}) })
 }
 
 // splitReply takes a transcript entry apart as the room wrote it for a reply,
@@ -500,13 +503,13 @@ func (t *tui) tap(id int, data string) {
 	if m == nil {
 		return
 	}
-	go func() {
+	t.ins.Go(func() {
 		t.in(t.ctx, Inbound{Msg: id, From: t.user, Tap: data, Chat: parseChat(t.paneOf(id)),
 			Answer: t.answer, Clear: func() { t.clear(id) }})
 		if p != nil && p.msg == m {
 			t.again(p)
 		}
-	}()
+	})
 }
 
 // again runs panel p's command, which shows it as things stand, if it's still the panel.
