@@ -980,12 +980,17 @@ reply but keeps what you wrote. A reply to an agent's message goes to that agent
 and handoffs). Your bubble starts with the line it replies to. The mouse wheel scrolls the
 room, or the panel while one is open.
 
-Right-click a message to copy its text to the clipboard as it was sent, Markdown and all.
-While you reply to a message, Ctrl+Y copies it. The status line says
-`📋 Copied engineer's message`. The copy goes through the terminal as an OSC 52 sequence,
-which WezTerm and Windows Terminal take. To select what the screen shows instead, bubble
-borders and all, hold Shift as you drag. WezTerm and Windows Terminal then select text rather
-than send the mouse events to agentroom.
+To copy part of what the room shows, drag over it with the mouse, then press y. The text you
+drag over is reversed. y copies it to the clipboard without the bubbles' borders, and the
+status line says `📋 Copied 3 lines`. Esc or another click drops the selection. A drag that
+starts while you write leaves the input line as Esc does, and keeps what you wrote. Right-click
+a message to copy all its text as it was sent, Markdown and all. The status line then says
+`📋 Copied engineer's message`.
+
+A copy goes through the terminal as an OSC 52 sequence, which WezTerm and Windows Terminal
+take. To have the terminal select text instead, bubble borders and all, hold Shift as you
+drag. WezTerm and Windows Terminal then select text rather than send the mouse events to
+agentroom.
 
 The rest works with the mouse too. Click a room in the room list to open it and go into it. A
 click on a button taps it as Tab and Enter would, so a tap that can't be undone still asks y/n.
@@ -1127,7 +1132,8 @@ the input says `Press Enter to go into the room first.`
 | x | Close the panel |
 | / | Write a command. The line starts with `/` |
 | ↑ ↓, j k | Scroll the panel one line while it's open, else the room |
-| Esc | Go back to the room list |
+| y | Copy the text you dragged over. With none, the line above the input says how to select it |
+| Esc | Drop the text you dragged over. With none, go back to the room list |
 | ? | Show the keys in the panel |
 | q | Stop agentroom |
 
@@ -1156,7 +1162,6 @@ The highlighted button is reversed. While you choose, the other messages' button
 | Key on the input line | Does |
 |---|---|
 | Enter | Send the line |
-| Ctrl+Y | While you reply, copy the message you reply to. Otherwise the line above the input says how to copy |
 | @ | List the agents whose handle or name starts with what you type next. In a group, its members come first. Tab or Enter puts the highlighted one in the line, ↑ and ↓ move the highlight, and Esc closes the list |
 | Esc | Go back to the room |
 
