@@ -152,7 +152,7 @@ var answerKinds = map[string]answerKind{
 func kindOf(text string) answerKind {
 	cmd, arg := splitCommand(text)
 	if cmd == "/prd" && arg != "" { // /prd lists the PRDs; its add, sync and rm say what they did
-		return inChat
+		return asNotice
 	}
 	return answerKinds[cmd]
 }

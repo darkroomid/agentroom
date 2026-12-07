@@ -105,7 +105,7 @@ func TestTUIListCommandsShowInThePanel(t *testing.T) {
 	}
 }
 
-// t, p, a, w and c show in the panel; /prd's add, sync and rm answer in the room.
+// t, p, a, w and c show in the panel.
 func TestTUIMenuLettersSendTheirCommandsInARoom(t *testing.T) {
 	for _, c := range []struct {
 		key                rune
@@ -116,16 +116,11 @@ func TestTUIMenuLettersSendTheirCommandsInARoom(t *testing.T) {
 		{'a', "/projects", "projects", "Projects in"},
 		{'w', "/where", "where · proj", "This room is proj."},
 		{'c', "/prd", "PRDs", "No PRDs yet"},
-		{0, "/prd rm 9", "", "Not tracked"},
 	} {
 		t.Run(string(c.key), func(t *testing.T) {
 			h := newTUIHarness(t)
 			h.goTo(t, "proj")
-			if c.key == 0 {
-				h.typeLine(c.cmd)
-			} else {
-				h.press(enter, letter(c.key))
-			}
+			h.press(enter, letter(c.key))
 			if c.title == "" {
 				if s := h.waitFor(t, c.answer); !strings.Contains(s, c.cmd+" ") {
 					t.Errorf("%c didn't send %s into the room:\n%s", c.key, c.cmd, s)
@@ -392,8 +387,9 @@ func TestTUIAnnouncesAPlanAsALineWithoutButtons(t *testing.T) {
 	}
 }
 
-// c lists the PRDs in the panel. Its 🗑 asks y/n, the room says what it removed, and the panel
-// shows the list as it then stands.
+// c lists the PRDs in the panel. Its 🗑 asks y/n, the status line says what it removed, and the
+// panel shows the list as it then stands. /prd's add, sync and rm, typed, answer on the status
+// line too, an error included, and leave the room as it was.
 func TestTUIPRDPanelRemovesAPageAfterYes(t *testing.T) {
 	h := newTUIHarness(t)
 	if _, err := writePRD(prdDir(h.room.cfg), prdPage{ID: "111", Title: "Checkout v2", Version: 3, Body: "Pay."}, time.Now()); err != nil {
@@ -408,9 +404,14 @@ func TestTUIPRDPanelRemovesAPageAfterYes(t *testing.T) {
 		t.Fatalf("🗑 asks %q:\n%s", got, h.screen())
 	}
 	h.press(letter('y'))
-	waitFor(t, "the room to say what went", func() bool { return strings.Contains(h.said("proj"), "Stopped tracking Checkout v2") })
+	waitFor(t, "the notice of what went", func() bool { return h.notice() == "🗑 Stopped tracking Checkout v2" })
 	waitFor(t, "the panel to show the list as it stands", func() bool {
 		_, text := h.panel()
 		return strings.Contains(text, "No PRDs yet")
 	})
+	t.Setenv("CONFLUENCE_URL", "")
+	h.sayAndNotice(t, "proj", "/prd add 222", "❌ set CONFLUENCE_URL")
+	if said := h.said("proj"); said != "" {
+		t.Errorf("proj holds:\n%s", said)
+	}
 }

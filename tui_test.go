@@ -235,8 +235,8 @@ func TestTUIAnEmptyGroupSaysSoWithoutAMessage(t *testing.T) {
 // room, and the answer is agentroom's, not the listener agent's.
 func TestTUIAnInfoCommandAnswersAsAgentroom(t *testing.T) {
 	h := newTUIHarness(t)
-	h.sayAndWait(t, "proj", "/prd rm 9", "agentroom: ")
-	if said := h.said("proj"); !strings.HasPrefix(said, h.ui.user+": /prd rm 9\n") || strings.Contains(said, "product: ") {
+	h.sayAndWait(t, "proj", "/backlog", "agentroom: ")
+	if said := h.said("proj"); !strings.HasPrefix(said, h.ui.user+": /backlog\n") || strings.Contains(said, "product: ") {
 		t.Errorf("proj holds:\n%s", said)
 	}
 	h.goTo(t, "proj")
