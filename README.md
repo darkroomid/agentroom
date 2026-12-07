@@ -93,7 +93,8 @@ In a room, single keys act in that room. Its box turns pink.
 
 Esc goes back one step: from the input line or the buttons to the room, and from the room to
 the list. n, i and e ask on the input line behind a label that Backspace can't delete. Esc
-cancels it. While you write, @ lists the agents, and Tab puts one in the line. PgUp and PgDn
+cancels it. While you write, @ lists the agents: Tab and Shift+Tab move down and up, and Enter puts one in
+the line. PgUp and PgDn
 scroll, and Ctrl+C stops agentroom from anywhere.
 
 The log goes to `agentroom.log` next to `state_file`. GUIDE.md 10.4 has the details.

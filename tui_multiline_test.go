@@ -23,7 +23,7 @@ func TestTUIAMessageCanHaveSeveralLines(t *testing.T) {
 			t.Errorf("the input's box doesn't show %q:\n%s", l, before)
 		}
 	}
-	h.press(tea.KeyMsg{Type: tea.KeyTab}, typed("hi"), enter)
+	h.press(enter, typed("hi"), enter)
 	want := "first line\nsecond line\nthird @pm_bot hi"
 	waitFor(t, "the message in proj", func() bool { return strings.Contains(h.said("proj"), want) })
 	after := h.screen()

@@ -1011,9 +1011,9 @@ func TestTUINewGroupsLabelOutlivesBackspace(t *testing.T) {
 		t.Fatalf("Backspace on the empty line, which holds %q:\n%s", h.m.input.Value(), s)
 	}
 	h.write("crew @p")
-	h.press(tab)
+	h.press(enter)
 	if v := h.m.input.Value(); v != "crew @pm_bot " {
-		t.Fatalf("Tab on @p made the line %q", v)
+		t.Fatalf("Enter on @p made the line %q", v)
 	}
 	h.press(enter)
 	waitFor(t, "crew's notice", func() bool { return strings.Contains(h.notice(), "crew: @pm_bot.") })
@@ -1041,7 +1041,7 @@ func TestTUIInviteInAGroupRoomPicksAgentsFromTheList(t *testing.T) {
 	if got := h.status(); got != "@qa" {
 		t.Fatalf("q after @pm_bot lists %q", got)
 	}
-	h.press(tab)
+	h.press(enter)
 	if v := h.m.input.Value(); v != "@pm_bot @qa " {
 		t.Fatalf("two picks made the line %q", v)
 	}
@@ -1202,9 +1202,16 @@ func TestTUIAtListsAGroupsMembersFirstAndEscClosesIt(t *testing.T) {
 	if i, j, k := strings.Index(s, "@qa"), strings.Index(s, "@engineer"), strings.Index(s, "@pm_bot"); i < 0 || j < i || k < j {
 		t.Fatalf("@ in core should list qa, then the others:\n%s", s)
 	}
-	h.press(tea.KeyMsg{Type: tea.KeyDown}, tea.KeyMsg{Type: tea.KeyTab})
+	h.press(tab, tab, tea.KeyMsg{Type: tea.KeyShiftTab})
+	if v := h.m.input.Value(); v != "@" {
+		t.Fatalf("Tab and Shift+Tab should only move the highlight; the line is %q", v)
+	}
+	if s := h.screen(); !strings.Contains(s, "enter pick • tab/shift+tab choose • esc close the list") {
+		t.Errorf("the list's keys:\n%s", s)
+	}
+	h.press(enter)
 	if v := h.m.input.Value(); v != "@engineer " {
-		t.Fatalf("Down then Tab made the line %q", v)
+		t.Fatalf("Tab, Tab, Shift+Tab then Enter made the line %q", v)
 	}
 	h.write("@q")
 	h.press(escape)

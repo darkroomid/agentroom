@@ -1145,8 +1145,9 @@ the label, and the line holds only what you type. Enter sends the command with y
 Esc cancels it. Either way, you go back to where you pressed the key.
 
 In the invite prompt, the list of agents opens at once and leaves out the group's members.
-Type the start of an agent's handle or name, with or without `@`, to narrow it. Tab or Enter
-puts `@handle ` in the line, so one line can invite several agents. The new group prompt lists
+Type the start of an agent's handle or name, with or without `@`, to narrow it. Tab and Shift+Tab
+move the highlight down and up, and Enter puts `@handle ` in the line, so one line can invite
+several agents. The new group prompt lists
 the agents after the group's name.
 
 | Key while choosing a button | Does |
@@ -1162,7 +1163,7 @@ The highlighted button is reversed. While you choose, the other messages' button
 | Key on the input line | Does |
 |---|---|
 | Enter | Send the line |
-| @ | List the agents whose handle or name starts with what you type next. In a group, its members come first. Tab or Enter puts the highlighted one in the line, ↑ and ↓ move the highlight, and Esc closes the list |
+| @ | List the agents whose handle or name starts with what you type next. In a group, its members come first. Enter puts the highlighted one in the line, Tab and ↓ move the highlight down, Shift+Tab and ↑ move it up, and Esc closes the list |
 | Esc | Go back to the room |
 
 | Key anywhere | Does |

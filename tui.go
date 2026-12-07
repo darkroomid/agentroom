@@ -820,11 +820,12 @@ func (m *tuiModel) key(k tea.KeyMsg) (tea.Cmd, bool) {
 	}
 	if at, handles, _ := m.mention(); len(handles) > 0 {
 		switch s {
-		case "tab", "enter":
+		case "enter":
 			m.complete(at, handles[min(m.pick, len(handles)-1)])
 			return nil, true
-		case "up", "down":
-			m.pick = max(0, min(len(handles)-1, m.pick+map[string]int{"up": -1, "down": 1}[s]))
+		case "tab", "down", "shift+tab", "up":
+			step := map[string]int{"tab": 1, "down": 1, "shift+tab": -1, "up": -1}[s]
+			m.pick = max(0, min(len(handles)-1, m.pick+step))
 			return nil, true
 		case "esc":
 			if m.prompt.cmd == "" {
@@ -2273,9 +2274,9 @@ func (m *tuiModel) keys() []tuiKey {
 	case m.confirm.do != nil:
 		return []tuiKey{{"y", m.confirm.yes, 0}, {"any other key", "cancels", 0}}
 	case m.mode == typing && len(handles) > 0 && m.prompt.cmd != "":
-		return []tuiKey{{"tab/enter", "pick", 0}, {"↑↓", "choose", 0}, {"esc", "cancel", 0}}
+		return []tuiKey{{"enter", "pick", 0}, {"tab/shift+tab", "choose", 0}, {"esc", "cancel", 0}}
 	case m.mode == typing && len(handles) > 0:
-		return []tuiKey{{"tab/enter", "pick", 0}, {"↑↓", "choose", 0}, {"esc", "close the list", 0}}
+		return []tuiKey{{"enter", "pick", 0}, {"tab/shift+tab", "choose", 0}, {"esc", "close the list", 0}}
 	case m.mode == typing && m.prompt.cmd != "":
 		return []tuiKey{{"enter", "send", 0}, {"esc", "cancel", 0}}
 	case m.mode == typing && m.reply != 0:
