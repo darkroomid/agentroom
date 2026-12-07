@@ -3,11 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
-	"log"
 	"strings"
-
-	"github.com/go-telegram/bot"
-	"github.com/go-telegram/bot/models"
 )
 
 // Buttons instead of typing, two kinds:
@@ -35,38 +31,16 @@ func menuCommand(text string) (string, bool) {
 	return "", false
 }
 
-// showMenu answers /menu: it puts the command keys at the bottom of the chat, where they stay.
-func (r *Room) showMenu(ctx context.Context, replyTo int) {
-	var kb [][]models.KeyboardButton
-	for _, row := range menuKeys {
-		var keys []models.KeyboardButton
-		for _, k := range row {
-			keys = append(keys, models.KeyboardButton{Text: k[0]})
-		}
-		kb = append(kb, keys)
-	}
-	p := &bot.SendMessageParams{ChatID: r.cfg.ChatID, MessageThreadID: r.threadOf(replyTo),
-		Text: "⌨️ Commands are buttons at the bottom of the chat now. Answers come with buttons for " +
-			"what you'd type next. Hide the keys with the keyboard icon in the message box; /menu brings them back.",
-		ReplyMarkup: &models.ReplyKeyboardMarkup{Keyboard: kb, IsPersistent: true, ResizeKeyboard: true}}
-	if replyTo != 0 {
-		p.ReplyParameters = &models.ReplyParameters{MessageID: replyTo, AllowSendingWithoutReply: true}
-	}
-	if _, err := r.bots[r.cfg.Listener].SendMessage(ctx, p); err != nil {
-		log.Printf("send the menu: %v", err)
-	}
-}
-
 // tap is an answer's button that runs the command token stands for in project ("-" for a
 // workspace command). ok is false when its data wouldn't fit Telegram's 64 bytes.
-func tap(label, project, token string) (b models.InlineKeyboardButton, ok bool) {
+func tap(label, project, token string) (b Button, ok bool) {
 	data := "run:" + project + ":" + token
-	return models.InlineKeyboardButton{Text: label, CallbackData: data}, len(data) <= 64 && safeID.MatchString(token)
+	return Button{Label: label, Data: data}, len(data) <= 64 && safeID.MatchString(token)
 }
 
 // tapRows lays buttons out n to a row, leaving out any that don't fit.
-func tapRows(n int, buttons ...models.InlineKeyboardButton) [][]models.InlineKeyboardButton {
-	var kb [][]models.InlineKeyboardButton
+func tapRows(n int, buttons ...Button) [][]Button {
+	var kb [][]Button
 	for i, b := range buttons {
 		if i%n == 0 {
 			kb = append(kb, nil)
@@ -98,6 +72,8 @@ func tapCommand(project, token string) string {
 		return "/prd sync"
 	case verb == "prdrm" && arg != "":
 		return "/prd rm " + arg
+	case verb == "remove" && arg != "" && project == "-":
+		return "/remove " + arg
 	}
 	return ""
 }
@@ -105,57 +81,63 @@ func tapCommand(project, token string) string {
 // sure asks before the taps another tap can't undo; the question's Yes button carries the
 // token with ".yes" added.
 var sure = map[string]struct{ question, yes string }{
-	"stop":  {"Stop Noodle for %s? An item it's building stops mid-way.", "⏹ Yes, stop it"},
-	"prdrm": {"Stop tracking PRD %s? Its file in .prds goes.", "🗑 Yes, remove it"},
-	"reset": {"Give %s a fresh session? It forgets this project's conversation.", "🧹 Yes, reset"},
+	"stop":   {"Stop Noodle for %s? An item it's building stops mid-way.", "⏹ Yes, stop it"},
+	"prdrm":  {"Stop tracking PRD %s? Its file in .prds goes.", "🗑 Yes, remove it"},
+	"reset":  {"Give %s a fresh session? It forgets this project's conversation.", "🧹 Yes, reset"},
+	"remove": {"Remove %s from this group?", "➖ Yes, remove"},
+}
+
+// question is what a tap of data asks before it acts, and the button that answers yes: "" for
+// a tap that acts at once, a yes among them. yes has no data when it wouldn't fit.
+func question(data string) (string, Button) {
+	parts := strings.SplitN(data, ":", 3)
+	if len(parts) != 3 || parts[0] != "run" || strings.HasSuffix(parts[2], ".yes") {
+		return "", Button{}
+	}
+	project, token := parts[1], parts[2]
+	verb, arg, _ := strings.Cut(token, ".")
+	s, ok := sure[verb]
+	if !ok {
+		return "", Button{}
+	}
+	yes, ok := tap(s.yes, project, token+".yes")
+	if !ok {
+		yes = Button{}
+	}
+	return fmt.Sprintf(s.question, cmp(arg, project)), yes
 }
 
 // onTap runs the command a tapped answer button stands for, as a reply to the tapped message.
-func (r *Room) onTap(ctx context.Context, receiver *bot.Bot, q *models.CallbackQuery, project, token string) {
-	answer := func(text string) {
-		_, _ = receiver.AnswerCallbackQuery(ctx, &bot.AnswerCallbackQueryParams{CallbackQueryID: q.ID, Text: text})
-	}
-	replyTo := 0
-	if q.Message.Message != nil {
-		replyTo = q.Message.Message.ID
-	}
+func (r *Room) onTap(ctx context.Context, in Inbound, project, token string) {
+	answer, replyTo := in.Answer, in.Msg
 	confirmed := strings.HasSuffix(token, ".yes")
-	token = strings.TrimSuffix(token, ".yes")
-	cmd := tapCommand(project, token)
+	cmd := tapCommand(project, strings.TrimSuffix(token, ".yes"))
 	if cmd == "" {
 		answer("This button doesn't do anything any more.")
 		return
 	}
-	verb, arg, _ := strings.Cut(token, ".")
-	if s, ok := sure[verb]; ok && !confirmed {
-		answer("")
-		what := project
-		if arg != "" {
-			what = arg
+	answer("")
+	if q, yes := question(in.Tap); q != "" {
+		if yes.Data != "" {
+			r.sayWith(ctx, "⚠️ "+q, [][]Button{{yes}}, replyTo)
 		}
-		yes, ok := tap(s.yes, project, token+".yes")
-		if !ok {
-			return
-		}
-		r.sayWith(ctx, "⚠️ "+fmt.Sprintf(s.question, what), [][]models.InlineKeyboardButton{{yes}}, replyTo)
 		return
 	}
-	answer("")
 	if confirmed {
-		r.clearButtons(ctx, receiver, q)
+		in.Clear()
 	}
-	r.command(ctx, cmd, replyTo)
+	r.command(ctx, cmd, in.Chat, replyTo)
 }
 
 // sayWith is say with buttons under the message.
-func (r *Room) sayWith(ctx context.Context, text string, buttons [][]models.InlineKeyboardButton, replyTo int) {
-	r.Send(ctx, r.cfg.Listener, text, buttons, replyTo)
+func (r *Room) sayWith(ctx context.Context, text string, buttons [][]Button, replyTo int) {
+	r.ui.Post(ctx, Post{Text: text, Buttons: buttons, ReplyTo: replyTo})
 }
 
 // planTaps are a plan's buttons beyond Approve / Change: its docs, and asking the engineer for
 // its spec while it waits and the spec is missing.
-func (r *Room) planTaps(project string, p itemPlan) [][]models.InlineKeyboardButton {
-	var row []models.InlineKeyboardButton
+func (r *Room) planTaps(project string, p itemPlan) [][]Button {
+	var row []Button
 	if b, ok := tap("📄 Docs", project, "detail."+p.ID); ok && p.Doc != "" {
 		row = append(row, b)
 	}
@@ -169,31 +151,32 @@ func (r *Room) planTaps(project string, p itemPlan) [][]models.InlineKeyboardBut
 	if len(row) == 0 {
 		return nil
 	}
-	return [][]models.InlineKeyboardButton{row}
+	return [][]Button{row}
 }
 
 // waitingPlans answers /plans without an item: the plans waiting for approval, each with its
-// buttons.
-func (r *Room) waitingPlans(ctx context.Context, project string, replyTo int) {
+// buttons. A project's are the room's own; the workspace's aren't.
+func (r *Room) waitingPlans(ctx context.Context, ans answer, project string, replyTo int) {
 	plans := r.pendingPlans(project)
 	where, scope := project, project
 	if project == "" {
 		where, scope = "the workspace", "-"
 	}
+	ans = ans.about("plans · "+cmp(project, "workspace"), project != "")
 	if len(plans) == 0 {
 		b, _ := tap("📋 Todos", scope, "todos")
-		r.sayWith(ctx, "🗂 No plan in "+where+" waits for approval.", [][]models.InlineKeyboardButton{{b}}, replyTo)
+		ans.sayWith(ctx, "🗂 No plan in "+where+" waits for approval.", [][]Button{{b}}, replyTo)
 		return
 	}
 	var text strings.Builder
-	var kb [][]models.InlineKeyboardButton
+	var kb [][]Button
 	text.WriteString("🗂 Waiting for approval in " + where + ":")
 	for _, p := range plans {
 		text.WriteString("\n#" + p.ID + " " + p.Title)
 		if project == "" {
 			text.WriteString(" · " + strings.Join(p.Projects, ", "))
 		}
-		var row []models.InlineKeyboardButton
+		var row []Button
 		if b, ok := tap("📋 #"+p.ID+" Plan", p.postProject(), "plan."+p.ID); ok {
 			row = append(row, b)
 		}
@@ -205,5 +188,5 @@ func (r *Room) waitingPlans(ctx context.Context, project string, replyTo int) {
 		}
 	}
 	text.WriteString("\n\nTap Plan for its steps and Approve, Docs for the plan, TRD and TSD.")
-	r.sayWith(ctx, text.String(), kb, replyTo)
+	ans.sayWith(ctx, text.String(), kb, replyTo)
 }

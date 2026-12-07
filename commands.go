@@ -38,12 +38,12 @@ func botCommands(cfg *Config) []models.BotCommand {
 	return append(append([]models.BotCommand(nil), workspaceCommands...), agents...)
 }
 
-// RegisterCommands sets the listener bot's "/" menu for the group chat. A failure
+// registerCommands sets the listener bot's "/" menu for the group chat. A failure
 // only costs the menu, so it is logged and agentroom keeps running.
-func (r *Room) RegisterCommands(ctx context.Context) {
-	_, err := r.bots[r.cfg.Listener].SetMyCommands(ctx, &bot.SetMyCommandsParams{
-		Commands: botCommands(r.cfg),
-		Scope:    &models.BotCommandScopeChat{ChatID: r.cfg.ChatID},
+func (t *telegram) registerCommands(ctx context.Context) {
+	_, err := t.bots[t.cfg.Listener].SetMyCommands(ctx, &bot.SetMyCommandsParams{
+		Commands: botCommands(t.cfg),
+		Scope:    &models.BotCommandScopeChat{ChatID: t.cfg.ChatID},
 	})
 	if err != nil {
 		log.Printf("setMyCommands: %v", err)

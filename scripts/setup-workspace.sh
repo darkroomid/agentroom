@@ -32,8 +32,8 @@ if [ -e "$cfg" ]; then
 	echo "  = $cfg (kept as is)"
 else
 	awk -v ws="$ws" -v state="$HOME/.agentroom/state.json" '
-		/^chat_id:/         { print "chat_id: 0                     # REQUIRED: your group ID (GUIDE 3); agentroom won\047t start with 0"; next }
-		/^allowed_users:/   { print "allowed_users: []              # REQUIRED: your numeric Telegram user ID(s), e.g. [111111111]"; next }
+		/^chat_id:/         { print "chat_id: 0                     # REQUIRED for Telegram: your group ID (GUIDE 3); agentroom won\047t start with 0"; next }
+		/^allowed_users:/   { print "allowed_users: []              # REQUIRED for Telegram: your numeric Telegram user ID(s), e.g. [111111111]"; next }
 		/^workspace_root:/  { print "workspace_root: " ws "   # every direct subfolder is a project"; next }
 		/^default_project:/ { print "# default_project: <name>      # active project on first start (optional)"; next }
 		/^state_file:/      { print "state_file: " state; next }
@@ -43,7 +43,8 @@ else
 	' "$repo/config.example.yaml" >"$cfg.tmp.$$" && mv "$cfg.tmp.$$" "$cfg"
 	echo "  + $cfg (from config.example.yaml)"
 	echo "    fill in: chat_id, allowed_users, and each agent's username (GUIDE 2-3, 8.3);"
-	echo "    put the bot tokens in the environment (TG_PRODUCT_TOKEN, …), not in this file"
+	echo "    put the bot tokens in the environment (TG_PRODUCT_TOKEN, …), not in this file."
+	echo "    Or, for the terminal UI, uncomment frontend: tui and skip those (GUIDE 10.4)"
 fi
 
 # sync SRC DST: copy SRC to DST unless identical; report which.

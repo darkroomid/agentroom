@@ -18,12 +18,12 @@ func TestPlansDetailSendsPlanTRDAndTSDAsFilesWithSectionButtons(t *testing.T) {
 	ctx := context.Background()
 	say := func(text string) []string {
 		before := len(h.tg.messages())
-		h.room.onMessage(ctx, &models.Message{ID: 1, Chat: models.Chat{ID: 1},
+		h.ui.onMessage(ctx, &models.Message{ID: 1, Chat: models.Chat{ID: 1},
 			From: &models.User{ID: 7, Username: "me"}, Text: text})
 		return h.tg.messages()[before:]
 	}
 	tap := func(data string, msg int) {
-		h.room.onButton(ctx, h.room.bots["product"], &models.CallbackQuery{ID: "cb", From: models.User{ID: 7, Username: "me"},
+		h.ui.onButton(ctx, h.ui.bots["product"], &models.CallbackQuery{ID: "cb", From: models.User{ID: 7, Username: "me"},
 			Data: data, Message: models.MaybeInaccessibleMessage{Message: &models.Message{ID: msg, Chat: models.Chat{ID: 1}}}})
 	}
 	lastDoc := func() fakeDoc { return h.tg.docs[len(h.tg.docs)-1] }

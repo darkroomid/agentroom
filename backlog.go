@@ -50,6 +50,38 @@ type ItemProject struct {
 	Name   string `yaml:"name"`
 	Done   bool   `yaml:"done"`
 	Commit string `yaml:"commit,omitempty"` // the build's commit, once done
+	Branch string `yaml:"branch,omitempty"` // the branch it must be built on, "" for any
+}
+
+// waits reports whether this build is held from Noodle: it needs a branch other than on, the
+// one its project's checkout has, and Noodle cuts every worktree from that checkout's branch.
+func (p ItemProject) waits(on string) bool { return !p.Done && p.Branch != "" && p.Branch != on }
+
+// entry is the item's build in project, the zero ItemProject if it has none there.
+func (it Item) entry(project string) ItemProject {
+	for _, p := range it.Projects {
+		if p.Name == project {
+			return p
+		}
+	}
+	return ItemProject{}
+}
+
+// branchOf is the branch the git checkout dir has, "" for none (no repo, a detached HEAD).
+func branchOf(dir string) string {
+	if dir == "" {
+		return ""
+	}
+	out, err := exec.Command("git", "-C", dir, "symbolic-ref", "-q", "--short", "HEAD").Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// checkedOut is the branch each project of workspace has checked out, "" for none.
+func checkedOut(workspace string) func(project string) string {
+	return func(project string) string { return branchOf(filepath.Join(workspace, project)) }
 }
 
 // An item's documents, in its folder.

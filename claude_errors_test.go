@@ -40,7 +40,7 @@ func TestAFailedTurnSaysWhyInTheGroup(t *testing.T) {
 					`printf '[claude-code:x] {}\nError: api_error_from_stderr\n' >&2`, 1)), 0o755)
 			}
 			h.room.state.Append(h.project, "@me", "add presigned PUT")
-			h.room.runAgent(context.Background(), "product", h.project, 0, caller{})
+			h.room.runAgent(context.Background(), "product", Chat{Name: h.project}, 0, caller{})
 			msgs := h.tg.messages()
 			if len(msgs) != 1 || !strings.HasPrefix(msgs[0], c.want) {
 				t.Errorf("posted %q\nwant it to start %q", msgs, c.want)

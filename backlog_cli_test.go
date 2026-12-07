@@ -114,6 +114,7 @@ func TestSyncShowsAProjectItsApprovedItems(t *testing.T) {
 
 func TestDoneMarksOneProjectsBuildAndCommitsOnlyThatItem(t *testing.T) {
 	ws, repo, b := cliWorkspace(t, true)
+	built := commitBuild(t, repo, "fix(3): Crash on empty key")
 	before := gitIn(t, ws, "rev-list", "--count", "HEAD")
 	for _, args := range [][]string{{"done", "3"}, {"done", "3"}, {"done", "schedule"}, {"done", "99"}, {"done"}} {
 		if _, stderr, code := runCLI(t, repo, args...); code != 0 {
@@ -121,7 +122,7 @@ func TestDoneMarksOneProjectsBuildAndCommitsOnlyThatItem(t *testing.T) {
 		}
 	}
 	it, _ := b.Find("3")
-	if it.Stage("proj") != stageDone || it.Stage("other") != stageQueued || it.Projects[0].Commit != gitIn(t, repo, "rev-parse", "--short", "HEAD") {
+	if it.Stage("proj") != stageDone || it.Stage("other") != stageQueued || it.Projects[0].Commit != built {
 		t.Errorf("after done in proj: %+v", it.Projects)
 	}
 	if n := gitIn(t, ws, "rev-list", "--count", "HEAD"); n != "2" || before != "1" {
@@ -133,6 +134,55 @@ func TestDoneMarksOneProjectsBuildAndCommitsOnlyThatItem(t *testing.T) {
 	}
 	if out, _, _ := runCLI(t, repo, "sync"); !strings.Contains(out, `"id":"3","title":"Crash on empty key","status":"done"`) {
 		t.Errorf("sync after done:\n%s", out)
+	}
+}
+
+// commitBuild commits nothing in dir, a git repo it starts if there's none, under msg, and
+// returns the commit's short hash: a build commit as far as done can tell.
+func commitBuild(t *testing.T, dir, msg string) string {
+	t.Helper()
+	if _, err := os.Stat(filepath.Join(dir, ".git")); err != nil {
+		gitIn(t, dir, "init", "-q")
+	}
+	gitIn(t, dir, "commit", "-q", "--allow-empty", "-m", msg)
+	return gitIn(t, dir, "rev-parse", "--short", "HEAD")
+}
+
+// An order can finish with nothing built: its session stopped, or its worktree was cut from a
+// branch without the code. done then leaves the item open and says why in the chat, instead of
+// recording whatever the checkout's HEAD is. A bundled commit counts by its trailer too.
+func TestDoneLeavesAnItemOpenWithoutItsBuildCommit(t *testing.T) {
+	ws, repo, b := cliWorkspace(t, true)
+	outbox := t.TempDir()
+	t.Setenv("AGENTROOM_OUTBOX", outbox)
+	commitBuild(t, repo, "feat: update docs")
+	commitBuild(t, repo, "fix(13): another item")
+	before := gitIn(t, ws, "rev-list", "--count", "HEAD")
+	_, stderr, code := runCLI(t, repo, "done", "3")
+	if code != 0 || !strings.Contains(stderr, "no commit for #3 in proj") {
+		t.Errorf("done without a build: exit %d, %q", code, stderr)
+	}
+	if it, _ := b.Find("3"); it.Stage("proj") == stageDone {
+		t.Errorf("marked done without a build: %+v", it.Projects)
+	}
+	if n := gitIn(t, ws, "rev-list", "--count", "HEAD"); n != before {
+		t.Errorf("workspace commits %s → %s, want none", before, n)
+	}
+	files, _ := filepath.Glob(filepath.Join(outbox, "*.json"))
+	if len(files) != 1 {
+		t.Fatalf("outbox has %d files, want the warning", len(files))
+	}
+	if raw, _ := os.ReadFile(files[0]); !strings.Contains(string(raw), "⚠️ Noodle finished #3 Crash on empty key in proj, but no commit for it is on") {
+		t.Errorf("outbox: %s", raw)
+	}
+
+	built := commitBuild(t, repo, "Squashed build\n\nAgentroom-Item: 3")
+	commitBuild(t, repo, "chore: later work")
+	if _, stderr, code := runCLI(t, repo, "done", "3"); code != 0 || stderr != "" {
+		t.Errorf("done with a bundled build: exit %d, %q", code, stderr)
+	}
+	if it, _ := b.Find("3"); it.Stage("proj") != stageDone || it.Projects[0].Commit != built {
+		t.Errorf("after the build landed: %+v, want commit %s", it.Projects, built)
 	}
 }
 
@@ -198,6 +248,49 @@ func TestNewFilesAnItemForProduct(t *testing.T) {
 	}
 }
 
+// Noodle cuts every worktree from the branch its project's checkout has, so an item that must
+// be built on another branch is held from Noodle until that branch is checked out, and /todos
+// says what it waits for.
+func TestAnItemOnABranchWaitsUntilThatBranchIsCheckedOut(t *testing.T) {
+	_, repo, b := cliWorkspace(t, true)
+	if _, stderr, code := runCLI(t, repo, "new", "--branch", "feat/esign", "Sign it"); code != 0 {
+		t.Fatalf("new --branch: %d %s", code, stderr)
+	}
+	it, _ := b.Find("4")
+	if len(it.Projects) != 1 || it.Projects[0].Branch != "feat/esign" {
+		t.Fatalf("item 4's projects: %+v", it.Projects)
+	}
+	b.Update(4, func(it *Item) error { it.Approved = true; return nil })
+
+	out, stderr, code := runCLI(t, repo, "sync")
+	if code != 0 || strings.Contains(out, `"id":"4"`) || !strings.Contains(out, `"id":"1"`) {
+		t.Errorf("sync on main: %d\n%s", code, out)
+	}
+	if !strings.Contains(stderr, "#4 waits for branch feat/esign; proj has main checked out") {
+		t.Errorf("sync's note: %q", stderr)
+	}
+	if got := formatBacklog("proj", mustList(t, b, "proj"), checkedOut(filepath.Dir(repo))); !strings.Contains(got, "4. Sign it #feature · ⏸ waits for feat/esign (proj is on main)") {
+		t.Errorf("/todos on main:\n%s", got)
+	}
+
+	gitIn(t, repo, "checkout", "-q", "-b", "feat/esign")
+	if out, _, _ := runCLI(t, repo, "sync"); !strings.Contains(out, `"id":"4"`) {
+		t.Errorf("sync on feat/esign:\n%s", out)
+	}
+	if got := formatBacklog("proj", mustList(t, b, "proj"), checkedOut(filepath.Dir(repo))); !strings.Contains(got, "4. Sign it #feature · feat/esign\n") && !strings.HasSuffix(got, "4. Sign it #feature · feat/esign") {
+		t.Errorf("/todos on feat/esign:\n%s", got)
+	}
+}
+
+func mustList(t *testing.T, b Backlog, project string) []Item {
+	t.Helper()
+	items, err := b.ListFor(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return items
+}
+
 // The adapters Noodle runs are wrappers: run them as Noodle does, against a built agentroom.
 func TestTheNoodleAdaptersRunAgentroom(t *testing.T) {
 	ws, repo, b := cliWorkspace(t, false)
@@ -225,6 +318,7 @@ func TestTheNoodleAdaptersRunAgentroom(t *testing.T) {
 	if out := run(wt, "backlog-bundle", "1"); !strings.Contains(out, "item 1 is one commit: feat(1): Presigned PUT") {
 		t.Errorf("backlog-bundle: %s", out)
 	}
+	gitIn(t, repo, "merge", "-q", "--ff-only", "noodle/1-0-execute") // Noodle merges the build, then calls done
 	run(repo, "backlog-done", "1")
 	if it, _ := b.Find("1"); it.Stage("proj") != stageDone {
 		t.Errorf("backlog-done left item 1 at %v", it.Stage("proj"))

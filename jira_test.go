@@ -11,8 +11,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-
-	"github.com/go-telegram/bot/models"
 )
 
 // fakeJira serves the slice of Jira's REST API the source uses, from issues in memory, and
@@ -239,20 +237,24 @@ func TestDoneTellsJiraOnceEveryProjectsBuildLanded(t *testing.T) {
 	it, _ := b.New("GJ-2: Crash", "bug", "", []string{"onboarding", "docgen"})
 	b.Update(it.ID, func(it *Item) error { it.Jira, it.Approved = "GJ-2", true; return nil })
 
-	if err := markDone(b, it.ID, "onboarding", ""); err != nil {
+	onboarding := filepath.Join(filepath.Dir(b.Root), "onboarding")
+	built := commitBuild(t, onboarding, "fix(1): GJ-2: Crash")
+	if err := markDone(b, it.ID, "onboarding", onboarding); err != nil {
 		t.Fatal(err)
 	}
 	if w := f.wrote(); len(w) != 1 || !strings.Contains(w[0], "POST /rest/api/3/issue/GJ-2/comment") ||
-		!strings.Contains(w[0], `"text":"Built in onboarding by agentroom (item #1)."`) {
+		!strings.Contains(w[0], `"text":"Built in onboarding by agentroom (item #1), commit `+built+`."`) {
 		t.Errorf("after one project: %q", w)
 	}
-	if err := markDone(b, it.ID, "docgen", ""); err != nil {
+	docgen := filepath.Join(filepath.Dir(b.Root), "docgen")
+	commitBuild(t, docgen, "fix(1): GJ-2: Crash")
+	if err := markDone(b, it.ID, "docgen", docgen); err != nil {
 		t.Fatal(err)
 	}
 	if w := f.wrote(); len(w) != 3 || w[2] != `POST /rest/api/3/issue/GJ-2/transitions {"transition":{"id":"21"}}` {
 		t.Errorf("after both projects: %q", w)
 	}
-	if err := markDone(b, it.ID, "docgen", ""); err != nil || len(f.wrote()) != 3 {
+	if err := markDone(b, it.ID, "docgen", docgen); err != nil || len(f.wrote()) != 3 {
 		t.Errorf("a repeated done told Jira again: %v %q", err, f.wrote())
 	}
 
@@ -275,6 +277,7 @@ func TestDoneTellsJiraOnceEveryProjectsBuildLanded(t *testing.T) {
 	two, _ := b.New("GJ-9: Other", "bug", "", []string{"onboarding"})
 	b.Update(two.ID, func(it *Item) error { it.Jira, it.Approved = "GJ-9", true; return nil })
 	ws := filepath.Dir(b.Root)
+	commitBuild(t, ws, "fix(2): GJ-9: Other")
 	if out, _, code := runCLI(t, ws, "done", "--workspace", ws, "--project", "onboarding", "2"); code != 0 {
 		t.Errorf("done exited %d: %s", code, out)
 	}
@@ -359,5 +362,4 @@ func TestBacklogCommandShowsAndSwitchesTheSource(t *testing.T) {
 	if h.prompts() != "" {
 		t.Errorf("/backlog called Claude:\n%s", h.prompts())
 	}
-	var _ models.InlineKeyboardButton
 }

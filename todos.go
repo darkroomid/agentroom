@@ -2,11 +2,10 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"strconv"
 	"strings"
-
-	"github.com/go-telegram/bot/models"
 )
 
 // backlogStage is where an item stands, in the order /todos lists them.
@@ -32,14 +31,15 @@ func (r *Room) rel(path string) string {
 }
 
 // formatBacklog groups items by stage, leaving out empty stages. Of project ("" for every
-// project, each item then naming its projects).
-func formatBacklog(project string, items []Item) string {
+// project, each item then naming its projects). A build that must be on a branch names it, and
+// says it waits while its project has another checked out (on gives a project's branch).
+func formatBacklog(project string, items []Item, on func(project string) string) string {
 	where, empty := "the workspace", "📋 The workspace backlog has no items."
 	if project != "" {
 		where, empty = project, "📋 The "+project+" backlog has no items."
 	}
 	if len(items) == 0 {
-		return empty
+		return empty + "\nAsk Product for a feature or a fix: it files the item here, with its plan."
 	}
 	var b strings.Builder
 	b.WriteString("📋 Backlog for " + where)
@@ -60,15 +60,24 @@ func formatBacklog(project string, items []Item) string {
 			if project == "" {
 				b.WriteString(" · " + it.ProjectNames())
 			}
+			for _, p := range it.Projects {
+				switch {
+				case p.Branch == "" || p.Done || project != "" && p.Name != project:
+				case p.waits(on(p.Name)):
+					fmt.Fprintf(&b, " · ⏸ waits for %s (%s is on %s)", p.Branch, p.Name, cmp(on(p.Name), "no branch"))
+				default:
+					b.WriteString(" · " + p.Branch)
+				}
+			}
 		}
 	}
 	return b.String()
 }
 
 // commandProject picks a workspace command's project: a #project tag anywhere in the message,
-// else the argument, else the project of the topic it was sent in, else the active project.
+// else the argument, else the project where it was sent (see projectHere).
 // It answers the user itself when there is none.
-func (r *Room) commandProject(ctx context.Context, arg, text string, replyTo int) (name, dir string, ok bool) {
+func (r *Room) commandProject(ctx context.Context, ans answer, arg, text string, replyTo int) (name, dir string, ok bool) {
 	name, _, _ = strings.Cut(arg, " ")
 	if mt := projectTag.FindStringSubmatch(text); mt != nil {
 		name = mt[1]
@@ -77,40 +86,41 @@ func (r *Room) commandProject(ctx context.Context, arg, text string, replyTo int
 		name = r.projectHere(replyTo)
 	}
 	if name == "" {
-		r.say(ctx, "No active project. Use /use <name> first.", replyTo)
+		ans.say(ctx, r.noProject(), replyTo)
 		return "", "", false
 	}
 	dir, err := r.cfg.ProjectDir(name)
 	if err != nil {
-		r.say(ctx, "❌ "+err.Error(), replyTo)
+		ans.say(ctx, "❌ "+err.Error(), replyTo)
 		return "", "", false
 	}
 	return name, dir, true
 }
 
 // todosCmd answers /todos [project]: that project's items, the topic's project's inside a
-// topic, else every project's.
-func (r *Room) todosCmd(ctx context.Context, arg, text string, replyTo int) {
+// topic, else every project's. A project's backlog is the room's own; the workspace's isn't.
+func (r *Room) todosCmd(ctx context.Context, ans answer, arg, text string, replyTo int) {
 	name := ""
-	if arg != "" || projectTag.MatchString(text) || r.state.TopicProject(r.threadOf(replyTo)) != "" {
+	if linked, _ := r.ui.Place(replyTo); arg != "" || projectTag.MatchString(text) || linked != "" {
 		var ok bool
-		if name, _, ok = r.commandProject(ctx, arg, text, replyTo); !ok {
+		if name, _, ok = r.commandProject(ctx, ans, arg, text, replyTo); !ok {
 			return
 		}
 	}
 	items, err := r.backlog().ListFor(name)
 	if err != nil {
-		r.say(ctx, "❌ Couldn't read the backlog: "+err.Error(), replyTo)
+		ans.say(ctx, "❌ Couldn't read the backlog: "+err.Error(), replyTo)
 		return
 	}
-	var buttons []models.InlineKeyboardButton
+	var buttons []Button
 	for _, it := range items {
 		id := strconv.Itoa(it.ID)
 		if t, ok := tap("📄 #"+id, firstProject(it), "detail."+id); ok && it.Stage(name) != stageDone && len(buttons) < 16 {
 			buttons = append(buttons, t)
 		}
 	}
-	r.sayWith(ctx, formatBacklog(name, items), tapRows(4, buttons...), replyTo)
+	ans = ans.about("todos · "+cmp(name, "workspace"), name != "")
+	ans.sayWith(ctx, formatBacklog(name, items, checkedOut(r.cfg.WorkspaceRoot)), tapRows(4, buttons...), replyTo)
 }
 
 // firstProject is the project an item's messages go to: its first.

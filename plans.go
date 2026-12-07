@@ -9,8 +9,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-
-	"github.com/go-telegram/bot/models"
 )
 
 // itemPlan is a backlog item as a plan card shows it.
@@ -109,9 +107,29 @@ var planFooters = map[backlogStage]string{
 	stageDone:     "✔️ Done: built and committed.",
 }
 
-// postPlan posts p. A plan awaiting approval gets Approve / Change buttons and is recorded as
-// announced; any other plan is shown as it stands, without buttons.
+// postPlan posts p's card in the chat. A plan awaiting approval is recorded as announced.
+// The terminal approves in its panel, so there the chat gets one line without buttons: a card
+// would keep buttons that go stale once the panel settles the plan.
 func (r *Room) postPlan(ctx context.Context, project string, p itemPlan, replyTo int) {
+	card := r.planCard(project, p, replyTo)
+	if r.cfg.Frontend == "tui" && p.Stage == stageAwaiting {
+		card.Text = fmt.Sprintf("📋 Plan #%s %s waits for approval · /plans %s opens it", p.ID, p.Title, p.ID)
+		card.Buttons, card.Markdown = nil, false
+	}
+	if _, err := r.Post(ctx, card.As, project, card.Text, card.Buttons, replyTo); err != nil {
+		return // not announced; try again after the next run
+	}
+	if p.Stage != stageAwaiting || readLines(r.announcedPath())[p.ID] {
+		return
+	}
+	if err := appendLine(r.announcedPath(), p.ID); err != nil {
+		log.Printf("%s: record announced plan %s: %v", project, p.ID, err)
+	}
+}
+
+// planCard is p's card, from product. A plan awaiting approval gets Approve / Change buttons;
+// any other plan is shown as it stands, without them.
+func (r *Room) planCard(project string, p itemPlan, replyTo int) Post {
 	var b strings.Builder
 	fmt.Fprintf(&b, "📋 Plan for #%s %s (%s)", p.ID, p.Title, r.rel(p.Doc))
 	if len(p.Projects) > 1 {
@@ -128,15 +146,7 @@ func (r *Room) postPlan(ctx context.Context, project string, p itemPlan, replyTo
 	}
 	b.WriteString("\n\n" + planFooters[p.Stage])
 	buttons := append(planButtons(project, p), r.planTaps(project, p)...)
-	if _, err := r.Post(ctx, "product", project, b.String(), buttons, replyTo); err != nil {
-		return // not announced; try again after the next run
-	}
-	if p.Stage != stageAwaiting || readLines(r.announcedPath())[p.ID] {
-		return
-	}
-	if err := appendLine(r.announcedPath(), p.ID); err != nil {
-		log.Printf("%s: record announced plan %s: %v", project, p.ID, err)
-	}
+	return Post{As: "product", Project: project, Text: b.String(), Markdown: true, Buttons: buttons, ReplyTo: replyTo}
 }
 
 // addressProduct is how to send the product agent text: its command, as config.yaml sets it,
@@ -146,21 +156,21 @@ func (r *Room) addressProduct(text string) string {
 	switch {
 	case a != nil && a.Command != "":
 		return "/" + a.Command + " " + text
-	case a != nil && a.Username != "":
-		return "@" + a.Username + " " + text
+	case a != nil && a.Handle() != "":
+		return "@" + a.Handle() + " " + text
 	}
 	return "reply to this message with " + text
 }
 
 // planButtons are Approve / Change for a plan awaiting approval, and none for any other.
-func planButtons(project string, p itemPlan) [][]models.InlineKeyboardButton {
+func planButtons(project string, p itemPlan) [][]Button {
 	ok, no := "plan-ok:"+project+":"+p.ID, "plan-no:"+project+":"+p.ID
 	if p.Stage != stageAwaiting || len(ok) > 64 || len(no) > 64 { // Telegram's callback data limit
 		return nil
 	}
-	return [][]models.InlineKeyboardButton{{
-		{Text: "✅ Approve plan", CallbackData: ok},
-		{Text: "✏️ Change", CallbackData: no},
+	return [][]Button{{
+		{Label: "✅ Approve plan", Data: ok},
+		{Label: "✏️ Change", Data: no},
 	}}
 }
 
@@ -184,7 +194,9 @@ var commandItem = regexp.MustCompile(`^(#?[0-9]+|[A-Za-z0-9][A-Za-z0-9._-]*#[0-9
 // plan, TRD and TSD, at any stage. One still waiting for approval comes with its buttons, so a
 // card that scrolled away can still be approved. /plans [project] lists the plans waiting for
 // approval. Words after the item are ignored: numbers are the workspace's, not a project's.
-func (r *Room) plansCmd(ctx context.Context, arg string, replyTo int) {
+// In a panel an item's card is no message: neither the transcript nor the announcements count
+// it, so the chat still gets its card when it's announced.
+func (r *Room) plansCmd(ctx context.Context, ans answer, arg string, replyTo int) {
 	first, rest, _ := strings.Cut(arg, " ")
 	detail := first == "detail"
 	usage := "Usage: /plans <id>, e.g. /plans 3. Whole doc: /plans detail <id>"
@@ -196,30 +208,31 @@ func (r *Room) plansCmd(ctx context.Context, arg string, replyTo int) {
 		if project := strings.TrimPrefix(first, "#"); strings.TrimSpace(rest) == "" {
 			if _, err := r.cfg.ProjectDir(project); first == "" || err == nil {
 				name := ""
-				if first != "" || r.state.TopicProject(r.threadOf(replyTo)) != "" {
-					if name, _, _ = r.commandProject(ctx, project, project, replyTo); name == "" {
+				if linked, _ := r.ui.Place(replyTo); first != "" || linked != "" {
+					if name, _, _ = r.commandProject(ctx, ans, project, project, replyTo); name == "" {
 						return
 					}
 				}
-				r.waitingPlans(ctx, name, replyTo)
+				r.waitingPlans(ctx, ans, name, replyTo)
 				return
 			}
 		}
 	}
 	if !commandItem.MatchString(first) {
-		r.say(ctx, usage, replyTo)
+		ans.say(ctx, usage, replyTo)
 		return
 	}
 	p, found := r.findPlan(first)
-	if !found {
-		r.say(ctx, "📋 No item "+first+" in the backlog. /todos lists it.", replyTo)
-		return
+	switch {
+	case !found:
+		ans.say(ctx, "📋 No item "+first+" in the backlog. /todos lists it.", replyTo)
+	case detail:
+		r.postPlanDetail(ctx, ans, p.postProject(), p, replyTo)
+	case ans.kind == inPanel:
+		ans.about("plan #"+p.ID, false).post(ctx, r.planCard(p.postProject(), p, replyTo))
+	default:
+		r.postPlan(ctx, p.postProject(), p, replyTo)
 	}
-	if detail {
-		r.postPlanDetail(ctx, p.postProject(), p, replyTo)
-		return
-	}
-	r.postPlan(ctx, p.postProject(), p, replyTo)
 }
 
 // onPlanButton applies a plan decision. Approve removes #awaiting-approval from the item's

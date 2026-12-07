@@ -33,6 +33,7 @@ func backlogCLI(args []string, stdout, stderr io.Writer) int {
 	size := fs.String("size", "", "new: small, medium or large")
 	prd := fs.String("prd", "", "new: the Confluence page ID of its PRD")
 	jira := fs.String("jira", "", "new: its Jira issue key")
+	branch := fs.String("branch", "", "new: the branch it must be built on; Noodle gets it only while that branch is checked out")
 	source := fs.String("source", "", "sync, done: jira to take the project's work straight from Jira (the jira-sync and jira-done adapters)")
 	dryRun := fs.Bool("dry-run", false, "pull: only say what it would change; migrate: write into --out, not the workspace")
 	out := fs.String("out", "", "migrate --dry-run: the folder to write into")
@@ -60,8 +61,14 @@ func backlogCLI(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 		it, err := b.New(strings.Join(fs.Args(), " "), *kind, *size, strings.Split(*project, ","))
-		if err == nil && (*prd != "" || *jira != "") {
-			it, err = b.Update(it.ID, func(it *Item) error { it.PRD, it.Jira = *prd, *jira; return nil })
+		if err == nil && (*prd != "" || *jira != "" || *branch != "") {
+			it, err = b.Update(it.ID, func(it *Item) error {
+				it.PRD, it.Jira = *prd, *jira
+				for i := range it.Projects {
+					it.Projects[i].Branch = *branch
+				}
+				return nil
+			})
 		}
 		if err != nil {
 			note("%v", err)
@@ -94,7 +101,7 @@ func backlogCLI(args []string, stdout, stderr io.Writer) int {
 			}
 			return 0
 		}
-		if err := writeSync(b, *project, stdout); err != nil {
+		if err := writeSync(b, *project, branchOf(main), stdout, stderr); err != nil {
 			note("%v", err)
 			return 1
 		}
@@ -206,8 +213,9 @@ type syncItem struct {
 var kindSections = map[string]string{"feature": "Features", "bug": "Bugs", "chore": "Chores"}
 
 // writeSync prints project's items for Noodle, one JSON object per line. Items whose plan
-// isn't approved are left out, so Noodle can't schedule them.
-func writeSync(b Backlog, project string, w io.Writer) error {
+// isn't approved are left out, so Noodle can't schedule them, and so are items that must be
+// built on a branch other than on, the project's checked-out one: held says why.
+func writeSync(b Backlog, project, on string, w, held io.Writer) error {
 	items, err := b.ListFor(project)
 	if err != nil {
 		return err
@@ -217,6 +225,10 @@ func writeSync(b Backlog, project string, w io.Writer) error {
 	for _, it := range items {
 		stage := it.Stage(project)
 		if stage == stageAwaiting {
+			continue
+		}
+		if p := it.entry(project); p.waits(on) {
+			fmt.Fprintf(held, "backlog sync: #%d waits for branch %s; %s has %s checked out\n", it.ID, p.Branch, project, cmp(on, "no branch"))
 			continue
 		}
 		s := syncItem{ID: strconv.Itoa(it.ID), Title: it.Title, Status: "open", Section: kindSections[it.Kind],
@@ -238,12 +250,33 @@ func writeSync(b Backlog, project string, w io.Writer) error {
 	return nil
 }
 
-// markDone records that item id's build for project landed (checkout's HEAD), and commits it
-// in the workspace repo. Run again, it changes nothing.
+// buildCommit is the newest commit reachable from checkout's HEAD that builds item id: one with
+// bundle's "Agentroom-Item: <id>" trailer, or a "feat(<id>): " (fix, chore) subject. "" for none.
+func buildCommit(checkout string, id int) string {
+	if checkout == "" {
+		return ""
+	}
+	n := strconv.Itoa(id)
+	out, err := exec.Command("git", "-C", checkout, "log", "-1", "--format=%h", "-E",
+		"--grep=^Agentroom-Item: "+n+"$", "--grep=^(feat|fix|chore)\\("+n+"\\): ", "HEAD").Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// markDone records that item id's build for project landed (its build commit in checkout), and
+// commits it in the workspace repo. Run again, it changes nothing. An order that finished with
+// no build commit on checkout's branch leaves the item open, and the chat hears why.
 func markDone(b Backlog, id int, project, checkout string) error {
-	head := ""
-	if out, err := exec.Command("git", "-C", checkout, "rev-parse", "--short", "HEAD").Output(); checkout != "" && err == nil {
-		head = strings.TrimSpace(string(out))
+	head := buildCommit(checkout, id)
+	if head == "" {
+		if it, ok := b.Find(strconv.Itoa(id)); ok && it.Stage(project) != stageDone {
+			postOutbox("engineer", fmt.Sprintf("⚠️ Noodle finished #%d %s in %s, but no commit for it is on %s, so it stays open. "+
+				"Check the order's worktree was cut from the branch the plan names.", id, it.Title, project, cmp(branchOf(checkout), "its checkout")))
+		}
+		return fmt.Errorf("no commit for #%d in %s: none on %q's HEAD has an Agentroom-Item: %d trailer or a feat(%d)/fix(%d) subject; left open",
+			id, project, checkout, id, id, id)
 	}
 	changed := false
 	it, err := b.Update(id, func(it *Item) error {

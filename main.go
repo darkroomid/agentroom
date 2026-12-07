@@ -8,12 +8,16 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 )
 
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "backlog" {
 		os.Exit(backlogCLI(os.Args[2:], os.Stdout, os.Stderr))
+	}
+	if len(os.Args) > 1 && os.Args[1] == "mermaid" { // the screen's diagrams, drawn apart from it
+		os.Exit(mermaidCLI(os.Args[2:], os.Stdin, os.Stdout))
 	}
 	cfgPath := "config.yaml"
 	if len(os.Args) > 1 {
@@ -27,12 +31,20 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	room, err := NewRoom(ctx, cfg)
-	if err != nil {
-		log.Fatalf("room: %v", err)
+	state := LoadState(cfg.StateFile)
+	var ui Frontend
+	if cfg.Frontend == "tui" {
+		// The screen is the terminal's, so the log goes to a file next to the state.
+		path := filepath.Join(filepath.Dir(cfg.StateFile), "agentroom.log")
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			log.Fatalf("log: %v", err)
+		}
+		defer f.Close()
+		log.SetOutput(f)
+		ui = newTUI(cfg, state, stop)
+	} else if ui, err = newTelegram(cfg, state); err != nil {
+		log.Fatalf("telegram: %v", err)
 	}
-
-	room.RegisterCommands(ctx) // the group's "/" menu
-	log.Printf("agentroom running for chat %d", cfg.ChatID)
-	room.Listen(ctx) // blocks: long-polls the bots and posts the outbox
+	NewRoom(cfg, state, ui).Listen(ctx) // blocks: runs the front end and posts the outbox
 }

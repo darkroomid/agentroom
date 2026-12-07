@@ -4,6 +4,9 @@ A Telegram group where three AI agents — **Product**, **Engineer** and **QA** 
 any repo in a workspace folder on your VM. You talk to them in the group; Noodle does the coding
 in the background using pstack playbooks; QA reports back, and each stage Noodle holds for review gets an Approve/Reject card.
 
+To work in a terminal instead of a Telegram group, skip steps 2 and 3 and see
+[10.4](#104-in-the-terminal-instead-of-telegram).
+
 ---
 
 ## Contents
@@ -345,7 +348,8 @@ with a `.gitignore` that leaves projects and `.shared-*` out). Projects stay cod
 ```
 .backlog/
 ├── items/0012-presign-put/
-│   ├── item.yaml     id, title, kind, size, approved, projects (each with done and its commit),
+│   ├── item.yaml     id, title, kind, size, approved, projects (each with done, its commit and
+│   │                 the branch it must be built on, if any),
 │   │                 prd, jira, tags, legacy (old numbers such as onboarding#11)
 │   ├── plan.md       Product's: goal, story, acceptance criteria, ## Plan, ## Spec changes
 │   ├── trd.md        the engineer's: requirements
@@ -363,9 +367,9 @@ part, and the item is done once every project's build has landed.
 
 | Command | Who runs it | What it does |
 |---|---|---|
-| `agentroom backlog new --project api[,web] --kind feature\|bug\|chore --size small\|medium\|large [--jira KEY] "title"` | Product, QA, you | files an item awaiting approval, prints its number and `plan.md` path, commits it |
-| `agentroom backlog sync [project]` | `backlog-sync` | the project's approved items as Noodle's JSON lines; `plan` is the absolute path of `plan.md` |
-| `agentroom backlog done <id>` | `backlog-done` | marks the item built in this project with its merge commit, commits that and the project's spec; always exits 0 |
+| `agentroom backlog new --project api[,web] --kind feature\|bug\|chore --size small\|medium\|large [--jira KEY] [--branch BRANCH] "title"` | Product, QA, you | files an item awaiting approval, prints its number and `plan.md` path, commits it. `--branch` names the branch it must be built on |
+| `agentroom backlog sync [project]` | `backlog-sync` | the project's approved items as Noodle's JSON lines; `plan` is the absolute path of `plan.md`. An item whose branch isn't the one checked out is held back (Noodle cuts every worktree from the checked-out branch), with a note on stderr; `/todos` shows `⏸ waits for <branch>` |
+| `agentroom backlog done <id>` | `backlog-done` | marks the item built in this project with its build commit, commits that and the project's spec. With no `feat(<id>)`/`fix(<id>)` commit or `Agentroom-Item: <id>` trailer on the checkout's branch, it leaves the item open and warns the chat; always exits 0 |
 | `agentroom backlog bundle <id>` | the build stage | squashes the item's worktree branch into one `feat(12): title` commit with an `Agentroom-Item: 12` trailer |
 | `agentroom backlog migrate [--dry-run] [--out dir]` | you, once | moves every project's old backlog in (6.5) |
 
@@ -659,6 +663,10 @@ agentroom refuses to start if `listener` or `default_agent` isn't an agent, or i
 share a `command` or `username` (case-insensitive), or a command clashes with a workspace
 command (`/projects`, `/use`, `/where`, `/new`, `/noodle`, `/reset`).
 
+With `frontend: tui` (10.4), agentroom doesn't need `chat_id`, `allowed_users`, `listener`, or
+any agent's `token_env`. It ignores each agent's `username`, so you mention an agent by its
+name.
+
 ### 8.4 Role prompts
 
 `prompts/product.md`, `prompts/engineer.md`, `prompts/qa.md` ship with the code. Each is appended
@@ -900,18 +908,325 @@ Noodle loops keep running across agentroom restarts with the account they starte
 switching a project's account, `/noodle stop` and `/noodle start` it. Chat sessions belong to
 an account, so each agent starts a fresh session there on its next message.
 
+### 10.4 In the terminal instead of Telegram
+
+agentroom can show the team chat as a terminal UI. The agents, the commands in section 11,
+Noodle loops and review cards work the same way.
+
+1. Skip steps 2 and 3. You need no bots, tokens or group.
+2. In `config.yaml`, set `frontend: tui`.
+3. Start agentroom in a terminal at least 100 columns wide:
+
+   ```sh
+   go run . config.yaml
+   ```
+
+The top line counts what needs a look, each in its rooms' colour: the agents at work in green,
+the rooms waiting on you in orange and the unread messages in blue. A count of 0 is left out,
+so with nothing going on the line only names the open room. Below it, the room list is on the
+left and the open room is on the right, with the input line in its own box under it. The open
+room's box has the room's name in its top border, then says where it works and whether Noodle
+runs there. The bottom line lists the keys that work now. On a narrow terminal it leaves out
+the least used ones, and below 110 columns the room list narrows to 20 columns, cutting long
+names with `…`.
+
+The room list has a box for each of its three sections:
+
+- **BOTS** holds a private chat with each agent. Only that agent answers there, and it hands
+  off to nobody.
+- **GROUPS** holds the groups you make. Only a group's members answer there and take
+  handoffs. As in a project's room, the member you mention answers, or `default_agent` if it
+  is a member. A message that names no member gets no answer; it is just said to the room,
+  and the next member you ask reads it.
+- **PROJECTS** holds a room per project. A project's room works like a topic in a group with
+  Topics on. A message you type there is about that project, and so is a command such as
+  `/todos` or `/noodle`. A `#project` tag moves one message to another project.
+
+A private chat or a group works in `workspace_root` until you pick a project for it. Type
+`/use <project>` there, and its agents run Claude in that project's folder, with its outbox
+and its Claude account. Its commands then act on that project. A bare `/use` takes it back to
+`workspace_root`. A `#project` tag doesn't move it. When its project changes, its agents start
+fresh Claude sessions, because a session belongs to a folder. Its transcript stays.
+
+Each private chat and group keeps its own transcript and its own Claude session per agent.
+Nothing said there reaches a project's room, and nothing said in a project's room reaches it.
+
+The terminal UI has no active project. The header says where the open room works, such as
+`works in kebun` or `works in the workspace`. In a private chat or a group with no project, a
+command that needs one, such as `/noodle`, answers `No project here`. In a project's room,
+`/use` changes nothing.
+
+The header's third line is about Noodle in the room's project. `noodle: running · since 14:02`
+is green, and `noodle: stopped` is dim. After it, `b stop` or `b start` says what b does. In a
+room that works in the workspace, the line is blank, so the header is as tall in every room.
+
+The open room reads like a chat app. Each message sits in a bubble with its sender and time
+in the bubble's top border. Your messages are on the right. The agents' and agentroom's
+messages are on the left, with their buttons under the bubble. A message that follows its
+sender's previous one within three minutes drops the sender and the time. An agent's error,
+`⚠ I hit an error: …`, has a red border.
+
+When you open a room with unread messages, a dim `── new ──` rule sits over the first of them,
+and it stays there while the room is open.
+
+Enter sends what you wrote. Ctrl+Enter, the key the key bar names, starts a new line in the
+same message, and the input's box grows with it, up to six rows. Most terminals send Shift+Enter
+and Ctrl+Enter as a plain Enter, which sends, so have the terminal send Alt+Enter for them (see
+The terminal UI under Troubleshooting). Ctrl+J and Alt+Enter start a new line in any terminal.
+A pasted text keeps its lines.
+
+Click a message to reply to it, as in Telegram. The input line opens with
+`↩ engineer: <its first line>` in its top border. Enter sends the reply, and Esc drops the
+reply but keeps what you wrote. A reply to an agent's message goes to that agent (see Replies
+and handoffs). Your bubble starts with the line it replies to. The mouse wheel scrolls the
+room, or the panel while one is open.
+
+To copy part of what the room shows, drag over it with the mouse, then press y. The text you
+drag over is reversed. y copies it to the clipboard without the bubbles' borders, and the
+status line says `📋 Copied 3 lines`. Esc or another click drops the selection. A drag that
+starts while you write leaves the input line as Esc does, and keeps what you wrote. Right-click
+a message to copy all its text as it was sent, Markdown and all. The status line then says
+`📋 Copied engineer's message`.
+
+A copy goes through the terminal as an OSC 52 sequence, which WezTerm and Windows Terminal
+take. To have the terminal select text instead, bubble borders and all, hold Shift as you
+drag. WezTerm and Windows Terminal then select text rather than send the mouse events to
+agentroom.
+
+The rest works with the mouse too. Click a room in the room list to open it and go into it. A
+click on a button taps it as Tab and Enter would, so a tap that can't be undone still asks y/n.
+In the panel, a click taps its buttons, and one on `x close` closes it.
+
+An agent's Markdown keeps its line breaks, as in Telegram. A code block keeps its lines
+whole: the language shows dim above it, the code is coloured, and a line too wide for the
+bubble is cut with `…`. Lines laid out in columns, such as a diffstat, show as code so the
+columns line up. A ```` ```mermaid ```` flowchart, sequence diagram or ER diagram is drawn
+as boxes and arrows. Any other diagram shows as its source, under `mermaid: shown as source`.
+
+In a project's room, an answer appears next to the message it answers. Outside its project's
+room, its bubble's top border names the project, such as `[project]`. A post that answers
+nothing, such as a plan card or a QA verdict, goes to its project's room. A message that
+belongs to no room, such as the key help, goes to the open room.
+
+A command that changes a setting, or starts or stops Noodle, isn't conversation: `/group`,
+`/invite`, `/remove`, `/rename`, `/ungroup`, `/use`, `/reset`, `/new` and `/noodle`, typed or
+sent from a key's prompt. Neither the line nor its answer shows in a room. The answer shows on
+the status line above the input for 6 seconds, or for 10 when it is an error, a usage line or
+a refusal. A tap's short answer and a key's hint show there too. A group with no members shows
+`Nobody here yet. i invites agents.` in its room. A message you type there stays in the room
+and the transcript, and the status line says the same. Answers from agentroom itself, such as
+`/prd`, are labelled `agentroom`. In Telegram, the listener bot still replies to every
+command.
+
+#### The panel
+
+A command that shows a list, a plan, where the room works or the keys isn't conversation
+either: `/todos`, `/plans`, `/projects`, `/members`, `/where` and `/menu`, typed or sent with
+t, p, a, m, w or ?.
+Its answer opens a panel, and neither the line nor the answer shows in a room. The panel's top
+border names what it shows, such as `todos · kebun`, `plans · workspace`, `plan #3`,
+`plan #3 docs`, `members · core`, `where · kebun` or `keys`, then `x close`. The next such command replaces the panel.
+
+From 140 columns, the panel sits to the right of the room's box and takes 40% of the space
+right of the room list. On a narrower terminal, the panel takes the room's box's place until
+you close it. x closes the panel, from the room list or from a room. Esc still goes back one
+step, and the panel stays open.
+
+While the panel is open, ↑ ↓, j k, PgUp and PgDn scroll it, and Tab chooses its buttons. The
+buttons stay in sight under a rule while the text scrolls. To choose the buttons of the room's
+messages, close the panel first.
+
+A tap's outcome stays in the room as history. Approve posts `✅ Plan #3 approved by …`, and
+Change posts `✏️ … wants changes to plan #3` into the project's room and its transcript, as in
+Telegram. Then the panel runs its command again and shows how things stand. A tap that opens
+another panel, such as a plan's Docs, replaces the panel instead.
+
+| Panel | Its buttons do |
+|---|---|
+| `/todos` | `📄 #3` shows item 3's plan, TRD and TSD in the panel |
+| `/plans` | `📋 #3 Plan` shows plan 3 in the panel, `📄 Docs` its docs, `📐 Write spec` asks the engineer for them (a message in the room) |
+| `/plans 3`, `/plans detail 3` | `✅ Approve plan` and `✏️ Change` decide, with their line in the room. `📄 Docs` and `📐 Write spec` as above |
+| `/projects` | `▶ kebun` sends `/use kebun`, which answers on the status line. The panel then marks where the room works |
+| `/members` | `➖ @engineer` asks `Remove engineer from this group? y/n` on the status line. y removes the member, a notice, and the panel lists who is left |
+| `/where` | `🧹 Reset product` asks y/n on the status line. y gives the agent a fresh session in the room |
+
+`/plans detail 3` shows the plan, TRD and TSD whole in the panel, instead of the HTML files it
+sends in Telegram. A plan shown in the panel isn't a message, so it doesn't count as announced.
+
+A plan waiting for approval is announced in its room as one line with no buttons, such as
+`📋 Plan #3 Return IDs waits for approval · /plans 3 opens it`. You approve or change it in the
+panel, so the room never keeps a card whose buttons have gone stale. Telegram still gets the
+whole card with its buttons.
+The room still gets the plan's card when Product writes it, and again when Product revises it
+after a Change.
+
+A panel about the open room closes when another room opens: a group's members, where the room
+works, and a project's backlog or waiting plans. `/projects`, a plan, and the workspace's backlog stay open. Outside a
+group, `/members` and m answer on the status line.
+
+A tap that can't be undone asks on the status line, as d does before it deletes a group:
+removing a member, resetting an agent's session, stopping Noodle and removing a PRD. y does it,
+and any other key cancels.
+
+#### Noodle
+
+In a room that works in a project, b asks on the status line: `Start Noodle for kebun? y/n`, or
+`Stop Noodle for kebun? y/n` while it runs. y sends `/noodle start` or `/noodle stop`, and its
+answer, such as the log's path, shows on the status line. Any other key cancels. In a room
+with no project, b says `No project here. /use <name> picks one.` Typed `/noodle` shows whether Noodle runs, on the
+status line. In Telegram, `/noodle` still answers with a Start or Stop button.
+
+Each room's row starts with a mark that says what the room is doing:
+
+| Mark | The room |
+|---|---|
+| Green dot, pulsing | An agent's turn runs there. A private chat shows it while its bot works anywhere |
+| Orange `?` | Waits on you: its newest message has buttons you haven't tapped |
+| Blue dot | Has messages that came since you last opened it |
+| Grey ring | Has nothing new |
+
+The column on the right of a row counts the messages that came since you last opened the
+room, and the room's name is bold. With none, the column says how long ago the room's newest
+message came, such as `now`, `17s`, `6m`, `3h` or `2d`. Your own messages don't count. 🍜 marks a
+running Noodle loop.
+
+Each room starts with its transcript, so a restart keeps the conversation, and a reply keeps
+its `↩` line. A room shows its
+newest 500 messages.
+
+#### Keys
+
+The screen starts in the room list, where single keys act on the rooms. ↑ and ↓ show each
+room as you pass it. Enter goes into the open room, and there single keys act in that room.
+In a room, Enter takes you to the input line and Tab takes you to the room's buttons. Esc
+goes back one step.
+
+The box that has the keys is pink. In the room list, the open room's row is reversed. In a
+room, the room's box is pink and the open room's row underlines its name. While the panel is
+open, the panel's box is pink in a room instead, because the scroll keys and Tab act on it.
+
+| Key in the room list | Does |
+|---|---|
+| ↑ ↓, j k | Show the room above or below |
+| Enter | Go into the open room |
+| n | Make a group. The input line asks `new group ›` for its name, then its agents |
+| e | In a group, rename it. The input line asks `rename <group> ›` for the new name |
+| d | In a group, delete it. y confirms, and any other key keeps the group |
+| x | Close the panel |
+| r | Read the project folders again and redraw the screen |
+| ? | Show the keys in the panel |
+| q | Stop agentroom |
+
+In the room list, a key that works in a room, such as w or Tab, sends nothing. The line above
+the input says `Press Enter to go into the room first.`
+
+| Key in a room | Does |
+|---|---|
+| Enter | Write in the room |
+| t, p, a, w | Show `/todos`, `/plans`, `/projects` or `/where` in the panel |
+| c | Send `/prd` into the room |
+| b | Ask whether to start or stop Noodle for the room's project. y does it |
+| Tab | Choose a button. With the panel open, it highlights the panel's first button. Otherwise it highlights the first button of the newest message with buttons. With none, the line above the input says so |
+| o | Open the room's newest doc file with `xdg-open` or `open` |
+| i | In a group, invite agents. The input line asks `invite to <group> ›` |
+| m | In a group, show its members in the panel with `/members` |
+| x | Close the panel |
+| / | Write a command. The line starts with `/` |
+| ↑ ↓, j k | Scroll the panel one line while it's open, else the room |
+| y | Copy the text you dragged over. With none, the line above the input says how to select it |
+| Esc | Drop the text you dragged over. With none, go back to the room list |
+| ? | Show the keys in the panel |
+| q | Stop agentroom |
+
+In a room, a key of the room list, such as n or d, does nothing. The line above the input says
+`Press Esc to go back to the room list first.`
+
+n, i and e open the input line with a label, such as `invite to core ›`. Backspace can't delete
+the label, and the line holds only what you type. Enter sends the command with your line, and
+Esc cancels it. Either way, you go back to where you pressed the key.
+
+In the invite prompt, the list of agents opens at once and leaves out the group's members.
+Type the start of an agent's handle or name, with or without `@`, to narrow it. Tab and Shift+Tab
+move the highlight down and up, and Enter puts `@handle ` in the line, so one line can invite
+several agents. The new group prompt lists
+the agents after the group's name.
+
+| Key while choosing a button | Does |
+|---|---|
+| ← →, h l | Highlight the button before or after, across the message's rows |
+| Enter | Tap the highlighted button and go back to the room. A tap that can't be undone asks y/n first |
+| ↑ ↓, k j | Highlight the first button of the older or newer message with buttons, and scroll to it. In the panel, of the row above or below |
+| x | Close the panel and go back to the room |
+| Esc | Go back to the room without tapping. q doesn't quit here |
+
+The highlighted button is reversed. While you choose, the other messages' buttons are dim.
+
+| Key on the input line | Does |
+|---|---|
+| Enter | Send the line |
+| @ | List the agents whose handle or name starts with what you type next. In a group, its members come first. Enter puts the highlighted one in the line, Tab and ↓ move the highlight down, Shift+Tab and ↑ move it up, going round from one end of the list to the other, and Esc closes the list |
+| Esc | Go back to the room |
+
+| Key anywhere | Does |
+|---|---|
+| PgUp, PgDn | Scroll the panel while it's open, else the room |
+| Ctrl+C | Stop agentroom |
+
+#### Groups
+
+These commands make and change groups. They work only in the terminal UI.
+
+| Command | Does |
+|---|---|
+| `/group <name> [agent …]` | Make a group and open it. In the group's own room, add agents to it |
+| `/invite <agent> …` | In a group, add agents |
+| `/remove <agent> …` | In a group, remove agents |
+| `/members` | In a group, list its members and where it works, in the panel. A ➖ button removes a member after you press y |
+| `/rename <group> <new name>` | Rename a group. Its transcript and sessions move with it |
+| `/ungroup <group>` | Delete a group, its transcript and its sessions |
+
+An agent is its name or its handle, with or without `@`: `product`, `@pm_bot` and `pm_bot` name
+the same agent. Answers name agents by handle, such as `👥 core: @engineer, @qa.`
+
+A group's name starts with a letter or a digit, followed by letters, digits, `.`, `_` or `-`.
+agentroom doesn't rename or delete a group while an agent works in it.
+
+Only a group's own room shows who its members are. `/members` takes no name and lists the group
+you type it in. In another room, it answers `/members works in a group room.` `/group` with the
+name of a group that exists, typed in another room, changes nothing. It answers `There is a
+group core already. Open it to invite agents.`
+
+Some things differ from Telegram:
+
+- To address an agent, mention it by name (`@engineer`) or use its command (`/eng`). You can't
+  reply to a message.
+- `/use` picks the project of a private chat or a group, and `/where` says where the room
+  works. Neither touches an active project.
+- `/new <name>` opens the new project's room.
+- `/plans detail` writes the HTML files to `<workspace>/.agentroom/view/` and shows their paths.
+- A tap's short answer, such as "That section is gone", shows on the line above the input.
+  So does the name of each agent at work.
+- The log goes to `agentroom.log` next to `state_file`, so it doesn't draw over the screen.
+- agentroom runs only while the terminal UI is open. q in the room list or in a room, or Ctrl+C
+  anywhere, stops running agent turns, then exits. Noodle loops keep running. Their posts wait in each project's outbox and appear the
+  next time you start agentroom.
+
 ---
 
 ## 11. Using it from Telegram
+
+The commands work the same in the terminal UI (10.4), where t, p, b, a, w and c in the room list
+stand in for the `/menu` keys.
+There, `/use` picks a private chat's or a group's project instead of the active project.
 
 ### Commands
 
 | Command | Does |
 |---|---|
 | `/menu` | Put the command keys at the bottom of the chat (see Buttons below) |
-| `/projects` | List projects (▶ = active, shows which have Noodle running) |
+| `/projects` | List projects and which have Noodle running. ▶ marks the active project in Telegram and the room's project in the terminal UI |
 | `/use <name>` | Switch active project. Inside a topic: link that topic to `<name>` |
-| `/where` | Show active project |
+| `/where` | Show the active project in Telegram and the room's project in the terminal UI's panel |
 | `/new <name>` | Create folder + `git init`, switch to it |
 | `/noodle start` · `/noodle stop [name]` | Run/stop the Noodle loop for a project |
 | `/todos [name]` | The workspace backlog, or one project's, grouped as awaiting approval, queued and done |
@@ -1004,9 +1319,11 @@ To check every message your group has seen converts cleanly:
   agent reaches a given agent at most once a minute, so two requests that lead to the same
   question both hand it off. The group gets at most 6 handoffs a minute.
 - **A turn that another agent started is read-only.** For that turn agentroom keeps only these
-  `allowed_tools` entries: `Read`, `Grep`, `Glob`, `Skill`, and the `Bash` rules for `git log`,
-  `git diff`, `git show`, `git status`, `noodle status`, `noodle worktree list`, `go test` and
-  `go vet`. It drops every other entry, including ones it doesn't recognize, and denies `Edit`,
+  `allowed_tools` entries: `Read`, `Grep`, `Glob`, `Skill`, `WebSearch`, and the `Bash` rules for
+  `git log`, `git diff`, `git show`, `git status`, `noodle status`, `noodle worktree list`,
+  `go test` and `go vet`. `WebFetch` isn't kept: it could send data out in a URL the other
+  agent's message wrote. A tool is kept only if the agent's own `allowed_tools` has it. It drops
+  every other entry, including ones it doesn't recognize, and denies `Edit`,
   `Write` and `NotebookEdit`. If the request needs a change, the agent says that a person has
   to ask for it. The turn skips the project's settings files, so their allow rules don't apply.
   agentroom passes their deny rules and hooks to the turn itself.
@@ -1147,7 +1464,9 @@ Recommendation: stay on `process` until your VM is the bottleneck.
 | `env TG_… doesn't hold a bot token` | Copy the whole token from BotFather, `<bot id>:<secret>` |
 | A handed-off turn fails with a sandbox error | Install `bubblewrap` and `socat` (step 1) |
 | `workspace_root: no such file` | Create it or fix the path |
-| `chat_id and workspace_root are required` | Fill in `chat_id` (step 3); `setup-workspace.sh` leaves it at 0 |
+| `workspace_root is required` | Set `workspace_root` to the workspace folder |
+| `chat_id is required for Telegram` | Fill in `chat_id` (step 3); `setup-workspace.sh` leaves it at 0. For the terminal UI, set `frontend: tui` (10.4) |
+| `frontend "…": use telegram or tui` | Fix `frontend` in `config.yaml`, or remove it for Telegram |
 | `allowed_users is empty` | Add your numeric Telegram user ID (step 3) |
 | `listener "product" is not an agent` | `listener` must match a key under `agents:` |
 | `default_agent "…" is not an agent` | Fix the name or set `default_agent: ""` |
@@ -1216,6 +1535,19 @@ file Noodle's web UI writes) and waits up to 60 s for Noodle's answer in
   something else holds those ports, `noodle.log` says `no available port` and the loop runs
   without a UI. Set `[server] enabled = false` or a fixed `port`.
 - Running out of usage → lower `max_concurrency`, `/noodle stop` idle projects.
+
+### The terminal UI
+
+| Symptom | Fix |
+|---|---|
+| A letter does something other than type itself | The room list or a room has the keys, and there single keys act. In a room, press Enter to write. From the room list, press Enter twice |
+| An agent in a private chat or a group doesn't know the project | Private chats and groups work in `workspace_root`. Name the project's folder in your message, or ask in the project's room |
+| `/group` doesn't make a group in Telegram | Groups and private chats exist only in the terminal UI |
+| The first keys you type vanish | At start, agentroom asks the terminal for its background colour. A terminal that never answers, such as some serial consoles, takes the first keys as the answer. Use a terminal emulator, or type again |
+| Lines wrap and the screen breaks up | Widen the terminal to at least 100 columns |
+| Shift+Enter or Ctrl+Enter sends instead of starting a new line | The terminal sends them as a plain Enter. Ctrl+J and Alt+Enter work in any terminal. To use Shift+Enter, have the terminal send Alt+Enter for it. In WezTerm, add `{ key = "Enter", mods = "SHIFT", action = wezterm.action.SendString("\x1b\r") }` to `config.keys`, and the same with `mods = "CTRL"` for Ctrl+Enter. In Windows Terminal, add an action `{ "command": { "action": "sendInput", "input": "\u001b\r" }, "keys": "shift+enter" }` |
+| The status line says `📋 Copied` but nothing pastes | agentroom copies with an OSC 52 sequence. The terminal ignored the sequence, or a program between the terminal and agentroom, such as tmux, dropped it. WezTerm and Windows Terminal take OSC 52. To select the text in the terminal instead, hold Shift as you drag in WezTerm or Windows Terminal |
+| Nothing shows in the screen when something fails | Read `agentroom.log` next to `state_file` |
 
 ---
 

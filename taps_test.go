@@ -31,12 +31,12 @@ func tapHarness(t *testing.T) (*harness, string) {
 }
 
 func (h *harness) typeText(text string) {
-	h.room.onMessage(context.Background(), &models.Message{ID: 1, Chat: models.Chat{ID: 1},
+	h.ui.onMessage(context.Background(), &models.Message{ID: 1, Chat: models.Chat{ID: 1},
 		From: &models.User{ID: 7, Username: "me"}, Text: text})
 }
 
 func (h *harness) tapOn(data string, msg int) {
-	h.room.onButton(context.Background(), h.room.bots["product"], &models.CallbackQuery{ID: "cb",
+	h.ui.onButton(context.Background(), h.ui.bots["product"], &models.CallbackQuery{ID: "cb",
 		From: models.User{ID: 7, Username: "me"}, Data: data,
 		Message: models.MaybeInaccessibleMessage{Message: &models.Message{ID: msg, Chat: models.Chat{ID: 1}}}})
 }
@@ -199,7 +199,7 @@ func TestChangeTellsYouHowToAddressProductAsConfigured(t *testing.T) {
 	for _, c := range []struct{ command, username, want string }{
 		{"plan", "pm_bot", "Say what to change: /plan #proj change plan 3: …"},
 		{"", "pm_bot", "Say what to change: @pm_bot #proj change plan 3: …"},
-		{"", "", "Say what to change: reply to this message with #proj change plan 3: …"},
+		{"", "", "Say what to change: @product #proj change plan 3: …"}, // an agent without a bot is @<its name>
 	} {
 		product.Command, product.Username = c.command, c.username
 		msgs, _ := h.sentBy(func() { h.tapOn("plan-no:proj:3", 500) })

@@ -14,7 +14,7 @@ func TestDecidedPlanCardLosesItsButtons(t *testing.T) {
 	seedItems(t, h.room.cfg.WorkspaceRoot, seed{title: "One", approved: true}, seed{title: "Two", approved: true},
 		seed{title: "Return IDs", kind: "feature"})
 	tap := func(id, data string, msg int) {
-		h.room.onButton(context.Background(), h.room.bots["product"],
+		h.ui.onButton(context.Background(), h.ui.bots["product"],
 			&models.CallbackQuery{ID: id, From: models.User{ID: 7, Username: "me"}, Data: data,
 				Message: models.MaybeInaccessibleMessage{Message: &models.Message{ID: msg, Chat: models.Chat{ID: 1}}}})
 	}

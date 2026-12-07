@@ -1,6 +1,7 @@
 # agentroom
 
-Telegram group ⇄ Claude Code (pstack) ⇄ Noodle, across every repo in one workspace folder.
+A Telegram group or a terminal UI ⇄ Claude Code (pstack) ⇄ Noodle, across every repo in one
+workspace folder.
 
 - `product` bot: turns requests into plans in the workspace backlog, which Noodle builds.
 - `engineer` bot: Noodle's voice; posts progress and answers technical questions.
@@ -36,7 +37,7 @@ Each agent keeps a separate Claude session per project, so contexts never mix.
 ## Run
 
     scripts/setup-workspace.sh ~/workspace   # shared skills, prompts, adapters, pstack link; writes config.yaml if missing
-    # fill in chat_id, allowed_users and the bot usernames in config.yaml
+    # fill in chat_id, allowed_users and the bot usernames in config.yaml (Telegram only)
     scripts/setup-project.sh <name>          # backlog, spec stub, .noodle.toml
     export TG_PRODUCT_TOKEN=... TG_ENGINEER_TOKEN=... TG_QA_TOKEN=...
     go test -race ./... && go run . config.yaml
@@ -46,3 +47,54 @@ building, see GUIDE.md 8.1; Jira and Confluence setup is in 9.1.
 
 Noodle loops run in their own process group and survive an agentroom restart; agentroom
 finds them again through `<project>/.agentroom/noodle.pid`.
+
+## Run in the terminal
+
+The agents, commands and Noodle loops also work in a terminal UI. You need no bots, tokens or
+group.
+
+    scripts/setup-workspace.sh ~/workspace   # writes config.yaml if missing
+    # in config.yaml, uncomment `frontend: tui`
+    scripts/setup-project.sh <name>
+    go run . config.yaml
+
+The left column has three sections. BOTS holds a private chat with each agent. GROUPS holds
+the groups of agents you make. PROJECTS holds a room per project, like a topic in the group.
+A project's room works in its project. A private chat or a group works in the workspace root
+until `/use <project>` picks a project for it, and a bare `/use` takes it back. The header says
+where the open room works. Mention an agent by its name (`@engineer`) or use its command (`/eng`).
+
+The screen starts in the room list, where single keys act on the rooms:
+
+| Key in the room list | Does |
+|---|---|
+| ↑ ↓, j k | Show the room above or below |
+| Enter | Go into the open room |
+| n | Make a group. The input line asks for its name, then its agents |
+| e, d | In a group: rename it, delete it |
+| r | Refresh |
+| ? | Show the keys |
+| q | Stop agentroom. Noodle loops keep running |
+
+In a room, single keys act in that room. Its box turns pink.
+
+| Key in a room | Does |
+|---|---|
+| Enter | Write in the room |
+| t, p, b, a, w, c | Send `/todos`, `/plans`, `/noodle`, `/projects`, `/where`, `/prd` |
+| Tab | Choose a button: ← → pick one, ↑ ↓ pick another message's, Enter taps, Esc goes back |
+| o | Open the room's newest doc file |
+| i | In a group, invite agents. The list of agents opens at once |
+| m | In a group, list its members (`/members`) |
+| ↑ ↓, j k | Scroll the room |
+| Esc | Go back to the room list |
+| ? | Show the keys |
+| q | Stop agentroom |
+
+Esc goes back one step: from the input line or the buttons to the room, and from the room to
+the list. n, i and e ask on the input line behind a label that Backspace can't delete. Esc
+cancels it. While you write, @ lists the agents: Tab and Shift+Tab move down and up, and Enter puts one in
+the line. PgUp and PgDn
+scroll, and Ctrl+C stops agentroom from anywhere.
+
+The log goes to `agentroom.log` next to `state_file`. GUIDE.md 10.4 has the details.

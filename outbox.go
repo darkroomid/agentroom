@@ -112,7 +112,7 @@ func (r *Room) deliver(ctx context.Context, project, path string) error {
 	if err != nil {
 		return err
 	}
-	r.handOff(ctx, m.Agent, project, m.Text, caller{hops: max(m.Hops, 0)}, post) // agents write this file; never below 0
+	r.handOff(ctx, m.Agent, Chat{Name: project}, m.Text, caller{hops: max(m.Hops, 0)}, post) // agents write this file; never below 0
 	return nil
 }
 

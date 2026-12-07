@@ -21,13 +21,13 @@ func forumHarness(t *testing.T) *harness {
 	if err := os.Mkdir(filepath.Join(h.room.cfg.WorkspaceRoot, "other"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	h.room.detectForum(context.Background())
+	h.ui.detectForum(context.Background())
 	return h
 }
 
 func TestWithoutTopicsEverythingStaysInGeneral(t *testing.T) {
 	h := newHarness(t)
-	h.room.detectForum(context.Background())
+	h.ui.detectForum(context.Background())
 	h.room.Post(context.Background(), "product", "proj", "hello", nil, 0)
 	if got := h.tg.messages(); len(got) != 1 || got[0] != "[proj] hello" || h.tg.threads[0] != 0 {
 		t.Errorf("posted %q in threads %v, want [proj] hello in General", got, h.tg.threads)
@@ -66,7 +66,7 @@ func TestAMessageInAProjectsTopicIsAboutThatProject(t *testing.T) {
 	h.room.state.SetActive("other")
 	h.room.state.SetTopic("proj", 901)
 	say := func(id int, text string) {
-		h.room.onMessage(context.Background(), &models.Message{ID: id, Chat: models.Chat{ID: 1},
+		h.ui.onMessage(context.Background(), &models.Message{ID: id, Chat: models.Chat{ID: 1},
 			From: &models.User{ID: 7, Username: "me"}, Text: text, MessageThreadID: 901, IsTopicMessage: true,
 			ReplyToMessage: &models.Message{ID: 901}})
 	}

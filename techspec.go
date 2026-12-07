@@ -60,7 +60,7 @@ func (r *Room) requestSpec(ctx context.Context, project string, p itemPlan, then
 	r.runs.Add(1)
 	go func() {
 		defer r.runs.Done()
-		r.runAgent(ctx, specAgent, project, 0, caller{task: task})
+		r.runAgent(ctx, specAgent, Chat{Name: project}, 0, caller{task: task})
 		then()
 	}()
 }
