@@ -427,7 +427,7 @@ func (t *tui) Menu(ctx context.Context, replyTo int) {
 		"a button to tap it, and x close to close the panel.\n" +
 		"Drag over text to select it, and y copies it. Right-click a\n" +
 		"message to copy all of it.\n\n" +
-		"The panel, where t, p, a, w, m and ? show what they list:\n" +
+		"The panel, where t, p, a, w, c, m and ? show what they list:\n" +
 		"x            close it, from the room list or a room\n" +
 		"↑ ↓ or j k   scroll it, from a room\n" +
 		"Tab          choose its buttons; close it for the room's\n\n" +

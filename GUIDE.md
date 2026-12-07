@@ -1015,17 +1015,17 @@ the status line above the input for 6 seconds, or for 10 when it is an error, a 
 a refusal. A tap's short answer and a key's hint show there too. A group with no members shows
 `Nobody here yet. i invites agents.` in its room. A message you type there stays in the room
 and the transcript, and the status line says the same. Answers from agentroom itself, such as
-`/prd`, are labelled `agentroom`. In Telegram, the listener bot still replies to every
+`/prd add`, are labelled `agentroom`. In Telegram, the listener bot still replies to every
 command.
 
 #### The panel
 
 A command that shows a list, a plan, where the room works or the keys isn't conversation
-either: `/todos`, `/plans`, `/projects`, `/members`, `/where` and `/menu`, typed or sent with
-t, p, a, m, w or ?.
+either: `/todos`, `/plans`, `/projects`, `/members`, `/where`, `/prd` and `/menu`, typed or sent with
+t, p, a, m, w, c or ?. `/prd add`, `/prd sync` and `/prd rm` still answer in the room.
 Its answer opens a panel, and neither the line nor the answer shows in a room. The panel's top
 border names what it shows, such as `todos · kebun`, `plans · workspace`, `plan #3`,
-`plan #3 docs`, `members · core`, `where · kebun` or `keys`, then `x close`. The next such command replaces the panel.
+`plan #3 docs`, `members · core`, `where · kebun`, `PRDs` or `keys`, then `x close`. The next such command replaces the panel.
 
 From 140 columns, the panel sits to the right of the room's box and takes 40% of the space
 right of the room list. On a narrower terminal, the panel takes the room's box's place until
@@ -1047,6 +1047,7 @@ another panel, such as a plan's Docs, replaces the panel instead.
 | `/plans` | `📋 #3 Plan` shows plan 3 in the panel, `📄 Docs` its docs, `📐 Write spec` asks the engineer for them (a message in the room) |
 | `/plans 3`, `/plans detail 3` | `✅ Approve plan` and `✏️ Change` decide, with their line in the room. `📄 Docs` and `📐 Write spec` as above |
 | `/projects` | `▶ kebun` sends `/use kebun`, which answers on the status line. The panel then marks where the room works |
+| `/prd` | `🔄 Sync all` syncs every PRD and `🗑 Checkout v2` asks `Stop tracking PRD 111? … y/n` on the status line. Their outcome is a line in the room, and the panel then lists the PRDs as they stand |
 | `/members` | `➖ @engineer` asks `Remove engineer from this group? y/n` on the status line. y removes the member, a notice, and the panel lists who is left |
 | `/where` | `🧹 Reset product` asks y/n on the status line. y gives the agent a fresh session in the room |
 
@@ -1123,8 +1124,7 @@ the input says `Press Enter to go into the room first.`
 | Key in a room | Does |
 |---|---|
 | Enter | Write in the room |
-| t, p, a, w | Show `/todos`, `/plans`, `/projects` or `/where` in the panel |
-| c | Send `/prd` into the room |
+| t, p, a, w, c | Show `/todos`, `/plans`, `/projects`, `/where` or `/prd` in the panel |
 | b | Ask whether to start or stop Noodle for the room's project. y does it |
 | Tab | Choose a button. With the panel open, it highlights the panel's first button. Otherwise it highlights the first button of the newest message with buttons. With none, the line above the input says so |
 | o | Open the room's newest doc file with `xdg-open` or `open` |

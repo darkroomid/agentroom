@@ -139,18 +139,21 @@ const (
 
 // answerKinds are the commands that don't answer in the chat. One that changes a setting, or
 // starts or stops Noodle, answers with notices. One that shows the backlog, the plans, the
-// projects, a group's members, where the room works or the keys answers in a panel. The
+// projects, a group's members, where the room works, the PRDs or the keys answers in a panel. The
 // terminal doesn't show their typed line either. Telegram answers every kind in the chat.
 var answerKinds = map[string]answerKind{
 	"/group": asNotice, "/invite": asNotice, "/remove": asNotice, "/rename": asNotice, "/ungroup": asNotice,
 	"/use": asNotice, "/reset": asNotice, "/new": asNotice, "/noodle": asNotice,
 	"/todos": inPanel, "/plans": inPanel, "/projects": inPanel, "/members": inPanel, "/where": inPanel,
-	"/menu": inPanel, "/start": inPanel,
+	"/menu": inPanel, "/start": inPanel, "/prd": inPanel,
 }
 
 // kindOf is where the answers to text show: in the chat, unless it's a command listed above.
 func kindOf(text string) answerKind {
-	cmd, _ := splitCommand(text)
+	cmd, arg := splitCommand(text)
+	if cmd == "/prd" && arg != "" { // /prd lists the PRDs; its add, sync and rm say what they did
+		return inChat
+	}
 	return answerKinds[cmd]
 }
 
@@ -237,7 +240,7 @@ func (r *Room) command(ctx context.Context, text string, chat Chat, replyTo int)
 	case "/plans":
 		r.plansCmd(ctx, ans, arg, replyTo)
 	case "/prd":
-		r.prdCmd(ctx, arg, replyTo)
+		r.prdCmd(ctx, ans, arg, replyTo)
 	case "/spec":
 		r.specCmd(ctx, arg, replyTo)
 	case "/backlog":

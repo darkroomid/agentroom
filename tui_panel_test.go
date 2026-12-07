@@ -105,7 +105,7 @@ func TestTUIListCommandsShowInThePanel(t *testing.T) {
 	}
 }
 
-// t, p, a and w show in the panel; c still answers in the room.
+// t, p, a, w and c show in the panel; /prd's add, sync and rm answer in the room.
 func TestTUIMenuLettersSendTheirCommandsInARoom(t *testing.T) {
 	for _, c := range []struct {
 		key                rune
@@ -115,12 +115,17 @@ func TestTUIMenuLettersSendTheirCommandsInARoom(t *testing.T) {
 		{'p', "/plans", "plans · proj", "No plan in proj waits for approval"},
 		{'a', "/projects", "projects", "Projects in"},
 		{'w', "/where", "where · proj", "This room is proj."},
-		{'c', "/prd", "", "No PRDs yet"},
+		{'c', "/prd", "PRDs", "No PRDs yet"},
+		{0, "/prd rm 9", "", "Not tracked"},
 	} {
 		t.Run(string(c.key), func(t *testing.T) {
 			h := newTUIHarness(t)
 			h.goTo(t, "proj")
-			h.press(enter, letter(c.key))
+			if c.key == 0 {
+				h.typeLine(c.cmd)
+			} else {
+				h.press(enter, letter(c.key))
+			}
 			if c.title == "" {
 				if s := h.waitFor(t, c.answer); !strings.Contains(s, c.cmd+" ") {
 					t.Errorf("%c didn't send %s into the room:\n%s", c.key, c.cmd, s)
@@ -385,4 +390,27 @@ func TestTUIAnnouncesAPlanAsALineWithoutButtons(t *testing.T) {
 	if a := readLines(h.room.announcedPath()); !a["1"] || !a["2"] {
 		t.Errorf("announced %v, want 1 and 2", a)
 	}
+}
+
+// c lists the PRDs in the panel. Its 🗑 asks y/n, the room says what it removed, and the panel
+// shows the list as it then stands.
+func TestTUIPRDPanelRemovesAPageAfterYes(t *testing.T) {
+	h := newTUIHarness(t)
+	if _, err := writePRD(prdDir(h.room.cfg), prdPage{ID: "111", Title: "Checkout v2", Version: 3, Body: "Pay."}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	h.goTo(t, "proj")
+	h.press(enter, letter('c'))
+	h.waitPanel(t, "PRDs", "111 Checkout v2 (v3")
+	h.waitFor(t, "[🔄 Sync all] [🗑 Checkout v2]")
+	h.press(tab, letter('l'), enter)
+	if got := h.status(); got != "Stop tracking PRD 111? Its file in .prds goes. y/n" {
+		t.Fatalf("🗑 asks %q:\n%s", got, h.screen())
+	}
+	h.press(letter('y'))
+	waitFor(t, "the room to say what went", func() bool { return strings.Contains(h.said("proj"), "Stopped tracking Checkout v2") })
+	waitFor(t, "the panel to show the list as it stands", func() bool {
+		_, text := h.panel()
+		return strings.Contains(text, "No PRDs yet")
+	})
 }
