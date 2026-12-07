@@ -84,7 +84,9 @@ func (r *Room) handOff(ctx context.Context, from string, chat Chat, text string,
 	}
 }
 
-var readOnlyTools = []string{"Read", "Grep", "Glob", "Skill",
+// readOnlyTools are the tools a turn another agent started may keep. WebSearch is on it: it
+// changes nothing. WebFetch isn't: it could send data out in a URL that agent's message wrote.
+var readOnlyTools = []string{"Read", "Grep", "Glob", "Skill", "WebSearch",
 	"Bash(git log", "Bash(git diff", "Bash(git show", "Bash(git status",
 	"Bash(noodle status", "Bash(noodle worktree list", "Bash(go test", "Bash(go vet"}
 

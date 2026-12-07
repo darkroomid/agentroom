@@ -1317,9 +1317,11 @@ To check every message your group has seen converts cleanly:
   agent reaches a given agent at most once a minute, so two requests that lead to the same
   question both hand it off. The group gets at most 6 handoffs a minute.
 - **A turn that another agent started is read-only.** For that turn agentroom keeps only these
-  `allowed_tools` entries: `Read`, `Grep`, `Glob`, `Skill`, and the `Bash` rules for `git log`,
-  `git diff`, `git show`, `git status`, `noodle status`, `noodle worktree list`, `go test` and
-  `go vet`. It drops every other entry, including ones it doesn't recognize, and denies `Edit`,
+  `allowed_tools` entries: `Read`, `Grep`, `Glob`, `Skill`, `WebSearch`, and the `Bash` rules for
+  `git log`, `git diff`, `git show`, `git status`, `noodle status`, `noodle worktree list`,
+  `go test` and `go vet`. `WebFetch` isn't kept: it could send data out in a URL the other
+  agent's message wrote. A tool is kept only if the agent's own `allowed_tools` has it. It drops
+  every other entry, including ones it doesn't recognize, and denies `Edit`,
   `Write` and `NotebookEdit`. If the request needs a change, the agent says that a person has
   to ask for it. The turn skips the project's settings files, so their allow rules don't apply.
   agentroom passes their deny rules and hooks to the turn itself.

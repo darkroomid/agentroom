@@ -1572,7 +1572,7 @@ func TestMentionedAgentAnswersReadOnly(t *testing.T) {
 	h.room.cfg.Agents["product"].AllowedTools = "Read,Edit(.agentroom/backlog/**),Write(.agentroom/backlog/**),Bash(noodle:*)"
 	h.addAgent(&AgentConfig{Name: "engineer", ID: 200, Username: "eng_bot", DisallowedTools: "Edit(secrets/**)",
 		AllowedTools: "Read, Grep,Bash(git log:*),Bash(git logout:*),Bash(git diff --stat:*),Bash(git commit:*),Bash(git branch:*)," +
-			"Bash(noodle:*),Bash(go build:*),Bash(go test:*),Edit(docs/**),Write(docs/**)"})
+			"Bash(noodle:*),Bash(go build:*),Bash(go test:*),WebSearch,WebFetch,Edit(docs/**),Write(docs/**)"})
 	h.replyAs("product", "@eng_bot is the cache stale?")
 	h.room.state.Append(h.project, "@me", "/pm ask eng about the cache")
 
@@ -1594,7 +1594,8 @@ func TestMentionedAgentAnswersReadOnly(t *testing.T) {
 	for _, want := range []string{
 		"product: @eng_bot is the cache stale?",
 		"The product agent (not a human) addressed you",
-		"\nsettings: user\nallowed: Read,Grep,Bash(git log:*),Bash(git diff --stat:*),Bash(go test:*)\n",
+		// WebSearch changes nothing; WebFetch could carry data out in a URL another agent wrote.
+		"\nsettings: user\nallowed: Read,Grep,Bash(git log:*),Bash(git diff --stat:*),Bash(go test:*),WebSearch\n",
 	} {
 		if !strings.Contains(engineer, want) {
 			t.Errorf("engineer's turn lacks %q:\n%s", want, engineer)
