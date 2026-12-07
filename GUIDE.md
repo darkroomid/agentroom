@@ -969,10 +969,11 @@ sender's previous one within three minutes drops the sender and the time. An age
 When you open a room with unread messages, a dim `── new ──` rule sits over the first of them,
 and it stays there while the room is open.
 
-Enter sends what you wrote. Ctrl+J or Alt+Enter starts a new line in the same message, and
-the input's box grows with it, up to six rows. Most terminals send Shift+Enter and Ctrl+Enter
-as a plain Enter, which sends. To make them start a new line, have the terminal send Alt+Enter
-for them (see The terminal UI under Troubleshooting). A pasted text keeps its lines.
+Enter sends what you wrote. Ctrl+Enter, the key the key bar names, starts a new line in the
+same message, and the input's box grows with it, up to six rows. Most terminals send Shift+Enter
+and Ctrl+Enter as a plain Enter, which sends, so have the terminal send Alt+Enter for them (see
+The terminal UI under Troubleshooting). Ctrl+J and Alt+Enter start a new line in any terminal.
+A pasted text keeps its lines.
 
 Click a message to reply to it, as in Telegram. The input line opens with
 `↩ engineer: <its first line>` in its top border. Enter sends the reply, and Esc drops the

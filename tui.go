@@ -2280,10 +2280,10 @@ func (m *tuiModel) keys() []tuiKey {
 	case m.mode == typing && m.prompt.cmd != "":
 		return []tuiKey{{"enter", "send", 0}, {"esc", "cancel", 0}}
 	case m.mode == typing && m.reply != 0:
-		return []tuiKey{{"enter", "send the reply", 0}, {"esc", "don't reply", 0}, {"ctrl+j", "new line", 1},
+		return []tuiKey{{"enter", "send the reply", 0}, {"esc", "don't reply", 0}, {"ctrl+enter", "new line", 1},
 			{"@", "an agent", 1}, {"pgup/pgdn", "scroll", 2}, {"ctrl+c", "quit", 1}}
 	case m.mode == typing:
-		return []tuiKey{{"enter", "send", 0}, {"ctrl+j", "new line", 1}, {"@", "an agent", 1}, {"esc", "back", 0},
+		return []tuiKey{{"enter", "send", 0}, {"ctrl+enter", "new line", 1}, {"@", "an agent", 1}, {"esc", "back", 0},
 			{"pgup/pgdn", "scroll", 2}, {"ctrl+c", "quit", 1}}
 	case m.mode == choosing && panel.id != 0:
 		return []tuiKey{{"←/→", "choose", 0}, {"enter", "tap", 0}, {"↑/↓", "other row", 1}, {"esc", "back", 0},
