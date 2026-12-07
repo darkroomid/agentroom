@@ -1,6 +1,6 @@
 # Todos
 
-<!-- next-id: 15 -->
+<!-- next-id: 21 -->
 
 ## Features
 1. [x] [Register bot commands on startup](features/1-register-bot-commands.md) #feature ~small
@@ -9,6 +9,12 @@
 5. [x] [Agents hand questions to each other](features/5-agent-handoffs.md) #feature ~medium
 6. [x] [A turn another agent started is read-only](features/6-read-only-agent-turns.md) #feature ~small
 14. [x] [Each backlog item lands as one commit](features/14-one-commit-per-item.md) #feature ~large
+15. [ ] [Stop an agent's running turn](features/15-stop-a-running-turn.md) #feature ~small
+16. [ ] [The terminal UI notifies when an agent needs you](features/16-tui-notifications.md) #feature ~small
+17. [ ] [Routines: agent jobs on a schedule or an event](features/17-routines.md) #feature ~medium
+18. [ ] [Send images and files to an agent](features/18-attachments.md) #feature ~medium
+19. [ ] [Each agent keeps a memory that outlives its session](features/19-agent-memory.md) #feature ~medium
+20. [ ] [Approve an agent's action when it asks](features/20-action-approvals.md) #feature ~large
 
 ## Bugs
 2. [x] [Command beats @mention when routing](features/2-command-beats-mention-routing.md) #bug ~small
