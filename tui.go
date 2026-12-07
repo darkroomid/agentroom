@@ -422,8 +422,8 @@ func (t *tui) Menu(ctx context.Context, replyTo int) {
 		"Esc          back to the room list · ? these keys · q quit\n\n" +
 		"The mouse: click a room to open it, a message to reply to it,\n" +
 		"a button to tap it, and x close to close the panel.\n" +
-		"Right-click a message to copy its text. Ctrl+Y copies the\n" +
-		"message you reply to.\n\n" +
+		"Drag over text to select it, and y copies it. Right-click a\n" +
+		"message to copy all of it.\n\n" +
 		"The panel, where t, p, a, w, m and ? show what they list:\n" +
 		"x            close it, from the room list or a room\n" +
 		"↑ ↓ or j k   scroll it, from a room\n" +
@@ -653,6 +653,39 @@ type tuiConfirm struct {
 	do            func()
 }
 
+// tuiPoint is a cell of the open room's messages: a line of what the room draws, and a column
+// of the room's box, inside its border and the space after it.
+type tuiPoint struct{ line, col int }
+
+// tuiSel is text selected with the mouse in the open room, from anchor, where the drag started,
+// to cursor, where the pointer went. As in a terminal, it takes in the cells from the earlier
+// point to the later one, both included, and the whole lines between them. The zero value
+// selects nothing.
+type tuiSel struct {
+	anchor, cursor tuiPoint
+	on             bool
+}
+
+// cols are the columns of line that the selection takes in, from `from` to just before `to`,
+// in lines w wide; from == to for none.
+func (s tuiSel) cols(line, w int) (from, to int) {
+	first, last := s.anchor, s.cursor
+	if last.line < first.line || last.line == first.line && last.col < first.col {
+		first, last = last, first
+	}
+	if !s.on || line < first.line || line > last.line {
+		return 0, 0
+	}
+	from, to = 0, w
+	if line == first.line {
+		from = first.col
+	}
+	if line == last.line {
+		to = last.col + 1
+	}
+	return from, to
+}
+
 // tuiPrompt is a command the input line finishes. Its label stands before the line, where
 // Backspace can't reach it, and Enter sends cmd, a space and the line. From word agents on, the
 // words name agents: the @ list offers them as a word starts, with or without an @, leaving out
@@ -678,6 +711,8 @@ type tuiModel struct {
 	roomAt    []string       // the room each of the room list's rows shows, "" for none
 	spans     map[int][2]int // message ID -> its first line in the pane and its buttons' line
 	confirm   tuiConfirm     // a question the status line asks, until the next key answers it
+	down      *tea.MouseMsg  // the left button's press while it's held, nil while it's up
+	sel       tuiSel         // the text the mouse selected in the open room
 	pick      int            // the highlighted agent in the @ list
 	hushed    string         // the line when Esc closed the @ list; it opens again once the line changes
 	prompt    tuiPrompt      // the command the input line finishes, while typing
@@ -758,14 +793,6 @@ func (m *tuiModel) key(k tea.KeyMsg) (tea.Cmd, bool) {
 	switch s {
 	case "ctrl+c":
 		return m.quit(), true
-	case "ctrl+y":
-		m.confirm = tuiConfirm{}
-		if msg, ok := m.byID(m.reply); ok {
-			m.copyMsg(msg)
-		} else {
-			m.t.answer("Right-click a message to copy it, or click it and press Ctrl+Y.")
-		}
-		return nil, true
 	case "pgup":
 		m.scroller().PageUp()
 		return nil, true
@@ -826,35 +853,123 @@ func (m *tuiModel) key(k tea.KeyMsg) (tea.Cmd, bool) {
 	return nil, true
 }
 
-// mouse scrolls with the wheel, and a click on a message in the open room replies to it: the
-// input line opens, saying whose message it answers. A click while the line finishes a command
-// does nothing. A right-click on a message copies it.
+// mouse scrolls with the wheel. The left button let go where it went down clicks there, as
+// click says; dragged over the open room's messages, it selects text for y to copy, and a new
+// press lets the selection go. While the input line finishes a command, the left button does
+// nothing. A right-click on a message copies it as it was sent, Markdown and all.
 func (m *tuiModel) mouse(e tea.MouseMsg) tea.Cmd {
 	switch {
 	case e.Button == tea.MouseButtonWheelUp:
 		m.scroller().ScrollUp(3)
 	case e.Button == tea.MouseButtonWheelDown:
 		m.scroller().ScrollDown(3)
-	case e.Action == tea.MouseActionPress && e.Button == tea.MouseButtonLeft && m.prompt.cmd == "":
-		m.confirm = tuiConfirm{}
-		return m.click(e.X, e.Y)
 	case e.Action == tea.MouseActionPress && e.Button == tea.MouseButtonRight:
 		m.confirm = tuiConfirm{}
 		if msg, ok := m.byID(m.msgAt(e.X, e.Y)); ok {
-			m.copyMsg(msg)
+			m.copyText(msg.text, msg.from+"'s message")
+		}
+	case m.prompt.cmd != "": // the left button does nothing
+	case e.Action == tea.MouseActionPress && e.Button == tea.MouseButtonLeft:
+		m.confirm, m.sel, m.down = tuiConfirm{}, tuiSel{}, &e
+	case e.Action == tea.MouseActionMotion && m.down != nil:
+		m.drag(e.X, e.Y)
+	case e.Action == tea.MouseActionRelease && m.down != nil:
+		at := m.down
+		m.down = nil
+		if !m.sel.on && e.X == at.X && e.Y == at.Y {
+			return m.click(e.X, e.Y)
 		}
 	}
 	return nil
 }
 
-// copyMsg puts msg's text on the clipboard as it was sent, Markdown and all, and says so in the
-// status line.
-func (m *tuiModel) copyMsg(msg tuiMsg) {
-	if err := m.t.copy(msg.text); err != nil {
-		m.t.Notice(m.t.ctx, Post{Text: "❌ Couldn't copy " + msg.from + "'s message: " + err.Error()})
+// drag selects the open room's text from the cell the left button went down on to the one
+// drawn at column x and row y, once the pointer leaves the first. Past the room's top or bottom
+// edge it scrolls the room a line. A drag that starts while writing leaves the input line as Esc
+// does, keeping what was written, so y copies rather than being typed.
+func (m *tuiModel) drag(x, y int) {
+	anchor, ok := m.pointAt(m.down.X, m.down.Y)
+	if !ok || !m.sel.on && x == m.down.X && y == m.down.Y {
 		return
 	}
-	m.t.answer("📋 Copied " + msg.from + "'s message")
+	if !m.sel.on {
+		if m.mode == typing {
+			m.stopWriting()
+		}
+		m.mode, m.sel = inRoom, tuiSel{anchor: anchor, on: true}
+	}
+	switch row := y - 2 - chatHead; {
+	case row < 0:
+		m.view.ScrollUp(1)
+	case row >= m.view.Height:
+		m.view.ScrollDown(1)
+	}
+	m.sel.cursor, _ = m.pointAt(x, y)
+}
+
+// copyText puts text on the clipboard and says in the status line that it copied what.
+func (m *tuiModel) copyText(text, what string) {
+	if err := m.t.copy(text); err != nil {
+		m.t.Notice(m.t.ctx, Post{Text: "❌ Couldn't copy " + what + ": " + err.Error()})
+		return
+	}
+	m.t.answer("📋 Copied " + what)
+}
+
+// copySel copies the selected text, as selText has it, and lets the selection go. With nothing
+// selected it says how to select.
+func (m *tuiModel) copySel() {
+	text := m.selText()
+	if text == "" {
+		m.t.answer("Drag over text to select it, then y. Right-click copies a whole message.")
+		return
+	}
+	m.sel = tuiSel{}
+	what := "1 line"
+	if n := strings.Count(text, "\n") + 1; n > 1 {
+		what = fmt.Sprintf("%d lines", n)
+	}
+	m.copyText(text, what)
+}
+
+// frame are the runes of a bubble's border.
+const frame = "│╭╮╰╯─"
+
+// selText is the selected text as the room draws it, without colour: each line cut at the
+// selection's columns, without a bubble's border at either end, the space beside it, or
+// trailing spaces. Of a bubble's top border only the sender and time stay. Its bottom border,
+// the "new" rule and blank lines at either end are left out; a blank line inside a bubble
+// stays.
+func (m *tuiModel) selText() string {
+	var out []string
+	rule := ansi.Strip(newRule(m.view.Width))
+	for i, l := range strings.Split(m.shown, "\n") {
+		from, to := m.sel.cols(i, m.view.Width)
+		if from == to || ansi.Strip(l) == rule {
+			continue
+		}
+		cut := ansi.Strip(ansi.Cut(l, from, to))
+		text := strings.TrimRight(cut, " ")
+		if t := strings.TrimLeft(text, " "); strings.IndexAny(t, frame) == 0 {
+			text = strings.TrimPrefix(strings.TrimLeft(t, frame), " ")
+		}
+		if t := strings.TrimRight(text, frame); t != text {
+			text = strings.TrimRight(t, " ")
+		}
+		if text != "" || !strings.ContainsAny(cut, "╭╮╰╯─") { // a top or bottom border
+			out = append(out, text)
+		}
+	}
+	return strings.Trim(strings.Join(out, "\n"), "\n")
+}
+
+// reverse draws line's cells from column from to just before column to reversed, without their
+// colours, as a terminal draws its selection. A wide character that from cuts through is
+// reversed whole, and one that to cuts through is left as it is, so the line keeps its width.
+func reverse(line string, from, to int) string {
+	head, mid := ansi.Truncate(line, from, ""), ansi.Cut(line, from, to)
+	tail := ansi.TruncateLeft(line, lipgloss.Width(head)+lipgloss.Width(mid), "")
+	return head + selected.Render(ansi.Strip(mid)) + tail
 }
 
 // click acts on what's drawn at column x and row y: it opens a room in the room list, taps a
@@ -936,23 +1051,27 @@ func cellAt(line, text string, from, x int) bool {
 	}
 }
 
-// msgAt is the ID of the message drawn at column x and row y of the screen, 0 for none. The
-// room's lines start under the title bar, the box's top border and its head.
+// msgAt is the ID of the message drawn at column x and row y of the screen, 0 for none.
 func (m *tuiModel) msgAt(x, y int) int {
-	if m.snap.panel.id != 0 && m.panelWidth() == 0 {
+	p, ok := m.pointAt(x, y)
+	if !ok {
 		return 0
 	}
-	row := y - 2 - chatHead
-	if x <= m.listW() || x > m.listW()+1+m.view.Width || row < 0 || row >= m.view.Height {
-		return 0
-	}
-	line := m.view.YOffset + row
 	for id, span := range m.spans {
-		if span[0] <= line && line <= span[1] {
+		if span[0] <= p.line && p.line <= span[1] {
 			return id
 		}
 	}
 	return 0
+}
+
+// pointAt is the cell of the open room's messages nearest column x and row y of the screen, and
+// whether they're drawn there, the space before them counted in. The room's lines start under
+// the title bar, the box's top border and its head.
+func (m *tuiModel) pointAt(x, y int) (tuiPoint, bool) {
+	row, col := y-2-chatHead, x-m.listW()-2
+	in := (m.snap.panel.id == 0 || m.panelWidth() > 0) && row >= 0 && row < m.view.Height && col >= -1 && col < m.view.Width
+	return tuiPoint{m.view.YOffset + min(max(row, 0), m.view.Height-1), min(max(col, 0), m.view.Width-1)}, in
 }
 
 // firstUnread is the open room's first message from others since it was last on screen, 0 for
@@ -1049,7 +1168,7 @@ func (m *tuiModel) navKey(s string) tea.Cmd {
 			m.confirm = tuiConfirm{"Delete group " + g + "? y/n", "delete", func() { m.t.say(pane, "/ungroup "+g) }}
 		}
 	default:
-		if slices.Contains([]string{"tab", "o", "/", "i", "m"}, s) || menuCmd(s) != "" {
+		if slices.Contains([]string{"tab", "o", "/", "i", "m", "y"}, s) || menuCmd(s) != "" {
 			m.t.answer("Press Enter to go into the room first.")
 		}
 	}
@@ -1057,7 +1176,7 @@ func (m *tuiModel) navKey(s string) tea.Cmd {
 }
 
 // roomKey handles a key in the open room, where keys act in it. A key that acts on the room
-// list says to go back to it.
+// list says to go back to it. Esc lets the mouse's selection go before it leaves the room.
 func (m *tuiModel) roomKey(s string) tea.Cmd {
 	switch s {
 	case "up", "k":
@@ -1068,7 +1187,13 @@ func (m *tuiModel) roomKey(s string) tea.Cmd {
 		return m.write("")
 	case "/":
 		return m.write("/")
+	case "y":
+		m.copySel()
 	case "esc":
+		if m.sel.on {
+			m.sel = tuiSel{}
+			return nil
+		}
 		m.mode = navigating
 		m.t.hush()
 	case "q":
@@ -1532,6 +1657,9 @@ func (m *tuiModel) refresh() {
 		m.button.i = min(m.button.i, n-1)
 	}
 	if c := m.content(); c != m.shown {
+		if m.sel.on && !strings.HasPrefix(ansi.Strip(c), ansi.Strip(m.shown)) {
+			m.sel = tuiSel{} // the text it took in moved or changed; what's added after it doesn't
+		}
 		atBottom := m.view.AtBottom() || m.pane != was
 		m.shown = c
 		m.view.SetContent(c)
@@ -2148,8 +2276,8 @@ func (m *tuiModel) keys() []tuiKey {
 	case m.mode == typing && m.prompt.cmd != "":
 		return []tuiKey{{"enter", "send", 0}, {"esc", "cancel", 0}}
 	case m.mode == typing && m.reply != 0:
-		return []tuiKey{{"enter", "send the reply", 0}, {"esc", "don't reply", 0}, {"ctrl+y", "copy it", 1},
-			{"ctrl+j", "new line", 1}, {"@", "an agent", 1}, {"pgup/pgdn", "scroll", 2}, {"ctrl+c", "quit", 1}}
+		return []tuiKey{{"enter", "send the reply", 0}, {"esc", "don't reply", 0}, {"ctrl+j", "new line", 1},
+			{"@", "an agent", 1}, {"pgup/pgdn", "scroll", 2}, {"ctrl+c", "quit", 1}}
 	case m.mode == typing:
 		return []tuiKey{{"enter", "send", 0}, {"ctrl+j", "new line", 1}, {"@", "an agent", 1}, {"esc", "back", 0},
 			{"pgup/pgdn", "scroll", 2}, {"ctrl+c", "quit", 1}}
@@ -2160,6 +2288,9 @@ func (m *tuiModel) keys() []tuiKey {
 		return []tuiKey{{"←/→", "choose", 0}, {"enter", "tap", 0}, {"↑/↓", "other message", 1}, {"esc", "back", 0}}
 	case m.mode == inRoom:
 		keys := []tuiKey{{"enter", "type", 0}, {"esc", "back", 0}}
+		if m.sel.on {
+			keys = []tuiKey{{"y", "copy", 0}, {"esc", "unselect", 0}, {"enter", "type", 0}}
+		}
 		if panel.id != 0 {
 			keys = append(keys, tuiKey{"x", "close panel", 0})
 		}
@@ -2275,7 +2406,10 @@ func (m *tuiModel) main(w, h int) []string {
 	} else {
 		place, noodle := m.header()
 		lines := []string{" " + dim.Render(place), " " + noodle, ""}
-		for _, l := range strings.Split(m.view.View(), "\n") {
+		for i, l := range strings.Split(m.view.View(), "\n") {
+			if from, to := m.sel.cols(m.view.YOffset+i, m.view.Width); from < to {
+				l = reverse(l, from, to)
+			}
 			lines = append(lines, " "+l)
 		}
 		out = box(bold.Render(parseChat(m.pane).Name), lines, w, max(3, h-m.inputRows()), room)

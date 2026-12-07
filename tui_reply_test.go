@@ -15,16 +15,29 @@ func (h *tuiHarness) clickOn(t *testing.T, text string) {
 	h.pressOn(t, text, tea.MouseButtonLeft)
 }
 
-// pressOn presses the mouse's button on the screen where it shows text.
+// pressOn presses the mouse's button on the screen where it shows text, and lets go there.
 func (h *tuiHarness) pressOn(t *testing.T, text string, button tea.MouseButton) {
 	t.Helper()
+	x, y := h.find(t, text)
+	h.mouse(x, y, tea.MouseActionPress, button)
+	h.mouse(x, y, tea.MouseActionRelease, button)
+}
+
+// find is the screen's column and row where it shows text.
+func (h *tuiHarness) find(t *testing.T, text string) (x, y int) {
+	t.Helper()
 	for y, l := range strings.Split(h.screen(), "\n") {
-		if x := strings.Index(l, text); x >= 0 {
-			h.m.Update(tea.MouseMsg{X: lipgloss.Width(l[:x]), Y: y, Action: tea.MouseActionPress, Button: button})
-			return
+		if i := strings.Index(l, text); i >= 0 {
+			return lipgloss.Width(l[:i]), y
 		}
 	}
 	t.Fatalf("the screen doesn't show %q:\n%s", text, h.screen())
+	return 0, 0
+}
+
+// mouse sends the mouse's button doing action at column x and row y.
+func (h *tuiHarness) mouse(x, y int, action tea.MouseAction, button tea.MouseButton) {
+	h.m.Update(tea.MouseMsg{X: x, Y: y, Action: action, Button: button})
 }
 
 func typed(s string) tea.KeyMsg { return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)} }

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 )
 
 // shipIt is a message in Markdown, which its bubble draws without the marks.
@@ -64,43 +65,206 @@ func TestTUIRightClickOnNoMessageCopiesNothing(t *testing.T) {
 	}
 }
 
-// While writing a reply, Ctrl+Y copies the message it replies to and leaves the line as it was.
-// The key bar says so.
-func TestTUICtrlYCopiesTheMessageRepliedTo(t *testing.T) {
+// dragOver presses the left button where the screen shows first, moves to the last column of
+// last, and lets go there.
+func (h *tuiHarness) dragOver(t *testing.T, first, last string) {
+	t.Helper()
+	x, y := h.find(t, first)
+	toX, toY := h.find(t, last)
+	toX += lipgloss.Width(last) - 1
+	h.mouse(x, y, tea.MouseActionPress, tea.MouseButtonLeft)
+	h.mouse(toX, toY, tea.MouseActionMotion, tea.MouseButtonLeft)
+	h.mouse(toX, toY, tea.MouseActionRelease, tea.MouseButtonLeft)
+}
+
+// howToCopy is what y says with nothing selected.
+const howToCopy = "Drag over text to select it, then y. Right-click copies a whole message."
+
+// A drag over part of a message selects the text drawn there, and y copies just that: the
+// drawn text, not the Markdown. The key bar names y while there's a selection. The drag starts
+// no reply, and y lets the selection go.
+func TestTUIDraggingOverAMessageSelectsWhatYCopies(t *testing.T) {
+	h := newTUIHarness(t)
+	sent := h.copies()
+	h.postShipIt(t)
+	h.dragOver(t, "it, then", "then")
+	if h.m.mode != inRoom || h.m.reply != 0 {
+		t.Errorf("the drag left mode %d, replying to %d", h.m.mode, h.m.reply)
+	}
+	if s := h.screen(); !strings.Contains(s, "y copy") {
+		t.Errorf("the key bar with a selection doesn't name y:\n%s", s)
+	}
+	h.press(letter('y'))
+	if !slices.Equal(*sent, []string{"it, then"}) {
+		t.Errorf("y copied %q, want %q", *sent, "it, then")
+	}
+	if got := h.status(); got != "📋 Copied 1 line" {
+		t.Errorf("the status line after y: %q", got)
+	}
+	h.press(letter('y'))
+	if len(*sent) != 1 || h.status() != howToCopy {
+		t.Errorf("a second y copied %q and said %q", *sent, h.status())
+	}
+}
+
+// A drag from one bubble into the next copies the lines between as the screen shows them,
+// without the bubbles' borders or the spaces beside them: the second bubble's sender and time,
+// the blank line between the bubbles, and the blank line inside one stay.
+func TestTUIADragAcrossBubblesCopiesTheirTextWithoutBorders(t *testing.T) {
+	h := newTUIHarness(t)
+	sent := h.copies()
+	h.addAgent(&AgentConfig{Name: "engineer"})
+	h.goTo(t, "proj")
+	h.press(enter)
+	h.ui.Post(context.Background(), Post{As: "engineer", Project: "proj", Text: "Ship it on Friday."})
+	mine := &tuiMsg{pane: "proj", from: "@me", text: "Not yet.\n\nTests first."}
+	h.ui.add(mine)
+	h.waitFor(t, "Tests first.")
+	h.dragOver(t, "on Friday", "Tests first.")
+	h.press(letter('y'))
+	want := "on Friday.\n\n@me " + mine.at.Format("15:04") + "\nNot yet.\n\nTests first."
+	if !slices.Equal(*sent, []string{want}) {
+		t.Errorf("y copied %q, want %q", *sent, want)
+	}
+	if got := h.status(); got != "📋 Copied 6 lines" {
+		t.Errorf("the status line after y: %q", got)
+	}
+}
+
+// The selected cells are drawn reversed, in the room's messages only. A wide character the drag
+// starts in the middle of is selected whole, and its line keeps the screen's width.
+func TestTUIASelectionIsDrawnReversed(t *testing.T) {
+	inColour(t)
+	h := newTUIHarness(t)
+	sent := h.copies()
+	h.addAgent(&AgentConfig{Name: "engineer"})
+	h.goTo(t, "proj")
+	h.press(enter)
+	h.ui.Post(context.Background(), Post{As: "engineer", Project: "proj", Text: "Open 📂 docs now"})
+	h.waitFor(t, "docs now")
+	x, y := h.find(t, "📂")
+	toX, _ := h.find(t, "docs")
+	h.mouse(x+1, y, tea.MouseActionPress, tea.MouseButtonLeft) // the folder's second cell
+	h.mouse(toX+3, y, tea.MouseActionMotion, tea.MouseButtonLeft)
+	h.mouse(toX+3, y, tea.MouseActionRelease, tea.MouseButtonLeft)
+	h.m.refresh()
+	screen := h.m.View()
+	lines := strings.Split(screen, "\n")
+	if want := selected.Render("📂 docs"); !strings.Contains(lines[y], want) || strings.Count(screen, "\x1b[7m") != 1 {
+		t.Errorf("the selection should be drawn as %q, and only it reversed: %q", want, lines[y])
+	}
+	if w := lipgloss.Width(lines[y]); w != h.m.w {
+		t.Errorf("the selection's line is %d wide, want %d: %q", w, h.m.w, lines[y])
+	}
+	h.press(letter('y'))
+	if !slices.Equal(*sent, []string{"📂 docs"}) {
+		t.Errorf("y copied %q, want %q", *sent, "📂 docs")
+	}
+}
+
+// A click on a message, the left button let go where it went down, still replies to it, and
+// selects nothing.
+func TestTUIAClickOnAMessageSelectsNothing(t *testing.T) {
 	h := newTUIHarness(t)
 	sent := h.copies()
 	h.postShipIt(t)
 	h.clickOn(t, "Ship it")
-	if s := h.screen(); !strings.Contains(s, "ctrl+y copy it") {
-		t.Errorf("the key bar while replying doesn't name ctrl+y:\n%s", s)
+	if s := h.screen(); h.m.mode != typing || !strings.Contains(s, "↩ engineer: Ship") {
+		t.Fatalf("the click didn't reply to the message:\n%s", s)
 	}
-	h.press(typed("done?"), ctrlY)
-	if !slices.Equal(*sent, []string{shipIt}) {
-		t.Errorf("Ctrl+Y copied %q, want %q", *sent, shipIt)
-	}
-	if got := h.status(); got != "📋 Copied engineer's message" {
-		t.Errorf("the status line after Ctrl+Y: %q", got)
-	}
-	if s := h.screen(); h.m.mode != typing || !strings.Contains(s, "↩ engineer") || !strings.Contains(s, "› done?") {
-		t.Errorf("Ctrl+Y changed the reply being written:\n%s", s)
+	h.press(escape, escape, letter('y'))
+	if len(*sent) != 0 || h.status() != howToCopy {
+		t.Errorf("y after a click copied %q and said %q", *sent, h.status())
 	}
 }
 
-// Ctrl+Y without a reply, in the room or on the input line, copies nothing and says how to.
-func TestTUICtrlYWithoutAReplySaysHowToCopy(t *testing.T) {
+// A drag that starts while writing leaves the input line as Esc does, keeping what was
+// written, so y copies rather than being typed. Enter goes back to the line.
+func TestTUIADragWhileWritingLeavesTheLine(t *testing.T) {
 	h := newTUIHarness(t)
 	sent := h.copies()
 	h.postShipIt(t)
-	for _, where := range []string{"in the room", "on the input line"} {
-		h.press(ctrlY)
-		if got := h.status(); !strings.HasPrefix(got, "Right-click a message to copy it") {
-			t.Errorf("Ctrl+Y %s said %q", where, got)
-		}
-		h.ui.hush()
-		h.press(enter)
+	h.press(enter, typed("draft"))
+	h.dragOver(t, "Ship", "then")
+	h.press(letter('y'))
+	if !slices.Equal(*sent, []string{"Ship it, then"}) {
+		t.Errorf("y after a drag from the input line copied %q", *sent)
+	}
+	h.press(enter)
+	if s := h.screen(); h.m.mode != typing || !strings.Contains(s, "› draft") {
+		t.Errorf("the line lost what was written:\n%s", s)
+	}
+}
+
+// y with nothing selected copies nothing and says how to select. In the room list it says to go
+// into the room, as the room's other keys do.
+func TestTUIYWithoutASelectionSaysHowToCopy(t *testing.T) {
+	h := newTUIHarness(t)
+	sent := h.copies()
+	h.postShipIt(t)
+	h.press(letter('y'))
+	if got := h.status(); got != howToCopy {
+		t.Errorf("y in the room said %q", got)
+	}
+	h.press(escape, letter('y'))
+	if got := h.status(); got != "Press Enter to go into the room first." {
+		t.Errorf("y in the room list said %q", got)
 	}
 	if len(*sent) != 0 {
-		t.Errorf("Ctrl+Y with no reply copied %q", *sent)
+		t.Errorf("y with nothing selected copied %q", *sent)
+	}
+}
+
+// Esc lets the selection go and stays in the room; a second Esc goes back to the room list.
+func TestTUIEscDropsTheSelection(t *testing.T) {
+	h := newTUIHarness(t)
+	sent := h.copies()
+	h.postShipIt(t)
+	h.dragOver(t, "Ship", "then")
+	h.press(escape)
+	if s := h.screen(); h.m.mode != inRoom || strings.Contains(s, "y copy") {
+		t.Fatalf("after Esc, mode %d:\n%s", h.m.mode, s)
+	}
+	h.press(letter('y'))
+	if len(*sent) != 0 || h.status() != howToCopy {
+		t.Errorf("y after Esc copied %q and said %q", *sent, h.status())
+	}
+	h.press(escape)
+	if h.m.mode != navigating {
+		t.Errorf("a second Esc left mode %d", h.m.mode)
+	}
+}
+
+// A selection lasts while the text it took in stays where it was: a new message below it keeps
+// it, and another room on screen lets it go.
+func TestTUIASelectionLastsWhileItsTextStays(t *testing.T) {
+	h := newTUIHarness(t)
+	sent := h.copies()
+	h.postShipIt(t)
+	h.dragOver(t, "Ship", "Ship")
+	h.ui.Post(context.Background(), Post{As: "product", Project: "proj", Text: "Agreed."})
+	h.waitFor(t, "Agreed.")
+	h.press(letter('y'))
+	h.dragOver(t, "Ship", "Ship")
+	h.ui.Open("other")
+	h.waitHeader(t, "other")
+	h.press(letter('y'))
+	if !slices.Equal(*sent, []string{"Ship"}) || h.status() != howToCopy {
+		t.Errorf("y copied %q and then said %q", *sent, h.status())
+	}
+}
+
+// Ctrl+Y copies nothing, in the room or while replying.
+func TestTUICtrlYCopiesNothing(t *testing.T) {
+	h := newTUIHarness(t)
+	sent := h.copies()
+	h.postShipIt(t)
+	h.dragOver(t, "Ship", "Ship")
+	h.press(ctrlY)
+	h.clickOn(t, "Ship it")
+	h.press(ctrlY)
+	if s := h.screen(); len(*sent) != 0 || strings.Contains(s, "ctrl+y") {
+		t.Errorf("Ctrl+Y copied %q; the screen:\n%s", *sent, s)
 	}
 }
 
