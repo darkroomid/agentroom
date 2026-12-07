@@ -1,6 +1,6 @@
 # Todos
 
-<!-- next-id: 21 -->
+<!-- next-id: 22 -->
 
 ## Features
 1. [x] [Register bot commands on startup](features/1-register-bot-commands.md) #feature ~small
@@ -15,6 +15,7 @@
 18. [ ] [Send images and files to an agent](features/18-attachments.md) #feature ~medium
 19. [ ] [Each agent keeps a memory that outlives its session](features/19-agent-memory.md) #feature ~medium
 20. [ ] [Approve an agent's action when it asks](features/20-action-approvals.md) #feature ~large
+21. [ ] [Each agent names the provider it runs on](features/21-agent-providers.md) #feature ~large
 
 ## Bugs
 2. [x] [Command beats @mention when routing](features/2-command-beats-mention-routing.md) #bug ~small
