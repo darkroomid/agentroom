@@ -884,6 +884,9 @@ func (m *tuiModel) key(k tea.KeyMsg) (tea.Cmd, bool) {
 		m.scroller().PageDown()
 		return nil, true
 	}
+	if m.confirm.do != nil { // a question in the status line takes the key, even while writing
+		return m.act(s), true
+	}
 	if m.mode != typing && k.Type == tea.KeyRunes { // keys typed fast come as one
 		var cmds []tea.Cmd
 		for i, r := range k.Runes {

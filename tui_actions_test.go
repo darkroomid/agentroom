@@ -75,3 +75,23 @@ func TestTUISelectingABubbleLeavesItsActionsOut(t *testing.T) {
 		t.Errorf("y copied %q", *sent)
 	}
 }
+
+// ✕ clicked while writing: the question takes y, so the message goes, and what was being
+// written stays on the line, without the y.
+func TestTUIDeleteWhileWritingTakesTheAnswer(t *testing.T) {
+	h := newTUIHarness(t)
+	h.addAgent(&AgentConfig{Name: "engineer"})
+	h.goTo(t, "proj")
+	h.room.Post(context.Background(), "engineer", "proj", "Drop this one.", nil, 0)
+	h.waitFor(t, "Drop this one.")
+	h.press(enter, enter, typed("a draft"))
+	if h.m.mode != typing {
+		t.Fatalf("not writing: mode %v", h.m.mode)
+	}
+	h.act(t, "Drop this one.", "delete")
+	h.press(letter('y'))
+	waitFor(t, "the message to go", func() bool { return !strings.Contains(h.screen(), "Drop this one.") })
+	if got := h.m.input.Value(); got != "a draft" || h.m.mode != typing {
+		t.Errorf("the line holds %q, mode %v", got, h.m.mode)
+	}
+}
