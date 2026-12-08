@@ -514,7 +514,8 @@ func TestTUIRoomListKeysInARoomSayToGoBack(t *testing.T) {
 func TestTUIHelpListsTheMenuLettersUnderARoomsKeys(t *testing.T) {
 	h := newTUIHarness(t)
 	h.press(letter('?'))
-	s := h.waitFor(t, "Keys in the room list")
+	h.waitPanel(t, "keys", "Keys in the room list")
+	_, s := h.panel()
 	room := strings.Index(s, "Keys in a room")
 	if room < strings.Index(s, "Keys in the room list") {
 		t.Fatalf("the help doesn't list a room's keys after the room list's:\n%s", s)

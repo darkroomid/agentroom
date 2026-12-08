@@ -218,6 +218,35 @@ func TestTUIXClosesThePanel(t *testing.T) {
 
 // On a wide screen the panel sits beside the room's box; on a narrow one it takes its place
 // until x closes it.
+// On a narrow terminal the panel sits over the room, so the room's messages stay in sight: a
+// message typed while it's open shows under it, and a click on that message replies to it.
+func TestTUIOnANarrowScreenThePanelSitsOverTheRoom(t *testing.T) {
+	h := newTUIHarness(t)
+	h.goTo(t, "proj")
+	h.press(enter, letter('a'))
+	h.waitPanel(t, "projects", "Projects in")
+	h.press(enter)
+	h.write("hello under the panel")
+	h.press(enter)
+	h.waitFor(t, "hello under the panel")
+	lines := strings.Split(h.screen(), "\n")
+	_, room := h.find(t, "╭ proj ")
+	if column(lines[1], "╭ projects ─ x close") != h.m.listW() || room <= 1 || column(lines[room], "╭ proj ") != h.m.listW() {
+		t.Fatalf("the panel isn't over the room's box:\n%s", h.screen())
+	}
+	if _, y := h.find(t, "hello under the panel"); y <= room {
+		t.Errorf("the message shows at row %d, above the room's box at %d:\n%s", y, room, h.screen())
+	}
+	h.press(escape)
+	h.clickOn(t, "hello under the panel")
+	if s := h.screen(); !strings.Contains(s, "↩ "+h.ui.user+": hello under the panel") {
+		t.Errorf("a click on the message didn't reply to it:\n%s", s)
+	}
+	if title, _ := h.panel(); title != "projects" {
+		t.Errorf("the panel closed: %q", title)
+	}
+}
+
 func TestTUIThePanelSitsBesideTheRoomOnlyWhenWide(t *testing.T) {
 	h := newTUIHarness(t)
 	h.goTo(t, "proj")
@@ -231,7 +260,7 @@ func TestTUIThePanelSitsBesideTheRoomOnlyWhenWide(t *testing.T) {
 		top := strings.Split(h.screen(), "\n")[1]
 		room, panel := column(top, "╭ proj "), column(top, "╭ projects ─ x close")
 		list := h.m.listW() // the room list is narrower on a narrow screen
-		if beside := room == list && panel > room; beside != c.beside || (!c.beside && panel != list) {
+		if beside := room == list && panel > room; beside != c.beside || (!c.beside && (panel != list || room != -1)) {
 			t.Errorf("%dx%d: the room's box at %d, the panel at %d:\n%s", c.w, c.h, room, panel, h.screen())
 		}
 		if c.beside && panel != c.w-(c.w-sidebarWidth)*2/5 {

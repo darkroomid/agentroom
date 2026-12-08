@@ -1029,8 +1029,9 @@ border names what it shows, such as `todos · kebun`, `plans · workspace`, `pla
 `plan #3 docs`, `members · core`, `where · kebun`, `PRDs` or `keys`, then `x close`. The next such command replaces the panel.
 
 From 140 columns, the panel sits to the right of the room's box and takes 40% of the space
-right of the room list. On a narrower terminal, the panel takes the room's box's place until
-you close it. x closes the panel, from the room list or from a room. Esc still goes back one
+right of the room list. On a narrower terminal, the panel sits over the room's box, as tall
+as what it shows and at most half the height, and the room keeps the rest: you can still read
+and write in the room, and click its messages. x closes the panel, from the room list or from a room. Esc still goes back one
 step, and the panel stays open.
 
 While the panel is open, ↑ ↓, j k, PgUp and PgDn scroll it, and Tab chooses its buttons. The

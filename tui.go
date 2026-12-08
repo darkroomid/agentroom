@@ -724,6 +724,7 @@ type tuiModel struct {
 	side      viewport.Model // the panel's answer
 	sideOf    [2]int         // the panel answer side holds, and its width
 	sideTitle string         // the title of the panel side holds
+	over      int            // the panel's height over the room's box on a narrow terminal; 0 beside it or with none
 	input     textarea.Model // focused while typing
 	w, h      int
 	snap      tuiSnapshot
@@ -902,7 +903,7 @@ func (m *tuiModel) drag(x, y int) {
 		}
 		m.mode, m.sel = inRoom, tuiSel{anchor: anchor, on: true}
 	}
-	switch row := y - 2 - chatHead; {
+	switch row := y - m.roomTop(); {
 	case row < 0:
 		m.view.ScrollUp(1)
 	case row >= m.view.Height:
@@ -997,8 +998,8 @@ func (m *tuiModel) click(x, y int) tea.Cmd {
 	line := ansi.Strip(m.drawn[y])
 	if p := m.snap.panel; p.id != 0 {
 		left, bottom := m.w-m.panelWidth(), len(m.drawn)-1
-		if m.panelWidth() == 0 {
-			left, bottom = m.listW(), len(m.drawn)-1-m.inputRows()
+		if m.over > 0 {
+			left, bottom = m.listW(), 1+m.over
 		}
 		if x >= left && y < bottom {
 			if y == 1 && cellAt(line, "x close", left, x) {
@@ -1014,7 +1015,7 @@ func (m *tuiModel) click(x, y int) tea.Cmd {
 	if id == 0 {
 		return nil
 	}
-	if span := m.spans[id]; m.view.YOffset+y-2-chatHead == span[1] {
+	if span := m.spans[id]; m.view.YOffset+y-m.roomTop() == span[1] {
 		if i := buttonAt(line, m.buttons(id), m.listW(), x); i >= 0 {
 			m.press(tuiButton{id, i})
 			return nil
@@ -1073,8 +1074,8 @@ func (m *tuiModel) msgAt(x, y int) int {
 // whether they're drawn there, the space before them counted in. The room's lines start under
 // the title bar, the box's top border and its head.
 func (m *tuiModel) pointAt(x, y int) (tuiPoint, bool) {
-	row, col := y-2-chatHead, x-m.listW()-2
-	in := (m.snap.panel.id == 0 || m.panelWidth() > 0) && row >= 0 && row < m.view.Height && col >= -1 && col < m.view.Width
+	row, col := y-m.roomTop(), x-m.listW()-2
+	in := row >= 0 && row < m.view.Height && col >= -1 && col < m.view.Width
 	return tuiPoint{m.view.YOffset + min(max(row, 0), m.view.Height-1), min(max(col, 0), m.view.Width-1)}, in
 }
 
@@ -1587,11 +1588,11 @@ func (m *tuiModel) sizeInput(w int) {
 }
 
 // panelFrom is how wide a terminal shows the panel beside the room's box. On a narrower one the
-// panel takes the box's place.
+// panel sits over the box, so the room stays in sight.
 const panelFrom = 140
 
 // panelWidth is how wide the panel is beside the room's box: 0 while there's none, or while it
-// takes the box's place.
+// sits over the box.
 func (m *tuiModel) panelWidth() int {
 	if m.snap.panel.id == 0 || m.w < panelFrom {
 		return 0
@@ -1600,31 +1601,42 @@ func (m *tuiModel) panelWidth() int {
 }
 
 // layout sizes the room's messages and the panel's answer to the screen. Beside the room's box
-// the panel is as tall as the screen's boxes; in its place, as tall as the box. Its buttons and
-// the rule over them stay in sight below its answer.
+// the panel is as tall as the screen's boxes. Over it, on a narrow terminal, the panel is as tall
+// as its answer, up to half the box's height, and the room keeps the rest. The panel's buttons
+// and the rule over them stay in sight below its answer.
 func (m *tuiModel) layout() {
 	if m.w <= 0 || m.h <= 0 {
 		return
 	}
 	pw := m.panelWidth()
 	m.sizeInput(m.w - m.listW() - pw)
-	atBottom := m.view.AtBottom()
-	m.view.Width = max(20, m.w-m.listW()-pw-4) // the box's borders and a space each side
-	m.view.Height = max(3, m.h-bars-m.inputRows()-2-chatHead)
-	if atBottom {
-		m.view.GotoBottom()
-	}
+	boxes := m.h - bars - m.inputRows() // the room's box, and the panel's over it
 	w, h := pw, m.h-bars
 	if pw == 0 {
-		w, h = m.w-m.listW(), m.h-bars-m.inputRows()
+		w = m.w - m.listW()
 	}
 	m.side.Width = max(1, w-4)
 	rows := len(panelButtons(m.snap.panel.buttons, plainButtons, m.side.Width))
 	if rows > 0 {
 		rows++
 	}
+	m.over = 0
+	if m.snap.panel.id != 0 && pw == 0 {
+		m.over = max(3, min(m.side.TotalLineCount()+2+rows, boxes/2))
+		h = m.over
+	}
 	m.side.Height = max(1, h-2-rows)
+	atBottom := m.view.AtBottom()
+	m.view.Width = max(20, m.w-m.listW()-pw-4) // the box's borders and a space each side
+	m.view.Height = max(3, boxes-m.over-2-chatHead)
+	if atBottom {
+		m.view.GotoBottom()
+	}
 }
+
+// roomTop is the screen row of the room's first message line: under the title bar, the panel
+// when it sits over the room, the box's top border and its head.
+func (m *tuiModel) roomTop() int { return 2 + m.over + chatHead }
 
 // refresh rereads the room's state and redraws the open pane. The open room is the one the
 // front end says, unless that room isn't made yet, such as a group being renamed. A rename or a
@@ -2405,22 +2417,22 @@ func (m *tuiModel) main(w, h int) []string {
 		room = focus
 	}
 	var out []string
-	if m.snap.panel.id != 0 && m.panelWidth() == 0 {
-		out = m.panelBox(w, max(3, h-m.inputRows()))
-	} else {
-		place, noodle := m.header()
-		lines := []string{" " + dim.Render(place), " " + noodle, ""}
-		for i, l := range strings.Split(m.view.View(), "\n") {
-			if from, to := m.sel.cols(m.view.YOffset+i, m.view.Width); from < to {
-				l = reverse(l, from, to)
-			}
-			lines = append(lines, " "+l)
-		}
-		out = box(bold.Render(parseChat(m.pane).Name), lines, w, max(3, h-m.inputRows()), room)
-		if len(out) > chatHead+1 {
-			out[chatHead] = room.Render("├" + strings.Repeat("─", max(0, w-2)) + "┤")
-		}
+	if m.over > 0 {
+		out = m.panelBox(w, m.over)
 	}
+	place, noodle := m.header()
+	lines := []string{" " + dim.Render(place), " " + noodle, ""}
+	for i, l := range strings.Split(m.view.View(), "\n") {
+		if from, to := m.sel.cols(m.view.YOffset+i, m.view.Width); from < to {
+			l = reverse(l, from, to)
+		}
+		lines = append(lines, " "+l)
+	}
+	chat := box(bold.Render(parseChat(m.pane).Name), lines, w, max(3, h-m.inputRows()-m.over), room)
+	if len(chat) > chatHead+1 {
+		chat[chatHead] = room.Render("├" + strings.Repeat("─", max(0, w-2)) + "┤")
+	}
+	out = append(out, chat...)
 	title := ""
 	if q, ok := m.byID(m.reply); ok {
 		title = "↩ " + q.from + ": " + firstLine(q.text)
