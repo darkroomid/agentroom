@@ -92,7 +92,7 @@ func TestTUIListCommandsShowInThePanel(t *testing.T) {
 	h.goTo(t, "proj")
 	for _, c := range []struct{ text, title, want string }{
 		{"/todos", "todos · proj", "📋 Backlog for proj"},
-		{"/plans", "plans · proj", "🗂 Waiting for approval in proj:"},
+		{"/plans", "plans · proj", "🗂 Plans in proj · 2 waiting for approval:"},
 		{"/plans 1", "plan #1", "📋 Plan for #1 Return IDs (.backlog/items/0001-return-ids/plan.md)\n1. Add id to both responses."},
 		{"/plans detail 1", "plan #1 docs", "Add id to both responses.\n\n---\n\n📐 **TRD** · .backlog/items/0001-return-ids/trd.md\n\n# TRD: #1 Return IDs"},
 		{"/plans 9", "plans", "📋 No item 9 in the backlog."},
@@ -137,7 +137,7 @@ func TestTUIMenuLettersSendTheirCommandsInARoom(t *testing.T) {
 		cmd, title, answer string // title is "" for an answer in the room
 	}{
 		{'t', "/todos", "todos · proj", "The proj backlog has no items"},
-		{'p', "/plans", "plans · proj", "No plan in proj waits for approval"},
+		{'p', "/plans", "plans · proj", "No plan in proj yet"},
 		{'a', "/projects", "projects", "Projects in"},
 		{'w', "/where", "where · proj", "This room is proj."},
 		{'c', "/prd", "PRDs", "No PRDs yet"},
@@ -517,13 +517,35 @@ func TestTUITodosPickAnItemThenADocument(t *testing.T) {
 	}
 }
 
+// The panel lists every plan, waiting ones first. An approved or done plan says so on its line,
+// and its card has no Approve or Change.
+func TestTUIPanelListsPlansAtEveryStage(t *testing.T) {
+	h := newTUIHarness(t)
+	seedItems(t, h.room.cfg.WorkspaceRoot,
+		seed{title: "Shipped", kind: "feature", done: []string{"proj"}, plan: "# Shipped\n\n## Plan\n1. Ship it.\n"},
+		seed{title: "Queued", kind: "feature", approved: true, plan: "# Queued\n\n## Plan\n1. Queue it.\n"},
+		seed{title: "Waiting", kind: "feature", plan: "# Waiting\n\n## Plan\n1. Wait.\n"})
+	h.goTo(t, "proj")
+	h.typeLine("/plans")
+	h.waitPanel(t, "plans · proj", "🗂 Plans in proj · 1 waiting for approval:")
+	if got, want := strings.Join(h.panelList(), "|"), "· #3 Waiting|· #2 Queued · approved|· #1 Shipped · done"; got != want {
+		t.Errorf("/plans lists %q, want %q", got, want)
+	}
+	h.sayAndShow(t, "proj", "/plans 1", "plan #1", "Done: built and committed.")
+	for _, b := range h.panelButtons() {
+		if strings.Contains(b, "Approve") || strings.Contains(b, "Change") {
+			t.Errorf("the done plan's buttons: %q", h.panelButtons())
+		}
+	}
+}
+
 // A click on an entry picks it, as Enter does.
 func TestTUIAClickOnAListedPlanOpensIt(t *testing.T) {
 	h := newTUIHarness(t)
 	h.returnIDs(t)
 	h.goTo(t, "proj")
 	h.press(enter, letter('p'))
-	h.waitPanel(t, "plans · proj", "Waiting for approval in proj")
+	h.waitPanel(t, "plans · proj", "Plans in proj")
 	waitFor(t, "the plans listed", func() bool { return strings.Contains(h.screen(), "#2 Export CSV") })
 	h.clickOn(t, "#2 Export CSV")
 	h.waitPanel(t, "plan #2", "Add a CSV button.")

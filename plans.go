@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -31,13 +32,24 @@ func planOf(it Item) itemPlan {
 	return p
 }
 
-// pendingPlans lists the items in project ("" for every project) whose plan awaits approval.
-func (r *Room) pendingPlans(project string) []itemPlan {
+// allPlans lists the items in project ("" for every project) at any stage: those waiting for
+// approval first, then the approved, then the done.
+func (r *Room) allPlans(project string) []itemPlan {
 	items, _ := r.backlog().ListFor(project)
 	var out []itemPlan
 	for _, it := range items {
-		if it.Stage("") == stageAwaiting {
-			out = append(out, planOf(it))
+		out = append(out, planOf(it))
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Stage < out[j].Stage })
+	return out
+}
+
+// pendingPlans lists the items in project ("" for every project) whose plan awaits approval.
+func (r *Room) pendingPlans(project string) []itemPlan {
+	var out []itemPlan
+	for _, p := range r.allPlans(project) {
+		if p.Stage == stageAwaiting {
+			out = append(out, p)
 		}
 	}
 	return out

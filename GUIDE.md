@@ -1056,7 +1056,7 @@ another panel, such as a plan's Docs, replaces the panel instead.
 | Panel | Its buttons do |
 |---|---|
 | `/todos` | Lists the items by stage; an item opens `/plans 3` |
-| `/plans` | Lists the plans waiting for approval; one opens `/plans 3` |
+| `/plans` | Lists every plan, the ones waiting for approval first; an approved or done one says so on its line. One opens `/plans 3` |
 | `/plans 3`, `/plans detail 3` | Lists the documents to open in your editor. `✅ Approve plan` and `✏️ Change` decide, with their line in the room. `📄 Docs` shows the plan, TRD and TSD whole in the panel, `📐 Write spec` asks the engineer for them (a message in the room) |
 | `/projects` | `▶ kebun` sends `/use kebun`, which answers on the status line. The panel then marks where the room works |
 | `/prd` | `🔄 Sync all` syncs every PRD and `🗑 Checkout v2` asks `Stop tracking PRD 111? … y/n` on the status line. Their outcome shows on the status line, and the panel then lists the PRDs as they stand |
