@@ -539,6 +539,65 @@ func TestTUIPanelListsPlansAtEveryStage(t *testing.T) {
 	}
 }
 
+// Docs under a plan shows its documents in the panel; Esc comes back to the plan, Docs still
+// chosen, and Esc again to the list of plans. A done plan's documents have no buttons, so the
+// keys stay in the room, and Esc there comes back all the same.
+func TestTUIEscFromAPlansDocsComesBackToThePlan(t *testing.T) {
+	h := newTUIHarness(t)
+	seedItems(t, h.room.cfg.WorkspaceRoot,
+		seed{title: "Shipped", kind: "feature", done: []string{"proj"}, plan: "# Shipped\n\n## Plan\n1. Ship it.\n"},
+		seed{title: "Waiting", kind: "feature", plan: "# Waiting\n\n## Plan\n1. Wait.\n"})
+	h.goTo(t, "proj")
+	h.press(enter, letter('p'))
+	h.waitPanel(t, "plans · proj", "Plans in proj")
+	chosen := func() string { // the label of the button or entry the keys choose
+		h.screen()
+		if b := h.m.buttons(h.m.button.msg); h.m.mode == choosing && h.m.button.i < len(b) {
+			return b[h.m.button.i].Label
+		}
+		return ""
+	}
+	for _, c := range []struct {
+		down         int // from the list's first entry
+		id, label    string
+		toDocs       int // ↓ from the plan's first document to Docs
+		docsChoosing bool
+	}{
+		{0, "2", "#2 Waiting", 2, true},
+		{1, "1", "#1 Shipped · done", 1, false},
+	} {
+		waitFor(t, "the list to take the keys", func() bool { return strings.HasPrefix(chosen(), "#2 Waiting") })
+		for range c.down {
+			h.press(arrow(tea.KeyDown))
+		}
+		h.press(enter)
+		waitFor(t, "plan #"+c.id+" to take the keys", func() bool { return strings.HasPrefix(chosen(), "📄 Plan") })
+		for range c.toDocs {
+			h.press(arrow(tea.KeyDown))
+		}
+		if got := chosen(); got != "📄 Docs" {
+			t.Fatalf("plan #%s: chosen %q, want Docs", c.id, got)
+		}
+		h.press(enter)
+		h.waitPanel(t, "plan #"+c.id+" docs", "## Plan")
+		if h.screen(); (h.m.mode == choosing) != c.docsChoosing {
+			t.Errorf("plan #%s's docs: mode %v", c.id, h.m.mode)
+		}
+		h.press(escape)
+		h.waitPanel(t, "plan #"+c.id, "📋 Plan for #"+c.id)
+		waitFor(t, "Docs chosen again", func() bool { return chosen() == "📄 Docs" })
+		h.press(escape)
+		h.waitPanel(t, "plans · proj", "Plans in proj")
+		waitFor(t, c.label+" chosen again", func() bool { return chosen() == c.label })
+		for range c.down {
+			h.press(arrow(tea.KeyUp))
+		}
+	}
+	if said := h.said("proj"); said != "" {
+		t.Errorf("proj holds:\n%s", said)
+	}
+}
+
 // A click on an entry picks it, as Enter does.
 func TestTUIAClickOnAListedPlanOpensIt(t *testing.T) {
 	h := newTUIHarness(t)

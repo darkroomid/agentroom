@@ -742,6 +742,7 @@ type tuiModel struct {
 	trail     []tuiStep // the lists the panel came from by picking, the last on top; Esc goes back to it
 	drill     bool      // the next panel takes the keys, its entry at drillAt chosen: one picked or gone back to
 	drillAt   int
+	came      *tuiStep       // the panel whose button was tapped, its button chosen, until another panel shows
 	input     textarea.Model // focused while typing
 	w, h      int
 	snap      tuiSnapshot
@@ -867,12 +868,13 @@ func (m *tuiModel) key(k tea.KeyMsg) (tea.Cmd, bool) {
 		m.stopWriting()
 	case s == "enter" && m.prompt.cmd != "":
 		if text != "" {
+			m.came = nil
 			m.t.say(m.pane, m.prompt.cmd+" "+text)
 		}
 		m.stopWriting()
 	case s == "enter" && text != "":
 		m.input.Reset()
-		m.hushed = ""
+		m.hushed, m.came = "", nil
 		m.t.sayTo(m.pane, text, m.reply)
 		m.reply = 0
 	case s != "enter":
@@ -1223,6 +1225,9 @@ func (m *tuiModel) roomKey(s string) tea.Cmd {
 			m.sel = tuiSel{}
 			return nil
 		}
+		if m.goBack() {
+			return nil
+		}
 		m.mode = navigating
 		m.t.hush()
 	case "q":
@@ -1250,7 +1255,7 @@ func (m *tuiModel) roomKey(s string) tea.Cmd {
 		m.t.answer("Press Esc to go back to the room list first.")
 	default:
 		if cmd := menuCmd(s); cmd != "" {
-			m.trail, m.drill = nil, true // a list it shows takes the keys
+			m.trail, m.drill, m.came = nil, true, nil // a list it shows takes the keys
 			m.t.say(m.pane, cmd)
 		}
 	}
@@ -1468,18 +1473,26 @@ func (m *tuiModel) buttonKey(s string) tea.Cmd {
 		}
 		cmd = m.press(m.button)
 	case "esc":
-		if n := len(m.trail); n > 0 && m.button.msg == m.snap.panel.id {
-			back := m.trail[n-1]
-			m.trail = m.trail[:n-1]
-			m.drill, m.drillAt = true, back.at
-			m.t.say(back.pane, back.cmd)
-		} else {
+		if m.button.msg != m.snap.panel.id || !m.goBack() {
 			m.mode = inRoom
 		}
 	}
 	m.refresh()
 	m.reveal()
 	return cmd
+}
+
+// goBack shows again the panel the open one came from, its entry or button chosen, if any.
+func (m *tuiModel) goBack() bool {
+	n := len(m.trail)
+	if n == 0 || m.snap.panel.id == 0 {
+		return false
+	}
+	back := m.trail[n-1]
+	m.trail = m.trail[:n-1]
+	m.drill, m.drillAt = true, back.at
+	m.t.say(back.pane, back.cmd)
+	return true
 }
 
 // press taps button b, or for a tap that can't be undone asks first, in the status line. An
@@ -1496,6 +1509,8 @@ func (m *tuiModel) press(b tuiButton) tea.Cmd {
 	if p := m.snap.panel; b.msg == p.id && b.i < picks(p) {
 		m.trail = append(m.trail, tuiStep{m.snap.cmd, p.pane, b.i})
 		m.drill, m.drillAt = true, 0
+	} else if b.msg == p.id {
+		m.came = &tuiStep{m.snap.cmd, p.pane, b.i}
 	}
 	if q, yes := question(data); q != "" {
 		if yes.Data != "" {
@@ -1762,7 +1777,8 @@ func (m *tuiModel) refresh() {
 
 // followPanel keeps the keys with the panel as it changes. A panel that comes from picking an
 // entry, or from going back, takes them, its entry chosen. The same panel shown again keeps the
-// choice and the way back; any other drops the way back.
+// choice and the way back. One a button on the panel showed, as Docs does, takes them too, and
+// Esc comes back; any other drops the way back.
 func (m *tuiModel) followPanel() {
 	p := m.snap.panel
 	if p.id == m.shownID {
@@ -1774,16 +1790,21 @@ func (m *tuiModel) followPanel() {
 		m.trail = nil
 	case m.drill && m.mode != typing:
 		if picks(p) > 0 { // a panel that lists nothing to pick leaves the keys where they were
-			m.mode, m.button = choosing, tuiButton{p.id, min(m.drillAt, len(panelRows(p))-1)}
+			m.mode, m.button = choosing, tuiButton{p.id, min(m.drillAt, m.buttonCount(p.id)-1)}
 		}
 	case m.snap.cmd == m.shownCmd:
 		if m.mode == choosing && m.button.msg == was {
 			m.button.msg = p.id
 		}
+	case m.came != nil && m.came.cmd == m.shownCmd && m.mode != typing:
+		m.trail = append(m.trail, *m.came)
+		if m.buttonCount(p.id) > 0 {
+			m.mode, m.button = choosing, tuiButton{p.id, 0}
+		}
 	default:
 		m.trail = nil
 	}
-	m.drill, m.drillAt = false, 0
+	m.drill, m.drillAt, m.came = false, 0, nil
 	m.shownID, m.shownCmd = p.id, m.snap.cmd
 }
 
