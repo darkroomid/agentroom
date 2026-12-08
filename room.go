@@ -585,7 +585,6 @@ func (r *Room) runAgent(ctx context.Context, agent string, chat Chat, replyTo in
 		instruction += "\nTo ask a teammate agent something, @mention it: " + strings.Join(mates, ", ") + "."
 	}
 	if by.agent != "" {
-		a = a.readOnly()
 		instruction = "The " + by.agent + " agent (not a human) addressed you. This turn is read-only: " +
 			"answer, explain, check status or run read-only checks, but change nothing (no edits, commits, " +
 			"branch deletes, settings changes or killing processes). If the request needs a change, say a " +
@@ -608,11 +607,12 @@ func (r *Room) runAgent(ctx context.Context, agent string, chat Chat, replyTo in
 	if session == "" {
 		prompt = fresh
 	}
-	res, err := ask(ctx, r.cfg, Turn{Agent: a, Project: project, Session: session, Prompt: prompt})
+	readOnly := by.agent != ""
+	res, err := ask(ctx, r.cfg, Turn{Agent: a, Project: project, Session: session, Prompt: prompt, ReadOnly: readOnly})
 	if errors.Is(err, errSessionGone) {
 		log.Printf("%s@%s: saved session is gone, starting a fresh one", agent, room)
 		r.state.SetSession(agent, room, "")
-		res, err = ask(ctx, r.cfg, Turn{Agent: a, Project: project, Prompt: fresh})
+		res, err = ask(ctx, r.cfg, Turn{Agent: a, Project: project, Prompt: fresh, ReadOnly: readOnly})
 	}
 	if err != nil {
 		log.Printf("%s@%s: %v", agent, room, err)

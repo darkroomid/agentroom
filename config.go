@@ -23,7 +23,6 @@ type AgentConfig struct {
 	AddDirs         []string `yaml:"add_dirs"`         // extra folders outside the project (claude --add-dir)
 	Token           string   `yaml:"-"`
 	ID              int64    `yaml:"-"` // the bot's user ID, the token's "<bot id>:" prefix
-	ReadOnly        bool     `yaml:"-"` // a turn another agent started: ignore settings files' allow rules
 }
 
 // runsOn is the provider that runs the agent's turns.

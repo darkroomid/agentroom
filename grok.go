@@ -48,7 +48,7 @@ func askGrok(ctx context.Context, cfg *Config, t Turn) (Reply, error) {
 	if a.Model != "" {
 		args = append(args, "--model", a.Model)
 	}
-	if a.ReadOnly {
+	if t.ReadOnly {
 		args = append(args, "--tools", grokReadTools)
 	}
 	for _, r := range grokRules(a.AllowedTools) {

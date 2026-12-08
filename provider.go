@@ -16,10 +16,11 @@ import (
 
 // Turn is one agent's turn in a room, for whichever provider runs it.
 type Turn struct {
-	Agent   *AgentConfig // a turn another agent started has Agent.ReadOnly set
-	Project string       // "" for the workspace, see scope
-	Session string       // the provider's session to resume; "" starts a new one
-	Prompt  string
+	Agent    *AgentConfig
+	Project  string // "" for the workspace, see scope
+	Session  string // the provider's session to resume; "" starts a new one
+	Prompt   string
+	ReadOnly bool // another agent started the turn, so it may change nothing
 }
 
 // Reply is what a turn answers.

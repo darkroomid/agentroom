@@ -69,6 +69,9 @@ func (c *Config) scope(project string) (scope, error) {
 // see scope). Sessions are kept per agent AND per room, so contexts never mix between repos.
 func askClaude(ctx context.Context, cfg *Config, t Turn) (Reply, error) {
 	a, project, sessionID, prompt := t.Agent, t.Project, t.Session, t.Prompt
+	if t.ReadOnly {
+		a = claudeReadOnly(*a)
+	}
 	var out claudeResult
 	sc, err := cfg.scope(project)
 	if err != nil {
@@ -79,8 +82,8 @@ func askClaude(ctx context.Context, cfg *Config, t Turn) (Reply, error) {
 	if err != nil {
 		return Reply{}, err
 	}
-	var readOnly []string
-	if a.ReadOnly {
+	var readOnly []string // Claude Code skips the settings files, and the allow rules in them
+	if t.ReadOnly {
 		account := accountDir(cfg, project)
 		settings, accountSafe, err := readOnlySettings(account, dir, a.AddDirs)
 		if err != nil {
@@ -129,6 +132,49 @@ func askClaude(ctx context.Context, cfg *Config, t Turn) (Reply, error) {
 		return Reply{}, claudeFailure(nil, cfg.TimeoutMin, accountDir(cfg, project), nil, stdout, stderr)
 	}
 	return Reply{Text: out.Result, Session: out.SessionID, Context: out.contextTokens()}, nil
+}
+
+// readOnlyTools are the tools a turn another agent started may keep. WebSearch is on it: it
+// changes nothing. WebFetch isn't: it could send data out in a URL that agent's message wrote.
+var readOnlyTools = []string{"Read", "Grep", "Glob", "Skill", "WebSearch",
+	"Bash(git log", "Bash(git diff", "Bash(git show", "Bash(git status",
+	"Bash(noodle status", "Bash(noodle worktree list", "Bash(go test", "Bash(go vet"}
+
+// claudeReadOnly is the agent's config for a Claude turn another agent started. It keeps only
+// the allowed tools that can't change anything, so an entry it doesn't know is dropped, and
+// denies edits outright.
+func claudeReadOnly(a AgentConfig) *AgentConfig {
+	var keep []string
+	for _, t := range strings.Split(a.AllowedTools, ",") {
+		t = strings.TrimSpace(t)
+		if isReadOnly(t) {
+			keep = append(keep, t)
+		}
+	}
+	a.AllowedTools = strings.Join(keep, ",")
+	deny := "Edit,Write,NotebookEdit"
+	if a.DisallowedTools != "" {
+		deny = a.DisallowedTools + "," + deny
+	}
+	a.DisallowedTools = deny
+	return &a
+}
+
+// isReadOnly matches "Read" exactly, and "Bash(git log" only as a whole command:
+// "Bash(git log:*)" matches, "Bash(git logs:*)" doesn't.
+func isReadOnly(tool string) bool {
+	for _, ro := range readOnlyTools {
+		if !strings.HasPrefix(ro, "Bash(") {
+			if tool == ro {
+				return true
+			}
+			continue
+		}
+		if strings.HasPrefix(tool, ro) && len(tool) > len(ro) && strings.ContainsRune(": )", rune(tool[len(ro)])) {
+			return true
+		}
+	}
+	return false
 }
 
 // readOnlySettings is the --settings JSON of a read-only turn, and whether the account's
