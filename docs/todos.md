@@ -16,7 +16,7 @@
 19. [ ] [Each agent keeps a memory that outlives its session](features/19-agent-memory.md) #feature ~medium
 20. [ ] [Approve an agent's action when it asks](features/20-action-approvals.md) #feature ~large
 21. [x] [Each agent names the provider it runs on](features/21-agent-providers.md) #feature ~large
-22. [ ] [Each project's Noodle loop runs on the provider its .noodle.toml names](features/22-noodle-provider.md) #feature ~small
+22. [x] [Each project's Noodle loop runs on the provider its .noodle.toml names](features/22-noodle-provider.md) #feature ~small
 
 ## Bugs
 2. [x] [Command beats @mention when routing](features/2-command-beats-mention-routing.md) #bug ~small

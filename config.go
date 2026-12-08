@@ -54,9 +54,13 @@ type Config struct {
 	NoodleCmd        []string `yaml:"noodle_cmd"` // how to start the loop in a project
 	// Which Claude Code config folder (account) a project's agents and Noodle loop use.
 	// Empty = whatever CLAUDE_CONFIG_DIR agentroom itself was started with.
-	ClaudeConfigDir        string                  `yaml:"claude_config_dir"`         // default for every project
-	ProjectClaudeConfigDir map[string]string       `yaml:"project_claude_config_dir"` // project -> folder, overrides the default
-	Agents                 map[string]*AgentConfig `yaml:"agents"`
+	ClaudeConfigDir        string            `yaml:"claude_config_dir"`         // default for every project
+	ProjectClaudeConfigDir map[string]string `yaml:"project_claude_config_dir"` // project -> folder, overrides the default
+	// Which Codex home (account) a project's Noodle loop uses when its .noodle.toml routes
+	// stages to Codex. Empty = whatever CODEX_HOME agentroom itself was started with.
+	CodexHome        string                  `yaml:"codex_home"`
+	ProjectCodexHome map[string]string       `yaml:"project_codex_home"`
+	Agents           map[string]*AgentConfig `yaml:"agents"`
 }
 
 func LoadConfig(path string) (*Config, error) {
@@ -90,15 +94,21 @@ func LoadConfig(path string) (*Config, error) {
 		return nil, fmt.Errorf("workspace_root: %w", err)
 	}
 	cfg.WorkspaceRoot = root
-	if cfg.ClaudeConfigDir, err = claudeConfigDir(cfg.ClaudeConfigDir); err != nil {
-		return nil, fmt.Errorf("claude_config_dir: %w", err)
-	}
-	for p, d := range cfg.ProjectClaudeConfigDir {
-		if !projectName.MatchString(p) {
-			return nil, fmt.Errorf("project_claude_config_dir: invalid project name %q", p)
+	for _, acc := range []struct {
+		key  string
+		def  *string
+		proj map[string]string
+	}{{"claude_config_dir", &cfg.ClaudeConfigDir, cfg.ProjectClaudeConfigDir}, {"codex_home", &cfg.CodexHome, cfg.ProjectCodexHome}} {
+		if *acc.def, err = accountFolder(*acc.def); err != nil {
+			return nil, fmt.Errorf("%s: %w", acc.key, err)
 		}
-		if cfg.ProjectClaudeConfigDir[p], err = claudeConfigDir(d); err != nil {
-			return nil, fmt.Errorf("project_claude_config_dir %s: %w", p, err)
+		for p, d := range acc.proj {
+			if !projectName.MatchString(p) {
+				return nil, fmt.Errorf("project_%s: invalid project name %q", acc.key, p)
+			}
+			if acc.proj[p], err = accountFolder(d); err != nil {
+				return nil, fmt.Errorf("project_%s %s: %w", acc.key, p, err)
+			}
 		}
 	}
 	// Routing matches commands and @mentions case-insensitively, so each must point to
@@ -158,19 +168,24 @@ func LoadConfig(path string) (*Config, error) {
 // ClaudeEnv is the environment that points Claude Code at the project's account, or nil
 // to keep agentroom's own. Later entries win in exec.Cmd.Env, so append it last.
 func (c *Config) ClaudeEnv(project string) []string {
-	d := c.ProjectClaudeConfigDir[project]
-	if d == "" {
-		d = c.ClaudeConfigDir
-	}
-	if d == "" {
-		return nil
-	}
-	return []string{"CLAUDE_CONFIG_DIR=" + d}
+	return accountEnv("CLAUDE_CONFIG_DIR", cmp(c.ProjectClaudeConfigDir[project], c.ClaudeConfigDir))
 }
 
-// claudeConfigDir expands ~ and checks the folder exists, so a typo fails at startup
+// CodexEnv is ClaudeEnv for Codex: CODEX_HOME.
+func (c *Config) CodexEnv(project string) []string {
+	return accountEnv("CODEX_HOME", cmp(c.ProjectCodexHome[project], c.CodexHome))
+}
+
+func accountEnv(name, dir string) []string {
+	if dir == "" {
+		return nil
+	}
+	return []string{name + "=" + dir}
+}
+
+// accountFolder expands ~ and checks the folder exists, so a typo fails at startup
 // instead of sending agents to a fresh, signed-out config.
-func claudeConfigDir(d string) (string, error) {
+func accountFolder(d string) (string, error) {
 	if d == "" {
 		return "", nil
 	}

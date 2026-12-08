@@ -939,6 +939,21 @@ Noodle loops keep running across agentroom restarts with the account they starte
 switching a project's account, `/noodle stop` and `/noodle start` it. Chat sessions belong to
 an account, so each agent starts a fresh session there on its next message.
 
+**Noodle on Codex.** A project's `.noodle.toml` picks the provider of Noodle's stages:
+`[routing.defaults] provider = "codex"`, and a stage's `with` overrides it. agentroom only reads
+that file and never writes it. `/noodle start` names the provider and account the loop runs on
+(Claude when the file names none), and refuses to start if the file doesn't parse. Codex reads
+its login from `CODEX_HOME` (default `~/.codex`), picked like Claude's account:
+
+```yaml
+codex_home: ~/.codex-personal              # every project not listed below
+project_codex_home:
+  s3gate: ~/.codex-work
+```
+
+The loop gets both accounts, so a stage routed with `with` to the other provider still runs on
+the project's account.
+
 ### 10.4 In the terminal instead of Telegram
 
 agentroom can show the team chat as a terminal UI. The agents, the commands in section 11,

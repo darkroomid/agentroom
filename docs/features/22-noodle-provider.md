@@ -17,9 +17,14 @@ the chat agents their providers.
    names that provider in its reply. agentroom never writes `.noodle.toml`; it stays the only
    place Noodle's provider is set.
 
+## Config
+`codex_home` and `project_codex_home` pick the Codex account, like `claude_config_dir` and
+`project_claude_config_dir` pick Claude's (GUIDE 10.3). The loop gets both, because a stage's
+`with` can route it to either provider.
+
 ## Open questions
 - Can Noodle's Codex agents follow the shared skills? Settle it with one Codex test run on a
-  small project first. Codex isn't installed yet.
+  small project. Codex isn't installed yet, so the Codex side is tested against a fake loop.
 
 ## after:
 21

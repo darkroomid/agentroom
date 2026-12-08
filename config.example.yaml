@@ -20,6 +20,10 @@ session_max_tokens: 150000
 # claude_config_dir: ~/.claude-personal     # default for every project
 # project_claude_config_dir:                # per-project overrides
 #   s3gate: ~/.claude-work
+# The same for Codex (CODEX_HOME), when a project's .noodle.toml routes Noodle to it.
+# codex_home: ~/.codex-personal
+# project_codex_home:
+#   s3gate: ~/.codex-work
 
 # How agentroom starts a Noodle loop in a project (/noodle start).
 noodle_cmd: ["noodle", "start"]

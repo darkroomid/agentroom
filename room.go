@@ -453,16 +453,17 @@ func (r *Room) noodleCmd(ctx context.Context, ans answer, arg string, replyTo in
 	}
 	switch action {
 	case "start":
+		provider, err := r.noodleProvider(name)
+		if err != nil {
+			ans.say(ctx, "❌ "+err.Error(), replyTo)
+			return
+		}
 		logPath, err := r.loops.Start(name)
 		if err != nil {
 			ans.say(ctx, "❌ "+err.Error(), replyTo)
 			return
 		}
-		account := "agentroom's default Claude account"
-		if env := r.cfg.ClaudeEnv(name); env != nil {
-			account = strings.TrimPrefix(env[0], "CLAUDE_CONFIG_DIR=")
-		}
-		ans.say(ctx, "🍜 Noodle started for "+name+" on "+account+". Log: "+logPath, replyTo)
+		ans.say(ctx, "🍜 Noodle started for "+name+" on "+r.noodleAccount(name, provider)+". Log: "+logPath, replyTo)
 	case "stop":
 		if err := r.loops.Stop(name); err != nil {
 			ans.say(ctx, "❌ "+err.Error(), replyTo)
