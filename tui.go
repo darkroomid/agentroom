@@ -259,6 +259,37 @@ func (t *tui) closePanel() {
 	t.notify()
 }
 
+// remove deletes message id from its room, and marks its transcript entry deleted, so it isn't
+// shown again or told to an agent. A message from others that was seen stays counted as seen.
+func (t *tui) remove(id int) {
+	t.mu.Lock()
+	m := t.byID[id]
+	i := slices.Index(t.msgs, m)
+	if m == nil || i < 0 {
+		t.mu.Unlock()
+		return
+	}
+	if m.from != t.user {
+		before := 0
+		for _, o := range t.msgs[:i] {
+			if o.pane == m.pane && o.from != t.user {
+				before++
+			}
+		}
+		if before < t.seen[m.pane] {
+			t.seen[m.pane]--
+		}
+	}
+	t.msgs = slices.Delete(t.msgs, i, i+1)
+	delete(t.byID, id)
+	t.mu.Unlock()
+	t.state.Delete(m.pane, m.from, func(text string) bool {
+		_, rest := splitReply(text)
+		return oneCell.Replace(strings.TrimSpace(rest)) == m.text
+	})
+	t.notify()
+}
+
 // setOpen opens pane. A panel of another room's own closes. mu is held.
 func (t *tui) setOpen(pane string) {
 	t.open = pane
@@ -425,8 +456,9 @@ func (t *tui) Menu(ctx context.Context, replyTo int) {
 		"↑ ↓ or j k   scroll\n" +
 		strings.Join(keys[:3], " · ") + "\n" + strings.Join(keys[3:], " · ") + "\n" +
 		"Esc          back to the room list · ? these keys · q quit\n\n" +
-		"The mouse: click a room to open it, a message to reply to it,\n" +
-		"a button to tap it, and x close to close the panel.\n" +
+		"The mouse: click a room to open it, a button to tap it, and\n" +
+		"x close to close the panel. Under each message, reply, copy\n" +
+		"and delete do what they say; delete asks first.\n" +
 		"Drag over text to select it, and y copies it. Right-click a\n" +
 		"message to copy all of it.\n\n" +
 		"The panel, where t, p, a, w, c, m and ? show what they list:\n" +
@@ -1002,6 +1034,9 @@ func (m *tuiModel) selText() string {
 		if from == to || ansi.Strip(l) == rule {
 			continue
 		}
+		if strings.Contains(ansi.Strip(l), "╰") { // a bottom border, with its actions
+			continue
+		}
 		cut := ansi.Strip(ansi.Cut(l, from, to))
 		text := strings.TrimRight(cut, " ")
 		if t := strings.TrimLeft(text, " "); strings.IndexAny(t, frame) == 0 {
@@ -1027,7 +1062,8 @@ func reverse(line string, from, to int) string {
 }
 
 // click acts on what's drawn at column x and row y: it opens a room in the room list, taps a
-// button, closes the panel at its "x close", or replies to a message.
+// button, closes the panel at its "x close", or does what a message's reply, copy or delete
+// says. A click elsewhere on a message does nothing, so selecting its text doesn't reply.
 func (m *tuiModel) click(x, y int) tea.Cmd {
 	if x < m.listW() {
 		if y < len(m.roomAt) && m.roomAt[y] != "" {
@@ -1067,14 +1103,32 @@ func (m *tuiModel) click(x, y int) tea.Cmd {
 	if id == 0 {
 		return nil
 	}
-	if span := m.spans[id]; m.view.YOffset+y-m.roomTop() == span[1] {
+	msg, _ := m.byID(id)
+	span, at := m.spans[id], m.view.YOffset+y-m.roomTop()
+	if len(msg.buttons) > 0 && at == span[1] {
 		if i := buttonAt(line, m.buttons(id), m.listW(), x); i >= 0 {
 			return m.press(tuiButton{id, i})
 		}
+		return nil
 	}
-	m.reply = id
-	if m.mode != typing {
-		return m.write("")
+	if bottom := span[1] - min(1, len(msg.buttons)); at != bottom {
+		return nil
+	}
+	switch {
+	case cellAt(line, "reply", m.listW(), x):
+		m.reply = id
+		if m.mode != typing {
+			return m.write("")
+		}
+	case cellAt(line, "copy", m.listW(), x):
+		m.copyText(msg.text, msg.from+"'s message")
+	case cellAt(line, "delete", m.listW(), x):
+		m.confirm = tuiConfirm{"Delete " + msg.from + "'s message? y/n", "delete", func() {
+			if m.reply == id {
+				m.reply = 0
+			}
+			m.core.remove(id)
+		}}
 	}
 	return nil
 }
@@ -2071,7 +2125,7 @@ func drawMsg(msg tuiMsg, body []string, look int, cont bool, w int) string {
 	if head != "" {
 		in = max(in, lipgloss.Width(head)+2)
 	}
-	in = min(in, bubbleText(w))
+	in = min(max(in, lipgloss.Width(msgActions)), bubbleText(w))
 	edge, indent := border, ""
 	switch {
 	case isPerson(msg.from):
@@ -2100,12 +2154,20 @@ func drawMsg(msg tuiMsg, body []string, look int, cont bool, w int) string {
 		l = ansi.Truncate(l, in, "…")
 		b.WriteString(indent + edge.Render("│") + " " + l + strings.Repeat(" ", in-lipgloss.Width(l)) + " " + edge.Render("│") + "\n")
 	}
-	b.WriteString(indent + edge.Render("╰"+strings.Repeat("─", in+2)+"╯") + "\n")
+	bottom := edge.Render("╰" + strings.Repeat("─", in+2) + "╯")
+	if pad := in - lipgloss.Width(msgActions); pad >= 0 { // the message's actions, at its bottom right
+		bottom = edge.Render("╰"+strings.Repeat("─", pad+1)) + dim.Render(msgActions) + edge.Render("─╯")
+	}
+	b.WriteString(indent + bottom + "\n")
 	if len(msg.buttons) > 0 {
 		b.WriteString(indent + " " + buttonLine(msg.buttons, look) + "\n")
 	}
 	return b.String()
 }
+
+// msgActions are what a bubble's bottom border offers to do with its message, each a word to
+// click.
+const msgActions = " reply  copy  delete "
 
 // wrapPath breaks path after a "/" wherever it would pass w, so a file's name stays whole.
 func wrapPath(path string, w int) string {

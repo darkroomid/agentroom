@@ -13,6 +13,7 @@ type tuiCore interface {
 	show(pane string)   // opens pane
 	look(pane string, n int)
 	closePanel()
+	remove(id int) // deletes message id, from the room and its transcript
 	menu()
 	notice(text string)
 	leave() // the screen closes

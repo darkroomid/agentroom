@@ -66,7 +66,7 @@ func TestTUIBorderColours(t *testing.T) {
 	if top := lineWith(strings.Split(h.m.View(), "\n"), "engineer"); !strings.Contains(strings.Split(h.m.View(), "\n")[top], red) {
 		t.Errorf("the error's border isn't red: %q", strings.Split(h.m.View(), "\n")[top])
 	}
-	h.clickOn(t, "I hit an error")
+	h.act(t, "I hit an error", "reply")
 	if top := lineWith(strings.Split(h.m.View(), "\n"), "engineer"); !strings.Contains(strings.Split(h.m.View(), "\n")[top], pink) {
 		t.Errorf("the message replied to isn't pink: %q", strings.Split(h.m.View(), "\n")[top])
 	}
@@ -80,7 +80,7 @@ func TestTUIARepliesQuoteSurvivesARestart(t *testing.T) {
 	h.goTo(t, "proj")
 	h.ui.Post(context.Background(), Post{As: "engineer", Project: "proj", Text: "The schema needs a migration."})
 	h.waitFor(t, "The schema needs a migration.")
-	h.clickOn(t, "The schema needs")
+	h.act(t, "The schema needs", "reply")
 	h.press(typed("why?"), enter)
 	h.waitIn(t, "proj", "engineer: eng here")
 

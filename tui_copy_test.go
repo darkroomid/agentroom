@@ -162,17 +162,17 @@ func TestTUIASelectionIsDrawnReversed(t *testing.T) {
 	}
 }
 
-// A click on a message, the left button let go where it went down, still replies to it, and
-// selects nothing.
+// A click on a message, the left button let go where it went down, neither replies to it nor
+// selects anything.
 func TestTUIAClickOnAMessageSelectsNothing(t *testing.T) {
 	h := newTUIHarness(t)
 	sent := h.copies()
 	h.postShipIt(t)
 	h.clickOn(t, "Ship it")
-	if s := h.screen(); h.m.mode != typing || !strings.Contains(s, "↩ engineer: Ship") {
-		t.Fatalf("the click didn't reply to the message:\n%s", s)
+	if s := h.screen(); h.m.mode == typing || h.m.reply != 0 || strings.Contains(s, "↩ engineer: Ship") {
+		t.Fatalf("the click replied to the message:\n%s", s)
 	}
-	h.press(escape, escape, letter('y'))
+	h.press(letter('y'))
 	if len(*sent) != 0 || h.status() != howToCopy {
 		t.Errorf("y after a click copied %q and said %q", *sent, h.status())
 	}
@@ -261,7 +261,7 @@ func TestTUICtrlYCopiesNothing(t *testing.T) {
 	h.postShipIt(t)
 	h.dragOver(t, "Ship", "Ship")
 	h.press(ctrlY)
-	h.clickOn(t, "Ship it")
+	h.act(t, "Ship it", "reply")
 	h.press(ctrlY)
 	if s := h.screen(); len(*sent) != 0 || strings.Contains(s, "ctrl+y") {
 		t.Errorf("Ctrl+Y copied %q; the screen:\n%s", *sent, s)

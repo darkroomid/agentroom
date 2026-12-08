@@ -124,6 +124,7 @@ func (c *tuiClient) answer(text string)      { c.send(tuiOp{Op: "answer", Text: 
 func (c *tuiClient) hush()                   { c.send(tuiOp{Op: "hush"}) }
 func (c *tuiClient) show(pane string)        { c.send(tuiOp{Op: "show", Pane: pane}) }
 func (c *tuiClient) closePanel()             { c.send(tuiOp{Op: "close"}) }
+func (c *tuiClient) remove(id int)           { c.send(tuiOp{Op: "remove", ID: id}) }
 func (c *tuiClient) menu()                   { c.send(tuiOp{Op: "menu"}) }
 func (c *tuiClient) notice(text string)      { c.send(tuiOp{Op: "notice", Text: text}) }
 func (c *tuiClient) leave() {

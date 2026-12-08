@@ -15,6 +15,23 @@ func (h *tuiHarness) clickOn(t *testing.T, text string) {
 	h.pressOn(t, text, tea.MouseButtonLeft)
 }
 
+// act clicks action (reply, copy or delete) under the message that shows text: the first
+// bottom border below it that offers it.
+func (h *tuiHarness) act(t *testing.T, text, action string) {
+	t.Helper()
+	_, y := h.find(t, text)
+	lines := strings.Split(h.screen(), "\n")
+	for ; y < len(lines); y++ {
+		if l := lines[y]; strings.Contains(l, "╰") && strings.Contains(l, " "+action+" ") {
+			x := lipgloss.Width(l[:strings.LastIndex(l, " "+action+" ")+1])
+			h.mouse(x, y, tea.MouseActionPress, tea.MouseButtonLeft)
+			h.mouse(x, y, tea.MouseActionRelease, tea.MouseButtonLeft)
+			return
+		}
+	}
+	t.Fatalf("no %s under %q:\n%s", action, text, h.screen())
+}
+
 // pressOn presses the mouse's button on the screen where it shows text, and lets go there.
 func (h *tuiHarness) pressOn(t *testing.T, text string, button tea.MouseButton) {
 	t.Helper()
@@ -42,9 +59,9 @@ func (h *tuiHarness) mouse(x, y int, action tea.MouseAction, button tea.MouseBut
 
 func typed(s string) tea.KeyMsg { return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)} }
 
-// A click on an agent's message replies to it: the input line says whose message it answers,
+// reply under an agent's message replies to it: the input line says whose message it answers,
 // that agent answers, its turn reads what was replied to, and the sent bubble quotes it.
-func TestTUIClickingAMessageRepliesToIt(t *testing.T) {
+func TestTUIReplyUnderAMessageRepliesToIt(t *testing.T) {
 	h := newTUIHarness(t)
 	h.addAgent(&AgentConfig{Name: "engineer"})
 	h.replyAs("engineer", "eng here")
@@ -52,9 +69,9 @@ func TestTUIClickingAMessageRepliesToIt(t *testing.T) {
 	h.ui.Post(context.Background(), Post{As: "engineer", Project: "proj", Text: "The schema needs a migration."})
 	h.waitFor(t, "The schema needs a migration.")
 
-	h.clickOn(t, "The schema needs")
+	h.act(t, "The schema needs", "reply")
 	if s := h.screen(); h.m.mode != typing || !strings.Contains(s, "↩ engineer: The schema needs a migration.") {
-		t.Fatalf("after the click the input line doesn't say it replies:\n%s", s)
+		t.Fatalf("after reply the input line doesn't say it replies:\n%s", s)
 	}
 	h.press(typed("why?"), enter)
 	h.waitIn(t, "proj", "engineer: eng here")
@@ -84,7 +101,7 @@ func TestTUIEscDropsTheReply(t *testing.T) {
 	if h.m.mode == typing || h.m.reply != 0 {
 		t.Fatalf("a click on the room list started a reply to %d", h.m.reply)
 	}
-	h.clickOn(t, "The schema needs")
+	h.act(t, "The schema needs", "reply")
 	h.press(escape)
 	if s := h.screen(); h.m.mode != typing || strings.Contains(s, "↩ engineer") {
 		t.Fatalf("after Esc the line still replies, or closed:\n%s", s)
