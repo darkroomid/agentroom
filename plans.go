@@ -228,8 +228,15 @@ func (r *Room) plansCmd(ctx context.Context, ans answer, arg string, replyTo int
 		ans.say(ctx, "📋 No item "+first+" in the backlog. /todos lists it.", replyTo)
 	case detail:
 		r.postPlanDetail(ctx, ans, p.postProject(), p, replyTo)
-	case ans.kind == inPanel:
-		ans.about("plan #"+p.ID, false).post(ctx, r.planCard(p.postProject(), p, replyTo))
+	case ans.kind == inPanel: // the plan's card, its documents to open, then its decision
+		card := r.planCard(p.postProject(), p, replyTo)
+		for _, d := range itemDocs {
+			if raw, err := os.ReadFile(d.path(p.Doc)); err == nil && strings.TrimSpace(string(raw)) != "" {
+				card.List = append(card.List, Button{Label: d.icon + " " + d.label + " · " + r.rel(d.path(p.Doc)),
+					Data: openFile + d.path(p.Doc)})
+			}
+		}
+		ans.about("plan #"+p.ID, false).post(ctx, card)
 	default:
 		r.postPlan(ctx, p.postProject(), p, replyTo)
 	}

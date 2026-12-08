@@ -168,6 +168,19 @@ func (r *Room) waitingPlans(ctx context.Context, ans answer, project string, rep
 		ans.sayWith(ctx, "🗂 No plan in "+where+" waits for approval.", [][]Button{{b}}, replyTo)
 		return
 	}
+	if ans.kind == inPanel { // the plans to pick from, each opening its documents and decision
+		var list []Button
+		for _, p := range plans {
+			label := "#" + p.ID + " " + p.Title
+			if project == "" {
+				label += " · " + strings.Join(p.Projects, ", ")
+			}
+			e, _ := tap(label, p.postProject(), "plan."+p.ID) // a panel has no data limit
+			list = append(list, e)
+		}
+		ans.post(ctx, Post{Text: "🗂 Waiting for approval in " + where + ":", List: list, ReplyTo: replyTo})
+		return
+	}
 	var text strings.Builder
 	var kb [][]Button
 	text.WriteString("🗂 Waiting for approval in " + where + ":")

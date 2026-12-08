@@ -46,6 +46,23 @@ func (h *tuiHarness) waitPanel(t *testing.T, title, want string) {
 	})
 }
 
+// panelList is what the panel lists, an entry's label after "· ", a heading's alone.
+func (h *tuiHarness) panelList() []string {
+	h.ui.mu.Lock()
+	defer h.ui.mu.Unlock()
+	var got []string
+	if h.ui.panel != nil {
+		for _, e := range h.ui.panel.msg.list {
+			if e.Data != "" {
+				got = append(got, "· "+e.Label)
+			} else {
+				got = append(got, e.Label)
+			}
+		}
+	}
+	return got
+}
+
 // sayAndShow types text into pane and waits until the panel titled title shows want. Neither
 // the typed line nor its answer may show in a room.
 func (h *tuiHarness) sayAndShow(t *testing.T, pane, text, title, want string) {
@@ -74,8 +91,8 @@ func TestTUIListCommandsShowInThePanel(t *testing.T) {
 	h.returnIDs(t)
 	h.goTo(t, "proj")
 	for _, c := range []struct{ text, title, want string }{
-		{"/todos", "todos · proj", "📋 Backlog for proj\n\nAwaiting approval\n1. Return IDs #feature\n2. Export CSV #feature"},
-		{"/plans", "plans · proj", "🗂 Waiting for approval in proj:\n#1 Return IDs\n#2 Export CSV"},
+		{"/todos", "todos · proj", "📋 Backlog for proj"},
+		{"/plans", "plans · proj", "🗂 Waiting for approval in proj:"},
 		{"/plans 1", "plan #1", "📋 Plan for #1 Return IDs (.backlog/items/0001-return-ids/plan.md)\n1. Add id to both responses."},
 		{"/plans detail 1", "plan #1 docs", "Add id to both responses.\n\n---\n\n📐 **TRD** · .backlog/items/0001-return-ids/trd.md\n\n# TRD: #1 Return IDs"},
 		{"/plans 9", "plans", "📋 No item 9 in the backlog."},
@@ -83,6 +100,14 @@ func TestTUIListCommandsShowInThePanel(t *testing.T) {
 		{"/projects", "projects", "📁 Projects in"},
 	} {
 		h.sayAndShow(t, "proj", c.text, c.title, c.want)
+		want := map[string]string{
+			"/todos":   "Awaiting approval|· 1. Return IDs #feature|· 2. Export CSV #feature",
+			"/plans":   "· #1 Return IDs|· #2 Export CSV",
+			"/plans 1": "· 📄 Plan · .backlog/items/0001-return-ids/plan.md|· 📐 TRD · .backlog/items/0001-return-ids/trd.md",
+		}[c.text]
+		if got := strings.Join(h.panelList(), "|"); got != want {
+			t.Errorf("%s lists %q, want %q", c.text, got, want)
+		}
 	}
 	if got := h.panelButtons(); strings.Join(got, " ") != "▶ other ▶ proj" {
 		t.Errorf("/projects' buttons in the panel: %q", got)
@@ -143,7 +168,7 @@ func TestTUIApprovingAPlanInThePanel(t *testing.T) {
 	h.goTo(t, "proj")
 	h.typeLine("/plans 1")
 	h.waitPanel(t, "plan #1", "Approve to let Noodle build it.")
-	h.press(escape, tab)
+	h.press(escape, tab, arrow(tea.KeyDown), arrow(tea.KeyDown)) // past the plan and the TRD to open
 	if s := h.screen(); !strings.Contains(s, "←/→ choose • enter tap • ↑/↓ other row • esc back • x close panel") {
 		t.Fatalf("Tab with the panel open:\n%s", s)
 	}
@@ -159,7 +184,7 @@ func TestTUIApprovingAPlanInThePanel(t *testing.T) {
 
 	h.typeLine("/plans 2")
 	h.waitPanel(t, "plan #2", "Approve to let Noodle build it.")
-	h.press(escape, tab, arrow(tea.KeyRight), enter)
+	h.press(escape, tab, arrow(tea.KeyDown), arrow(tea.KeyRight), enter) // past the plan to open
 	h.waitIn(t, "proj", "product: ✏ "+h.ui.user+" wants changes to plan #2.")
 	waitFor(t, "plan #2 shown again", func() bool { return len(h.panelButtons()) > 0 && h.panelButtons()[0] == "✅ Approve plan" })
 	if readLines(h.room.announcedPath())["2"] {
@@ -443,4 +468,63 @@ func TestTUIPRDPanelRemovesAPageAfterYes(t *testing.T) {
 	if said := h.said("proj"); said != "" {
 		t.Errorf("proj holds:\n%s", said)
 	}
+}
+
+// t lists the backlog with its first item chosen. Enter on an item lists its documents over its
+// Approve and Change; Enter on a document opens it in the editor. Esc goes back a list at a time,
+// the item it came from still chosen, and from the first list back to the room.
+func TestTUITodosPickAnItemThenADocument(t *testing.T) {
+	h := newTUIHarness(t)
+	var opened []string
+	h.ui.edit = func(path string) tea.Cmd { opened = append(opened, path); return nil }
+	h.returnIDs(t)
+	h.goTo(t, "proj")
+	h.press(enter, letter('t'))
+	h.waitPanel(t, "todos · proj", "Backlog for proj")
+	waitFor(t, "the list to take the keys", func() bool { return strings.Contains(h.screen(), "› 1. Return IDs #feature") })
+	if s := h.screen(); !strings.Contains(s, "↑/↓ choose • enter open • esc back") {
+		t.Fatalf("the keys while the list has them:\n%s", s)
+	}
+	h.press(arrow(tea.KeyDown))
+	if s := h.screen(); !strings.Contains(s, "› 2. Export CSV #feature") {
+		t.Fatalf("↓ didn't choose item 2:\n%s", s)
+	}
+	h.press(arrow(tea.KeyUp), enter)
+	h.waitPanel(t, "plan #1", "Approve to let Noodle build it.")
+	waitFor(t, "the plan's documents to take the keys", func() bool {
+		return strings.Contains(h.screen(), "› 📄 Plan · .backlog/items/0001-return-ids/plan.md")
+	})
+	if got := h.panelButtons(); len(got) < 2 || got[0] != "✅ Approve plan" || got[1] != "✏ Change" {
+		t.Errorf("the buttons under the documents: %q", got)
+	}
+	h.press(arrow(tea.KeyDown), enter)
+	trd := filepath.Join(h.room.cfg.WorkspaceRoot, ".backlog", "items", "0001-return-ids", "trd.md")
+	if len(opened) != 1 || opened[0] != trd {
+		t.Fatalf("Enter on the TRD opened %q, want %s", opened, trd)
+	}
+	if title, _ := h.panel(); title != "plan #1" || h.m.mode != choosing {
+		t.Errorf("after the editor the panel is %q, the mode %v", title, h.m.mode)
+	}
+	h.press(escape)
+	h.waitPanel(t, "todos · proj", "Backlog for proj")
+	waitFor(t, "item 1 chosen again", func() bool { return strings.Contains(h.screen(), "› 1. Return IDs #feature") })
+	h.press(escape)
+	if title, _ := h.panel(); h.m.mode != inRoom || title != "todos · proj" {
+		t.Errorf("Esc from the first list: mode %v, panel %q", h.m.mode, title)
+	}
+	if said := h.said("proj"); said != "" {
+		t.Errorf("proj holds:\n%s", said)
+	}
+}
+
+// A click on an entry picks it, as Enter does.
+func TestTUIAClickOnAListedPlanOpensIt(t *testing.T) {
+	h := newTUIHarness(t)
+	h.returnIDs(t)
+	h.goTo(t, "proj")
+	h.press(enter, letter('p'))
+	h.waitPanel(t, "plans · proj", "Waiting for approval in proj")
+	waitFor(t, "the plans listed", func() bool { return strings.Contains(h.screen(), "#2 Export CSV") })
+	h.clickOn(t, "#2 Export CSV")
+	h.waitPanel(t, "plan #2", "Add a CSV button.")
 }

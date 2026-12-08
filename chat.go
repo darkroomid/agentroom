@@ -60,8 +60,14 @@ type Post struct {
 	Text     string
 	Markdown bool // Text is Markdown, shown formatted; else plain
 	Buttons  [][]Button
-	ReplyTo  int
+	// List is what a panel lists to pick from, under Text and over Buttons: an entry with Data
+	// is picked as a button is tapped, one without is a heading. Only a panel's answer has one.
+	List    []Button
+	ReplyTo int
 }
+
+// openFile is the Data of a list entry that opens the file after it in the person's editor.
+const openFile = "file:"
 
 // Inbound is one thing a person did: typed a message, or tapped a button (Tap is set).
 type Inbound struct {

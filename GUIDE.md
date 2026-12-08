@@ -1038,6 +1038,16 @@ While the panel is open, ↑ ↓, j k, PgUp and PgDn scroll it, and Tab chooses 
 buttons stay in sight under a rule while the text scrolls. To choose the buttons of the room's
 messages, close the panel first.
 
+`/todos`, `/plans` and `/plans 3` list what you can open, one to a line, and the list takes the
+keys when t or p opens it: ↑ ↓ choose (the chosen line is marked `›`), Enter opens it, Esc goes
+back. An item, in `/todos` or `/plans`, opens `/plans 3`: the plan's steps, then its documents
+(`📄 Plan`, `📐 TRD`, `📐 TSD`, the ones written), then `✅ Approve plan` and `✏️ Change` under
+the rule while it waits for approval. Enter on a document opens its file in your editor:
+`$VISUAL`, else `$EDITOR`, else nvim, vim or vi. agentroom steps aside while it runs and comes
+back to the same list when you quit it. ↓ past the documents reaches the buttons. Esc goes back to
+the list you came from, its item still chosen; from the first list it gives the keys back to the
+room, so Enter writes again. A click on a line opens it too.
+
 A tap's outcome stays in the room as history. Approve posts `✅ Plan #3 approved by …`, and
 Change posts `✏️ … wants changes to plan #3` into the project's room and its transcript, as in
 Telegram. Then the panel runs its command again and shows how things stand. A tap that opens
@@ -1045,9 +1055,9 @@ another panel, such as a plan's Docs, replaces the panel instead.
 
 | Panel | Its buttons do |
 |---|---|
-| `/todos` | `📄 #3` shows item 3's plan, TRD and TSD in the panel |
-| `/plans` | `📋 #3 Plan` shows plan 3 in the panel, `📄 Docs` its docs, `📐 Write spec` asks the engineer for them (a message in the room) |
-| `/plans 3`, `/plans detail 3` | `✅ Approve plan` and `✏️ Change` decide, with their line in the room. `📄 Docs` and `📐 Write spec` as above |
+| `/todos` | Lists the items by stage; an item opens `/plans 3` |
+| `/plans` | Lists the plans waiting for approval; one opens `/plans 3` |
+| `/plans 3`, `/plans detail 3` | Lists the documents to open in your editor. `✅ Approve plan` and `✏️ Change` decide, with their line in the room. `📄 Docs` shows the plan, TRD and TSD whole in the panel, `📐 Write spec` asks the engineer for them (a message in the room) |
 | `/projects` | `▶ kebun` sends `/use kebun`, which answers on the status line. The panel then marks where the room works |
 | `/prd` | `🔄 Sync all` syncs every PRD and `🗑 Checkout v2` asks `Stop tracking PRD 111? … y/n` on the status line. Their outcome shows on the status line, and the panel then lists the PRDs as they stand |
 | `/members` | `➖ @engineer` asks `Remove engineer from this group? y/n` on the status line. y removes the member, a notice, and the panel lists who is left |
