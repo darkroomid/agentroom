@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -31,13 +32,24 @@ func planOf(it Item) itemPlan {
 	return p
 }
 
-// pendingPlans lists the items in project ("" for every project) whose plan awaits approval.
-func (r *Room) pendingPlans(project string) []itemPlan {
+// allPlans lists the items in project ("" for every project) at any stage: those waiting for
+// approval first, then the approved, then the done.
+func (r *Room) allPlans(project string) []itemPlan {
 	items, _ := r.backlog().ListFor(project)
 	var out []itemPlan
 	for _, it := range items {
-		if it.Stage("") == stageAwaiting {
-			out = append(out, planOf(it))
+		out = append(out, planOf(it))
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Stage < out[j].Stage })
+	return out
+}
+
+// pendingPlans lists the items in project ("" for every project) whose plan awaits approval.
+func (r *Room) pendingPlans(project string) []itemPlan {
+	var out []itemPlan
+	for _, p := range r.allPlans(project) {
+		if p.Stage == stageAwaiting {
+			out = append(out, p)
 		}
 	}
 	return out
@@ -228,8 +240,15 @@ func (r *Room) plansCmd(ctx context.Context, ans answer, arg string, replyTo int
 		ans.say(ctx, "📋 No item "+first+" in the backlog. /todos lists it.", replyTo)
 	case detail:
 		r.postPlanDetail(ctx, ans, p.postProject(), p, replyTo)
-	case ans.kind == inPanel:
-		ans.about("plan #"+p.ID, false).post(ctx, r.planCard(p.postProject(), p, replyTo))
+	case ans.kind == inPanel: // the plan's card, its documents to open, then its decision
+		card := r.planCard(p.postProject(), p, replyTo)
+		for _, d := range itemDocs {
+			if raw, err := os.ReadFile(d.path(p.Doc)); err == nil && strings.TrimSpace(string(raw)) != "" {
+				card.List = append(card.List, Button{Label: d.icon + " " + d.label + " · " + r.rel(d.path(p.Doc)),
+					Data: openFile + d.path(p.Doc)})
+			}
+		}
+		ans.about("plan #"+p.ID, false).post(ctx, card)
 	default:
 		r.postPlan(ctx, p.postProject(), p, replyTo)
 	}

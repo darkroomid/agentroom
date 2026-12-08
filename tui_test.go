@@ -235,8 +235,8 @@ func TestTUIAnEmptyGroupSaysSoWithoutAMessage(t *testing.T) {
 // room, and the answer is agentroom's, not the listener agent's.
 func TestTUIAnInfoCommandAnswersAsAgentroom(t *testing.T) {
 	h := newTUIHarness(t)
-	h.sayAndWait(t, "proj", "/prd", "agentroom: ")
-	if said := h.said("proj"); !strings.HasPrefix(said, h.ui.user+": /prd\n") || strings.Contains(said, "product: ") {
+	h.sayAndWait(t, "proj", "/backlog", "agentroom: ")
+	if said := h.said("proj"); !strings.HasPrefix(said, h.ui.user+": /backlog\n") || strings.Contains(said, "product: ") {
 		t.Errorf("proj holds:\n%s", said)
 	}
 	h.goTo(t, "proj")
@@ -459,23 +459,23 @@ func TestTUIEscGoesBackOneStepAtATime(t *testing.T) {
 	h := newTUIHarness(t)
 	h.goTo(t, "other")
 	h.press(enter, letter('c'))
-	h.waitIn(t, "other", "No PRDs yet")
-	h.press(enter)
+	h.waitPanel(t, "PRDs", "No PRDs yet")
+	h.press(letter('x'), enter)
 	if s := h.screen(); !strings.Contains(s, "enter send") {
 		t.Fatalf("Enter in the room didn't go to the input line:\n%s", s)
 	}
 	h.press(escape, letter('c'))
-	waitFor(t, "a second /prd", func() bool { return strings.Count(h.said("other"), "No PRDs yet") == 2 })
-	h.press(escape, letter('c'))
-	if s := h.waitFor(t, "Press Enter to go into the room first."); strings.Count(h.said("other"), "No PRDs yet") != 2 {
-		t.Errorf("c in the room list sent /prd:\n%s", s)
+	h.waitPanel(t, "PRDs", "No PRDs yet")
+	h.press(letter('x'), escape, letter('c'))
+	if s := h.waitFor(t, "Press Enter to go into the room first."); h.ui.panel != nil {
+		t.Errorf("c in the room list opened the panel:\n%s", s)
 	}
 	h.press(enter)
 	if s := h.screen(); strings.Contains(s, "Press Enter to go into the room first.") {
 		t.Errorf("the hint stays once in the room:\n%s", s)
 	}
-	if h.said("proj") != "" {
-		t.Errorf("c sent into another room:\n%s", h.said("proj"))
+	if h.said("proj") != "" || h.said("other") != "" {
+		t.Errorf("c sent into a room:\n%s\n%s", h.said("proj"), h.said("other"))
 	}
 }
 
@@ -514,7 +514,8 @@ func TestTUIRoomListKeysInARoomSayToGoBack(t *testing.T) {
 func TestTUIHelpListsTheMenuLettersUnderARoomsKeys(t *testing.T) {
 	h := newTUIHarness(t)
 	h.press(letter('?'))
-	s := h.waitFor(t, "Keys in the room list")
+	h.waitPanel(t, "keys", "Keys in the room list")
+	_, s := h.panel()
 	room := strings.Index(s, "Keys in a room")
 	if room < strings.Index(s, "Keys in the room list") {
 		t.Fatalf("the help doesn't list a room's keys after the room list's:\n%s", s)

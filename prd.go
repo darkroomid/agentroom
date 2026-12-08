@@ -238,7 +238,7 @@ func writePRD(dir string, p prdPage, now time.Time) (string, error) {
 }
 
 // prdCmd answers /prd, /prd add <page>, /prd sync [page] and /prd rm <page>.
-func (r *Room) prdCmd(ctx context.Context, arg string, replyTo int) {
+func (r *Room) prdCmd(ctx context.Context, ans answer, arg string, replyTo int) {
 	sub, rest, _ := strings.Cut(arg, " ")
 	rest = strings.TrimSpace(rest)
 	dir := prdDir(r.cfg)
@@ -256,7 +256,7 @@ func (r *Room) prdCmd(ctx context.Context, arg string, replyTo int) {
 				buttons = append(buttons, b)
 			}
 		}
-		r.sayWith(ctx, listPRDs(dir), tapRows(2, buttons...), replyTo)
+		ans.about("PRDs", false).sayWith(ctx, listPRDs(dir), tapRows(2, buttons...), replyTo)
 		return
 	case "add":
 		reply = r.addPRD(ctx, dir, rest)
@@ -267,7 +267,7 @@ func (r *Room) prdCmd(ctx context.Context, arg string, replyTo int) {
 	default:
 		reply = "Usage: /prd · /prd add <page url or id> · /prd sync [page] · /prd rm <page>"
 	}
-	r.say(ctx, reply, replyTo)
+	ans.say(ctx, reply, replyTo)
 }
 
 func listPRDs(dir string) string {

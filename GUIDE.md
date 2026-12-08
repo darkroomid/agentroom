@@ -1009,32 +1009,44 @@ nothing, such as a plan card or a QA verdict, goes to its project's room. A mess
 belongs to no room, such as the key help, goes to the open room.
 
 A command that changes a setting, or starts or stops Noodle, isn't conversation: `/group`,
-`/invite`, `/remove`, `/rename`, `/ungroup`, `/use`, `/reset`, `/new` and `/noodle`, typed or
+`/invite`, `/remove`, `/rename`, `/ungroup`, `/use`, `/reset`, `/new`, `/noodle` and `/prd add`,
+`sync` or `rm`, typed or
 sent from a key's prompt. Neither the line nor its answer shows in a room. The answer shows on
 the status line above the input for 6 seconds, or for 10 when it is an error, a usage line or
 a refusal. A tap's short answer and a key's hint show there too. A group with no members shows
 `Nobody here yet. i invites agents.` in its room. A message you type there stays in the room
 and the transcript, and the status line says the same. Answers from agentroom itself, such as
-`/prd`, are labelled `agentroom`. In Telegram, the listener bot still replies to every
+`/backlog`, are labelled `agentroom`. In Telegram, the listener bot still replies to every
 command.
 
 #### The panel
 
 A command that shows a list, a plan, where the room works or the keys isn't conversation
-either: `/todos`, `/plans`, `/projects`, `/members`, `/where` and `/menu`, typed or sent with
-t, p, a, m, w or ?.
+either: `/todos`, `/plans`, `/projects`, `/members`, `/where`, `/prd` and `/menu`, typed or sent with
+t, p, a, m, w, c or ?. `/prd add`, `/prd sync` and `/prd rm` answer on the status line, an error such as `❌ set CONFLUENCE_URL …` included.
 Its answer opens a panel, and neither the line nor the answer shows in a room. The panel's top
 border names what it shows, such as `todos · kebun`, `plans · workspace`, `plan #3`,
-`plan #3 docs`, `members · core`, `where · kebun` or `keys`, then `x close`. The next such command replaces the panel.
+`plan #3 docs`, `members · core`, `where · kebun`, `PRDs` or `keys`, then `x close`. The next such command replaces the panel.
 
 From 140 columns, the panel sits to the right of the room's box and takes 40% of the space
-right of the room list. On a narrower terminal, the panel takes the room's box's place until
-you close it. x closes the panel, from the room list or from a room. Esc still goes back one
+right of the room list. On a narrower terminal, the panel sits over the room's box, as tall
+as what it shows and at most half the height, and the room keeps the rest: you can still read
+and write in the room, and click its messages. x closes the panel, from the room list or from a room. Esc still goes back one
 step, and the panel stays open.
 
 While the panel is open, ↑ ↓, j k, PgUp and PgDn scroll it, and Tab chooses its buttons. The
 buttons stay in sight under a rule while the text scrolls. To choose the buttons of the room's
 messages, close the panel first.
+
+`/todos`, `/plans` and `/plans 3` list what you can open, one to a line, and the list takes the
+keys when t or p opens it: ↑ ↓ choose (the chosen line is marked `›`), Enter opens it, Esc goes
+back. An item, in `/todos` or `/plans`, opens `/plans 3`: the plan's steps, then its documents
+(`📄 Plan`, `📐 TRD`, `📐 TSD`, the ones written), then `✅ Approve plan` and `✏️ Change` under
+the rule while it waits for approval. Enter on a document opens its file in your editor:
+`$VISUAL`, else `$EDITOR`, else nvim, vim or vi. agentroom steps aside while it runs and comes
+back to the same list when you quit it. ↓ past the documents reaches the buttons. Esc goes back to
+the list you came from, its item still chosen; from the first list it gives the keys back to the
+room, so Enter writes again. A click on a line opens it too.
 
 A tap's outcome stays in the room as history. Approve posts `✅ Plan #3 approved by …`, and
 Change posts `✏️ … wants changes to plan #3` into the project's room and its transcript, as in
@@ -1043,10 +1055,11 @@ another panel, such as a plan's Docs, replaces the panel instead.
 
 | Panel | Its buttons do |
 |---|---|
-| `/todos` | `📄 #3` shows item 3's plan, TRD and TSD in the panel |
-| `/plans` | `📋 #3 Plan` shows plan 3 in the panel, `📄 Docs` its docs, `📐 Write spec` asks the engineer for them (a message in the room) |
-| `/plans 3`, `/plans detail 3` | `✅ Approve plan` and `✏️ Change` decide, with their line in the room. `📄 Docs` and `📐 Write spec` as above |
+| `/todos` | Lists the items by stage; an item opens `/plans 3` |
+| `/plans` | Lists every plan, the ones waiting for approval first; an approved or done one says so on its line. One opens `/plans 3` |
+| `/plans 3`, `/plans detail 3` | Lists the documents to open in your editor. `✅ Approve plan` and `✏️ Change` decide, with their line in the room. `📄 Docs` shows the plan, TRD and TSD whole in the panel (Esc comes back to the plan, then to the list), `📐 Write spec` asks the engineer for them (a message in the room) |
 | `/projects` | `▶ kebun` sends `/use kebun`, which answers on the status line. The panel then marks where the room works |
+| `/prd` | `🔄 Sync all` syncs every PRD and `🗑 Checkout v2` asks `Stop tracking PRD 111? … y/n` on the status line. Their outcome shows on the status line, and the panel then lists the PRDs as they stand |
 | `/members` | `➖ @engineer` asks `Remove engineer from this group? y/n` on the status line. y removes the member, a notice, and the panel lists who is left |
 | `/where` | `🧹 Reset product` asks y/n on the status line. y gives the agent a fresh session in the room |
 
@@ -1123,8 +1136,7 @@ the input says `Press Enter to go into the room first.`
 | Key in a room | Does |
 |---|---|
 | Enter | Write in the room |
-| t, p, a, w | Show `/todos`, `/plans`, `/projects` or `/where` in the panel |
-| c | Send `/prd` into the room |
+| t, p, a, w, c | Show `/todos`, `/plans`, `/projects`, `/where` or `/prd` in the panel |
 | b | Ask whether to start or stop Noodle for the room's project. y does it |
 | Tab | Choose a button. With the panel open, it highlights the panel's first button. Otherwise it highlights the first button of the newest message with buttons. With none, the line above the input says so |
 | o | Open the room's newest doc file with `xdg-open` or `open` |

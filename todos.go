@@ -43,6 +43,19 @@ func formatBacklog(project string, items []Item, on func(project string) string)
 	}
 	var b strings.Builder
 	b.WriteString("📋 Backlog for " + where)
+	for _, e := range backlogList(project, items, on) {
+		if e.Data == "" {
+			b.WriteString("\n")
+		}
+		b.WriteString("\n" + e.Label)
+	}
+	return b.String()
+}
+
+// backlogList is the backlog as a panel lists it: each stage's heading, then its items, each
+// opening its plan and documents. formatBacklog writes the same lines.
+func backlogList(project string, items []Item, on func(project string) string) []Button {
+	var list []Button
 	for stage, heading := range stageHeadings {
 		first := true
 		for _, it := range items {
@@ -50,10 +63,11 @@ func formatBacklog(project string, items []Item, on func(project string) string)
 				continue
 			}
 			if first {
-				b.WriteString("\n\n" + heading)
+				list = append(list, Button{Label: heading})
 				first = false
 			}
-			b.WriteString("\n" + strconv.Itoa(it.ID) + ". " + it.Title)
+			var b strings.Builder
+			b.WriteString(strconv.Itoa(it.ID) + ". " + it.Title)
 			if it.Kind != "" {
 				b.WriteString(" #" + it.Kind)
 			}
@@ -69,9 +83,11 @@ func formatBacklog(project string, items []Item, on func(project string) string)
 					b.WriteString(" · " + p.Branch)
 				}
 			}
+			e, _ := tap(b.String(), firstProject(it), "plan."+strconv.Itoa(it.ID)) // a panel has no data limit
+			list = append(list, e)
 		}
 	}
-	return b.String()
+	return list
 }
 
 // commandProject picks a workspace command's project: a #project tag anywhere in the message,
@@ -112,6 +128,13 @@ func (r *Room) todosCmd(ctx context.Context, ans answer, arg, text string, reply
 		ans.say(ctx, "❌ Couldn't read the backlog: "+err.Error(), replyTo)
 		return
 	}
+	on := checkedOut(r.cfg.WorkspaceRoot)
+	ans = ans.about("todos · "+cmp(name, "workspace"), name != "")
+	if ans.kind == inPanel && len(items) > 0 { // the items to pick from, in place of their lines
+		head, _, _ := strings.Cut(formatBacklog(name, items, on), "\n")
+		ans.post(ctx, Post{Text: head, List: backlogList(name, items, on), ReplyTo: replyTo})
+		return
+	}
 	var buttons []Button
 	for _, it := range items {
 		id := strconv.Itoa(it.ID)
@@ -119,8 +142,7 @@ func (r *Room) todosCmd(ctx context.Context, ans answer, arg, text string, reply
 			buttons = append(buttons, t)
 		}
 	}
-	ans = ans.about("todos · "+cmp(name, "workspace"), name != "")
-	ans.sayWith(ctx, formatBacklog(name, items, checkedOut(r.cfg.WorkspaceRoot)), tapRows(4, buttons...), replyTo)
+	ans.sayWith(ctx, formatBacklog(name, items, on), tapRows(4, buttons...), replyTo)
 }
 
 // firstProject is the project an item's messages go to: its first.

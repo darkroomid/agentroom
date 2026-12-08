@@ -155,14 +155,19 @@ func (r *Room) planTaps(project string, p itemPlan) [][]Button {
 }
 
 // waitingPlans answers /plans without an item: the plans waiting for approval, each with its
-// buttons. A project's are the room's own; the workspace's aren't.
+// buttons. A project's are the room's own; the workspace's aren't. A panel lists every plan
+// instead, each opening its documents, and its decision while it waits for approval.
 func (r *Room) waitingPlans(ctx context.Context, ans answer, project string, replyTo int) {
-	plans := r.pendingPlans(project)
 	where, scope := project, project
 	if project == "" {
 		where, scope = "the workspace", "-"
 	}
 	ans = ans.about("plans · "+cmp(project, "workspace"), project != "")
+	if ans.kind == inPanel {
+		r.panelPlans(ctx, ans, project, where, replyTo)
+		return
+	}
+	plans := r.pendingPlans(project)
 	if len(plans) == 0 {
 		b, _ := tap("📋 Todos", scope, "todos")
 		ans.sayWith(ctx, "🗂 No plan in "+where+" waits for approval.", [][]Button{{b}}, replyTo)
@@ -189,4 +194,31 @@ func (r *Room) waitingPlans(ctx context.Context, ans answer, project string, rep
 	}
 	text.WriteString("\n\nTap Plan for its steps and Approve, Docs for the plan, TRD and TSD.")
 	ans.sayWith(ctx, text.String(), kb, replyTo)
+}
+
+// panelPlans lists every plan in project to pick from, waiting ones first. One approved or done
+// says so on its line; its card has no Approve or Change.
+func (r *Room) panelPlans(ctx context.Context, ans answer, project, where string, replyTo int) {
+	plans := r.allPlans(project)
+	if len(plans) == 0 {
+		ans.say(ctx, "🗂 No plan in "+where+" yet.", replyTo)
+		return
+	}
+	waiting := 0
+	var list []Button
+	for _, p := range plans {
+		label := "#" + p.ID + " " + p.Title
+		if project == "" {
+			label += " · " + strings.Join(p.Projects, ", ")
+		}
+		if p.Stage == stageAwaiting {
+			waiting++
+		} else {
+			label += " · " + stageNames[p.Stage]
+		}
+		e, _ := tap(label, p.postProject(), "plan."+p.ID) // a panel has no data limit
+		list = append(list, e)
+	}
+	text := fmt.Sprintf("🗂 Plans in %s · %d waiting for approval:", where, waiting)
+	ans.post(ctx, Post{Text: text, List: list, ReplyTo: replyTo})
 }
