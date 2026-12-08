@@ -37,15 +37,22 @@ func newTUIHarness(t *testing.T) *tuiHarness {
 	h.ui = newTUI(h.harness.room.cfg, h.harness.room.state, func() { h.stopped.Store(true) })
 	h.room = NewRoom(h.harness.room.cfg, h.harness.room.state, h.ui)
 	h.ui.in, h.ui.ctx = h.room.onInbound, context.Background()
-	h.m = newTUIModel(h.ui)
+	h.m = newTUIModel(h.ui, h.ui.cfg)
 	h.m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
 	t.Cleanup(h.room.runs.Wait)
 	t.Cleanup(h.ui.ins.Wait) // first, as in Run: the turns a typed line starts are counted before that wait
 	return h
 }
 
+// press presses keys. A change waiting to be drawn is drawn first, as the screen's event loop
+// does.
 func (h *tuiHarness) press(keys ...tea.KeyMsg) {
 	for _, k := range keys {
+		select {
+		case <-h.ui.dirty:
+			h.m.Update(tuiDirty{})
+		default:
+		}
 		h.m.Update(k)
 	}
 }
@@ -646,7 +653,7 @@ func TestTUIStartsWithTheTranscript(t *testing.T) {
 	h.room.state.Append("proj", "product", "earlier _answer_")
 	h.room.state.SetActive("proj")
 	ui := newTUI(h.room.cfg, h.room.state, func() {})
-	m := newTUIModel(ui)
+	m := newTUIModel(ui, ui.cfg)
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
 	s := ansi.Strip(m.View())
 	if !strings.Contains(s, "earlier ask") || !strings.Contains(s, "earlier answer") || strings.Contains(s, "proj (") {
@@ -663,7 +670,7 @@ func BenchmarkTUIRedraw(b *testing.B) {
 		ui.add(&tuiMsg{from: "product", text: "Step **" + strings.Repeat("x", i%40) + "** done, see `plan.md`.", md: i%2 == 0,
 			buttons: [][]Button{{{Label: "Plan", Data: "run:-:plans"}}}})
 	}
-	m := newTUIModel(ui)
+	m := newTUIModel(ui, ui.cfg)
 	m.Update(tea.WindowSizeMsg{Width: 160, Height: 50})
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {

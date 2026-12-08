@@ -54,8 +54,6 @@ type tui struct {
 	panel  *tuiPanel         // what a command shows beside the rooms; nil while there's none
 	status string            // a tap's answer or a notice, shown until `until`
 	until  time.Time
-	copy   func(text string) error   // puts text on the clipboard, through the screen's terminal
-	edit   func(path string) tea.Cmd // opens a file in the person's editor, the screen set aside meanwhile
 }
 
 // tuiPanel is a command's answer beside the rooms, until another replaces it or x closes it. Its
@@ -101,8 +99,7 @@ func newTUI(cfg *Config, state *State, stop context.CancelFunc) *tui {
 		user = "you"
 	}
 	t := &tui{cfg: cfg, state: state, loops: NewLoops(cfg), stop: stop, user: "@" + user, ctx: context.Background(),
-		dirty: make(chan struct{}, 1), byID: map[int]*tuiMsg{}, turns: map[*tuiTurn]bool{}, open: state.ActiveProject(),
-		copy: func(text string) error { return osc52(os.Stdout, text) }, edit: editFile}
+		dirty: make(chan struct{}, 1), byID: map[int]*tuiMsg{}, turns: map[*tuiTurn]bool{}, open: state.ActiveProject()}
 	for _, e := range state.Transcript() {
 		if e.Project != "" {
 			quote, text := splitReply(e.Text)
@@ -140,7 +137,7 @@ func (t *tui) counts() map[string]int {
 // Run shows the screen until the person quits or ctx ends. Quitting stops agentroom.
 func (t *tui) Run(ctx context.Context, in func(context.Context, Inbound)) {
 	t.ctx, t.in = ctx, in
-	p := tea.NewProgram(newTUIModel(t), tea.WithAltScreen(), tea.WithMouseCellMotion(), tea.WithContext(ctx))
+	p := tea.NewProgram(newTUIModel(t, t.cfg), tea.WithAltScreen(), tea.WithMouseCellMotion(), tea.WithContext(ctx))
 	if _, err := p.Run(); err != nil && ctx.Err() == nil {
 		fmt.Fprintln(os.Stderr, "agentroom:", err)
 	}
@@ -256,14 +253,12 @@ func (t *tui) Show(ctx context.Context, v view) (int, error) {
 	return id, nil
 }
 
-// closePanel closes the panel. It reports whether one was open.
-func (t *tui) closePanel() bool {
+// closePanel closes the panel.
+func (t *tui) closePanel() {
 	t.mu.Lock()
-	open := t.panel != nil
 	t.panel = nil
 	t.mu.Unlock()
 	t.notify()
-	return open
 }
 
 // setOpen opens pane. A panel of another room's own closes. mu is held.
@@ -446,12 +441,12 @@ func (t *tui) Menu(ctx context.Context, replyTo int) {
 		ReplyTo: replyTo}})
 }
 
-// say sends text as typed by the person in pane. A command whose answers don't show in the
-// chat isn't conversation, so it isn't shown either.
+// say sends text as typed by the person in pane.
 func (t *tui) say(pane, text string) { t.sayTo(pane, text, 0) }
 
-// sayTo is say as a reply to message to, which the agent who wrote it answers. 0 replies to
-// nothing.
+// sayTo sends text as typed by the person in pane, as a reply to message to, which the agent
+// who wrote it answers; 0 replies to nothing. A command whose answers don't show in the chat
+// isn't conversation, so it isn't shown either.
 func (t *tui) sayTo(pane, text string, to int) {
 	m := &tuiMsg{pane: pane, from: t.user, text: text}
 	var quote *Quote
@@ -573,16 +568,41 @@ type tuiSnapshot struct {
 	last    map[string]int       // pane -> its newest message's index in msgs
 	open    string
 	status  string
-	panel   tuiMsg // the panel's answer; its id is 0 while there's no panel
-	title   string // the panel's
-	cmd     string // the command that shows the panel again
+	panel   tuiMsg    // the panel's answer; its id is 0 while there's no panel
+	title   string    // the panel's
+	cmd     string    // the command that shows the panel again
+	until   time.Time // when status goes
+
+	user        string              // the transcript's name for the person at the screen
+	rooms       [3][]string         // the room list's sections: DMs, groups, projects
+	members     map[string][]string // group -> its members
+	roomProject map[string]string   // DM or group -> the project /use linked it to
+	active      string              // the project agentroom last worked in
+}
+
+// project is the project pane works in: a project's room its own, a DM or a group the one /use
+// picked for it, "" for the workspace.
+func (s tuiSnapshot) project(pane string) string {
+	if parseChat(pane).Kind == ProjectChat {
+		return pane
+	}
+	return s.roomProject[pane]
 }
 
 func (t *tui) snapshot() tuiSnapshot {
+	rooms := t.rooms() // before the lock: a rename moves the open room after the list changes
+	s := tuiSnapshot{user: t.user, rooms: rooms, members: map[string][]string{}, roomProject: map[string]string{},
+		active: t.state.ActiveProject()}
+	for _, pane := range slices.Concat(rooms[0], rooms[1]) {
+		s.roomProject[pane] = t.state.RoomProject(pane)
+	}
+	for _, g := range t.state.GroupNames() {
+		s.members[g], _ = t.state.Members(g)
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	s := tuiSnapshot{msgs: make([]tuiMsg, len(t.msgs)), working: map[string]time.Time{}, busy: map[string]bool{},
-		counts: t.counts(), seen: maps.Clone(t.seen), last: map[string]int{}, open: t.open}
+	s.msgs, s.working, s.busy = make([]tuiMsg, len(t.msgs)), map[string]time.Time{}, map[string]bool{}
+	s.counts, s.seen, s.last, s.open = t.counts(), maps.Clone(t.seen), map[string]int{}, t.open
 	for i, m := range t.msgs {
 		s.msgs[i] = *m
 		s.last[m.pane] = i
@@ -594,7 +614,7 @@ func (t *tui) snapshot() tuiSnapshot {
 		s.busy[turn.pane] = true
 	}
 	if time.Now().Before(t.until) {
-		s.status = t.status
+		s.status, s.until = t.status, t.until
 	}
 	if t.panel != nil {
 		s.panel, s.title, s.cmd = *t.panel.msg, t.panel.title, t.panel.cmd
@@ -714,7 +734,11 @@ type tuiPrompt struct {
 // goes into the open room, where single keys act in it: Enter moves to the input line and Tab to
 // the room's buttons. Esc goes back one step.
 type tuiModel struct {
-	t         *tui
+	core      tuiCore
+	cfg       *Config
+	loops     *Loops
+	copy      func(text string) error   // puts text on the clipboard, through the screen's terminal
+	edit      func(path string) tea.Cmd // opens a file in the person's editor, the screen set aside meanwhile
 	mode      tuiMode
 	sections  [3][]string    // the sidebar's rooms: DMs, groups, projects
 	pane      string         // the open room
@@ -752,8 +776,9 @@ type tuiModel struct {
 	renderers map[int]*glamour.TermRenderer // by width: the room's and the panel's
 }
 
-func newTUIModel(t *tui) *tuiModel {
-	m := &tuiModel{t: t, view: viewport.New(80, 20), side: viewport.New(0, 0), input: newInput(),
+func newTUIModel(core tuiCore, cfg *Config) *tuiModel {
+	m := &tuiModel{core: core, cfg: cfg, loops: NewLoops(cfg), copy: func(text string) error { return osc52(os.Stdout, text) },
+		edit: editFile, view: viewport.New(80, 20), side: viewport.New(0, 0), input: newInput(),
 		cache: map[int]*tuiBlock{}, renderers: map[int]*glamour.TermRenderer{}}
 	m.refresh()
 	return m
@@ -773,7 +798,8 @@ func newInput() textarea.Model {
 func (m *tuiModel) Init() tea.Cmd { return tea.Batch(m.waitDirty(), tick(false)) }
 
 func (m *tuiModel) waitDirty() tea.Cmd {
-	return func() tea.Msg { <-m.t.dirty; return tuiDirty{} }
+	ch := m.core.changed()
+	return func() tea.Msg { <-ch; return tuiDirty{} }
 }
 
 // tick redraws in a second, or sooner while an agent works, so its dots move.
@@ -805,7 +831,7 @@ func (m *tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.mouse(msg)
 	case tuiEdited:
 		if msg.err != nil {
-			m.t.Notice(m.t.ctx, Post{Text: "❌ Couldn't open " + filepath.Base(msg.path) + ": " + msg.err.Error()})
+			m.core.notice("❌ Couldn't open " + filepath.Base(msg.path) + ": " + msg.err.Error())
 		}
 		m.refresh()
 		return m, nil
@@ -869,13 +895,13 @@ func (m *tuiModel) key(k tea.KeyMsg) (tea.Cmd, bool) {
 	case s == "enter" && m.prompt.cmd != "":
 		if text != "" {
 			m.came = nil
-			m.t.say(m.pane, m.prompt.cmd+" "+text)
+			m.say(m.pane, m.prompt.cmd+" "+text)
 		}
 		m.stopWriting()
 	case s == "enter" && text != "":
 		m.input.Reset()
 		m.hushed, m.came = "", nil
-		m.t.sayTo(m.pane, text, m.reply)
+		m.core.sayTo(m.pane, text, m.reply)
 		m.reply = 0
 	case s != "enter":
 		return nil, false
@@ -939,11 +965,11 @@ func (m *tuiModel) drag(x, y int) {
 
 // copyText puts text on the clipboard and says in the status line that it copied what.
 func (m *tuiModel) copyText(text, what string) {
-	if err := m.t.copy(text); err != nil {
-		m.t.Notice(m.t.ctx, Post{Text: "❌ Couldn't copy " + what + ": " + err.Error()})
+	if err := m.copy(text); err != nil {
+		m.core.notice("❌ Couldn't copy " + what + ": " + err.Error())
 		return
 	}
-	m.t.answer("📋 Copied " + what)
+	m.core.answer("📋 Copied " + what)
 }
 
 // copySel copies the selected text, as selText has it, and lets the selection go. With nothing
@@ -951,7 +977,7 @@ func (m *tuiModel) copyText(text, what string) {
 func (m *tuiModel) copySel() {
 	text := m.selText()
 	if text == "" {
-		m.t.answer("Drag over text to select it, then y. Right-click copies a whole message.")
+		m.core.answer("Drag over text to select it, then y. Right-click copies a whole message.")
 		return
 	}
 	m.sel = tuiSel{}
@@ -1010,10 +1036,10 @@ func (m *tuiModel) click(x, y int) tea.Cmd {
 			if m.mode == typing {
 				m.stopWriting()
 			}
-			m.t.show(m.roomAt[y])
+			m.core.show(m.roomAt[y])
 			m.refresh()
 			m.mode = inRoom
-			m.t.hush()
+			m.core.hush()
 		}
 		return nil
 	}
@@ -1028,7 +1054,7 @@ func (m *tuiModel) click(x, y int) tea.Cmd {
 		}
 		if x >= left && y < bottom {
 			if y == 1 && cellAt(line, "x close", left, x) {
-				m.t.closePanel()
+				m.core.closePanel()
 				m.refresh()
 			} else if i := slices.Index(m.sideAt, m.side.YOffset+y-2); i >= 0 && y-2 < m.side.Height {
 				m.mode, m.button = choosing, tuiButton{p.id, i}
@@ -1111,7 +1137,7 @@ func (m *tuiModel) pointAt(x, y int) (tuiPoint, bool) {
 func (m *tuiModel) firstUnread() int {
 	n := m.snap.seen[m.pane]
 	for _, msg := range m.snap.msgs {
-		if msg.pane != m.pane || msg.from == m.t.user {
+		if msg.pane != m.pane || msg.from == m.snap.user {
 			continue
 		}
 		if n == 0 {
@@ -1152,7 +1178,8 @@ func (m *tuiModel) act(s string) tea.Cmd {
 		}
 		return nil
 	}
-	if s == "x" && m.t.closePanel() {
+	if s == "x" && m.snap.panel.id != 0 {
+		m.core.closePanel()
 		if m.mode == choosing {
 			m.mode = inRoom
 		}
@@ -1178,7 +1205,7 @@ func (m *tuiModel) navKey(s string) tea.Cmd {
 		m.move(1)
 	case "enter":
 		m.mode = inRoom
-		m.t.hush()
+		m.core.hush()
 	case "q":
 		return m.quit()
 	case "r":
@@ -1187,7 +1214,7 @@ func (m *tuiModel) navKey(s string) tea.Cmd {
 	case "n":
 		return m.ask(tuiPrompt{label: "new group", cmd: "/group", hint: "name, then @agents", agents: 1})
 	case "?":
-		m.t.Menu(m.t.ctx, 0)
+		m.core.menu()
 	case "e":
 		if m.inGroup("e renames a group") {
 			g := parseChat(m.pane).Name
@@ -1196,11 +1223,11 @@ func (m *tuiModel) navKey(s string) tea.Cmd {
 	case "d":
 		if m.inGroup("d deletes a group") {
 			pane, g := m.pane, parseChat(m.pane).Name
-			m.confirm = tuiConfirm{"Delete group " + g + "? y/n", "delete", func() { m.t.say(pane, "/ungroup "+g) }}
+			m.confirm = tuiConfirm{"Delete group " + g + "? y/n", "delete", func() { m.say(pane, "/ungroup "+g) }}
 		}
 	default:
 		if slices.Contains([]string{"tab", "o", "/", "i", "m", "y"}, s) || menuCmd(s) != "" {
-			m.t.answer("Press Enter to go into the room first.")
+			m.core.answer("Press Enter to go into the room first.")
 		}
 	}
 	return nil
@@ -1229,11 +1256,11 @@ func (m *tuiModel) roomKey(s string) tea.Cmd {
 			return nil
 		}
 		m.mode = navigating
-		m.t.hush()
+		m.core.hush()
 	case "q":
 		return m.quit()
 	case "?":
-		m.t.Menu(m.t.ctx, 0)
+		m.core.menu()
 	case "o":
 		m.openFile()
 	case "tab":
@@ -1242,21 +1269,21 @@ func (m *tuiModel) roomKey(s string) tea.Cmd {
 		if g := parseChat(m.pane); g.Kind == GroupChat {
 			return m.ask(tuiPrompt{label: "invite to " + g.Name, cmd: "/invite", hint: "@agents to invite", group: g.Name})
 		}
-		m.t.answer("i invites agents in a group room.")
+		m.core.answer("i invites agents in a group room.")
 	case "m":
 		if parseChat(m.pane).Kind == GroupChat {
-			m.t.say(m.pane, "/members")
+			m.say(m.pane, "/members")
 		} else {
-			m.t.answer("m lists the members in a group room.")
+			m.core.answer("m lists the members in a group room.")
 		}
 	case "b":
 		m.noodle()
 	case "n", "e", "d", "r":
-		m.t.answer("Press Esc to go back to the room list first.")
+		m.core.answer("Press Esc to go back to the room list first.")
 	default:
 		if cmd := menuCmd(s); cmd != "" {
 			m.trail, m.drill, m.came = nil, true, nil // a list it shows takes the keys
-			m.t.say(m.pane, cmd)
+			m.say(m.pane, cmd)
 		}
 	}
 	return nil
@@ -1265,16 +1292,16 @@ func (m *tuiModel) roomKey(s string) tea.Cmd {
 // noodle asks, in the status line, whether to start Noodle for the open room's project, or to
 // stop it while it runs. In a room that works in no project, /noodle says so.
 func (m *tuiModel) noodle() {
-	pane, project := m.pane, m.t.project(m.pane)
+	pane, project := m.pane, m.snap.project(m.pane)
 	if project == "" {
-		m.t.say(pane, "/noodle")
+		m.say(pane, "/noodle")
 		return
 	}
 	verb, question := "start", "Start Noodle for "+project+"? y/n"
-	if m.t.loops.Running(project) {
+	if m.loops.Running(project) {
 		verb, question = "stop", "Stop Noodle for "+project+"? y/n"
 	}
-	m.confirm = tuiConfirm{question, verb, func() { m.t.say(pane, "/noodle "+verb+" "+project) }}
+	m.confirm = tuiConfirm{question, verb, func() { m.say(pane, "/noodle "+verb+" "+project) }}
 }
 
 // menuCmd is the /menu command key s sends in a room, "" for none.
@@ -1311,14 +1338,14 @@ func (m *tuiModel) mention() (at int, handles []string, first int) {
 	if p.cmd == "" && chat.Kind == GroupChat {
 		group = chat.Name
 	}
-	members, _ := m.t.state.Members(group)
+	members := m.snap.members[group]
 	named := map[string]bool{}
 	for _, w := range strings.Fields(string(line[:at])) {
 		named[strings.ToLower(strings.TrimPrefix(w, "@"))] = true
 	}
 	var in, out []string
-	for _, name := range slices.Sorted(maps.Keys(m.t.cfg.Agents)) {
-		h := m.t.cfg.Agents[name].Handle()
+	for _, name := range slices.Sorted(maps.Keys(m.cfg.Agents)) {
+		h := m.cfg.Agents[name].Handle()
 		member := slices.Contains(members, name)
 		switch {
 		case !strings.HasPrefix(strings.ToLower(h), prefix) && !strings.HasPrefix(strings.ToLower(name), prefix):
@@ -1386,21 +1413,21 @@ func (m *tuiModel) inGroup(what string) bool {
 	if parseChat(m.pane).Kind == GroupChat {
 		return true
 	}
-	m.t.answer(what + ". Open one, or press n to make one.")
+	m.core.answer(what + ". Open one, or press n to make one.")
 	return false
 }
 
 func (m *tuiModel) quit() tea.Cmd {
-	m.t.stop()
+	m.core.leave()
 	return tea.Quit
 }
 
 // move opens the room d rows down the sidebar (up for d < 0).
 func (m *tuiModel) move(d int) {
-	m.sections = m.t.rooms()
+	m.sections = m.core.snapshot().rooms
 	all := slices.Concat(m.sections[:]...)
 	if i := slices.Index(all, m.pane) + d; i >= 0 && i < len(all) && slices.Contains(all, m.pane) {
-		m.t.show(all[i])
+		m.core.show(all[i])
 		m.refresh()
 	}
 }
@@ -1430,7 +1457,7 @@ func (m *tuiModel) choose() {
 	m.refresh()
 	if p := m.snap.panel; p.id != 0 {
 		if len(panelRows(p)) == 0 {
-			m.t.answer("The panel has no buttons. x closes it.")
+			m.core.answer("The panel has no buttons. x closes it.")
 			return
 		}
 		m.mode, m.button = choosing, tuiButton{p.id, 0}
@@ -1439,7 +1466,7 @@ func (m *tuiModel) choose() {
 	}
 	ids := m.withButtons()
 	if len(ids) == 0 {
-		m.t.answer("No buttons here")
+		m.core.answer("No buttons here")
 		return
 	}
 	m.mode, m.button = choosing, tuiButton{ids[len(ids)-1], 0}
@@ -1491,7 +1518,7 @@ func (m *tuiModel) goBack() bool {
 	back := m.trail[n-1]
 	m.trail = m.trail[:n-1]
 	m.drill, m.drillAt = true, back.at
-	m.t.say(back.pane, back.cmd)
+	m.say(back.pane, back.cmd)
 	return true
 }
 
@@ -1504,7 +1531,7 @@ func (m *tuiModel) press(b tuiButton) tea.Cmd {
 	}
 	data := buttons[b.i].Data
 	if path, ok := strings.CutPrefix(data, openFile); ok {
-		return m.t.edit(path)
+		return m.edit(path)
 	}
 	if p := m.snap.panel; b.msg == p.id && b.i < picks(p) {
 		m.trail = append(m.trail, tuiStep{m.snap.cmd, p.pane, b.i})
@@ -1514,11 +1541,11 @@ func (m *tuiModel) press(b tuiButton) tea.Cmd {
 	}
 	if q, yes := question(data); q != "" {
 		if yes.Data != "" {
-			m.confirm = tuiConfirm{q + " y/n", "yes", func() { m.t.tap(b.msg, yes.Data) }}
+			m.confirm = tuiConfirm{q + " y/n", "yes", func() { m.core.tap(b.msg, yes.Data) }}
 		}
 		return nil
 	}
-	m.t.tap(b.msg, data)
+	m.core.tap(b.msg, data)
 	return nil
 }
 
@@ -1575,6 +1602,14 @@ func (m *tuiModel) reveal() {
 	m.view.SetYOffset(top)
 }
 
+// say sends text as typed by the person in pane.
+func (m *tuiModel) say(pane, text string) { m.core.sayTo(pane, text, 0) }
+
+// members are group's members that are agents in the config.
+func (m *tuiModel) members(group string) []string {
+	return slices.DeleteFunc(slices.Clone(m.snap.members[group]), func(name string) bool { return m.cfg.Agents[name] == nil })
+}
+
 // newestFile is the path of the open room's newest file, "" for none.
 func (m *tuiModel) newestFile() string {
 	file := ""
@@ -1589,18 +1624,18 @@ func (m *tuiModel) newestFile() string {
 func (m *tuiModel) openFile() {
 	file := m.newestFile()
 	if file == "" {
-		m.t.answer("No file in this room yet.")
+		m.core.answer("No file in this room yet.")
 		return
 	}
 	for _, opener := range []string{"xdg-open", "open"} {
 		if path, err := exec.LookPath(opener); err == nil {
 			if err := exec.Command(path, file).Start(); err == nil {
-				m.t.answer("Opened " + file)
+				m.core.answer("Opened " + file)
 				return
 			}
 		}
 	}
-	m.t.answer("The file is at " + file)
+	m.core.answer("The file is at " + file)
 }
 
 // tuiEdited is the editor closing on path, with the error it ended with.
@@ -1732,8 +1767,8 @@ func (m *tuiModel) roomTop() int { return 2 + m.over + chatHead }
 // delete moves the open room before the room list, so the list is read first: a list without
 // the old room comes with the open room already moved, and the open room is never lost.
 func (m *tuiModel) refresh() {
-	m.sections = m.t.rooms()
-	m.snap = m.t.snapshot()
+	m.snap = m.core.snapshot()
+	m.sections = m.snap.rooms
 	m.followPanel()
 	m.layout()
 	m.showPanel()
@@ -1744,16 +1779,16 @@ func (m *tuiModel) refresh() {
 		m.pane = m.snap.open
 	case slices.Contains(all, m.pane):
 	default:
-		m.pane = m.t.state.ActiveProject()
+		m.pane = m.snap.active
 		if !slices.Contains(all, m.pane) && len(all) > 0 {
 			m.pane = all[0]
 		}
-		m.t.show(m.pane)
+		m.core.show(m.pane)
 	}
 	if m.pane != was {
 		m.reply, m.newID = 0, m.firstUnread()
 	}
-	m.t.look(m.pane, m.snap.counts[m.pane])
+	m.core.look(m.pane, m.snap.counts[m.pane])
 	m.snap.seen[m.pane] = m.snap.counts[m.pane]
 	if m.mode == choosing {
 		n := m.buttonCount(m.button.msg)
@@ -1962,7 +1997,7 @@ func (m *tuiModel) content() string {
 		b.WriteString(c.full)
 	}
 	g := parseChat(m.pane)
-	nobody := g.Kind == GroupChat && len(groupMembers(m.t.cfg, m.t.state, g.Name)) == 0
+	nobody := g.Kind == GroupChat && len(m.members(g.Name)) == 0
 	switch {
 	case nobody && b.Len() == 0:
 		return dim.Render(nobodyHere)
@@ -2334,7 +2369,7 @@ func (m *tuiModel) row(key string) tuiRow {
 	working := m.snap.busy[key]
 	switch c.Kind {
 	case ProjectChat:
-		r.noodle = m.t.loops.Running(key)
+		r.noodle = m.loops.Running(key)
 	case DMChat:
 		_, working = m.snap.working[c.Name] // its bot is busy wherever its turn runs
 	}
@@ -2430,14 +2465,14 @@ func (m *tuiModel) header() (place, noodle string) {
 	case DMChat:
 		what = "private chat"
 	case GroupChat:
-		members, _ := m.t.state.Members(c.Name)
+		members := m.snap.members[c.Name]
 		who := strings.Join(members, ", ")
 		if who == "" {
 			who = "nobody yet"
 		}
 		what = "group: " + who
 	}
-	project := m.t.project(m.pane)
+	project := m.snap.project(m.pane)
 	return what + " · works in " + cmp(project, "the workspace"), m.noodleLine(project)
 }
 
@@ -2447,7 +2482,7 @@ func (m *tuiModel) noodleLine(project string) string {
 	if project == "" {
 		return ""
 	}
-	since, running := m.t.loops.Since(project)
+	since, running := m.loops.Since(project)
 	if !running {
 		return dim.Render("noodle: stopped") + "   " + keyStyle.Render("b") + dim.Render(" start")
 	}

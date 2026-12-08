@@ -86,7 +86,7 @@ func TestTUIARepliesQuoteSurvivesARestart(t *testing.T) {
 
 	again := &tuiHarness{harness: h.harness}
 	again.ui = newTUI(h.room.cfg, h.room.state, func() {})
-	again.m = newTUIModel(again.ui)
+	again.m = newTUIModel(again.ui, again.ui.cfg)
 	again.m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
 	again.goTo(t, "proj")
 	s := again.screen()

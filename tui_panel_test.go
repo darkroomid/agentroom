@@ -476,7 +476,7 @@ func TestTUIPRDPanelRemovesAPageAfterYes(t *testing.T) {
 func TestTUITodosPickAnItemThenADocument(t *testing.T) {
 	h := newTUIHarness(t)
 	var opened []string
-	h.ui.edit = func(path string) tea.Cmd { opened = append(opened, path); return nil }
+	h.m.edit = func(path string) tea.Cmd { opened = append(opened, path); return nil }
 	h.returnIDs(t)
 	h.goTo(t, "proj")
 	h.press(enter, letter('t'))
