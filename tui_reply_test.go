@@ -15,15 +15,16 @@ func (h *tuiHarness) clickOn(t *testing.T, text string) {
 	h.pressOn(t, text, tea.MouseButtonLeft)
 }
 
-// act clicks action (reply, copy or delete) under the message that shows text: the first
-// bottom border below it that offers it.
+// act clicks action (reply, copy or delete) under the message that shows text: the icon on
+// the first bottom border below it that offers it.
 func (h *tuiHarness) act(t *testing.T, text, action string) {
 	t.Helper()
+	icon := map[string]string{"reply": replyIcon, "copy": copyIcon, "delete": deleteIcon}[action]
 	_, y := h.find(t, text)
 	lines := strings.Split(h.screen(), "\n")
 	for ; y < len(lines); y++ {
-		if l := lines[y]; strings.Contains(l, "╰") && strings.Contains(l, " "+action+" ") {
-			x := lipgloss.Width(l[:strings.LastIndex(l, " "+action+" ")+1])
+		if l := lines[y]; strings.Contains(l, "╰") && strings.Contains(l, icon) {
+			x := lipgloss.Width(l[:strings.LastIndex(l, icon)+1])
 			h.mouse(x, y, tea.MouseActionPress, tea.MouseButtonLeft)
 			h.mouse(x, y, tea.MouseActionRelease, tea.MouseButtonLeft)
 			return

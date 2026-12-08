@@ -64,14 +64,14 @@ func TestTUIDeleteUnderAMessageAsksThenDeletesIt(t *testing.T) {
 	}
 }
 
-// Selecting a whole bubble copies its text without the reply, copy and delete under it.
+// Selecting a whole bubble copies its text without the ↩, 📋 and ✕ under it.
 func TestTUISelectingABubbleLeavesItsActionsOut(t *testing.T) {
 	h := newTUIHarness(t)
 	sent := h.copies()
 	h.postShipIt(t)
-	h.dragOver(t, "Ship", "copy  delete")
+	h.dragOver(t, "Ship", "✕")
 	h.press(letter('y'))
-	if len(*sent) != 1 || strings.Contains((*sent)[0], "reply") || !strings.Contains((*sent)[0], "Ship it") {
+	if len(*sent) != 1 || strings.Contains((*sent)[0], "✕") || !strings.Contains((*sent)[0], "Ship it") {
 		t.Errorf("y copied %q", *sent)
 	}
 }

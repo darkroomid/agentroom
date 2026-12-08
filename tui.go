@@ -457,8 +457,8 @@ func (t *tui) Menu(ctx context.Context, replyTo int) {
 		strings.Join(keys[:3], " · ") + "\n" + strings.Join(keys[3:], " · ") + "\n" +
 		"Esc          back to the room list · ? these keys · q quit\n\n" +
 		"The mouse: click a room to open it, a button to tap it, and\n" +
-		"x close to close the panel. Under each message, reply, copy\n" +
-		"and delete do what they say; delete asks first.\n" +
+		"x close to close the panel. Under each message, ↩ replies to\n" +
+		"it, 📋 copies it and ✕ deletes it, once you say y.\n" +
 		"Drag over text to select it, and y copies it. Right-click a\n" +
 		"message to copy all of it.\n\n" +
 		"The panel, where t, p, a, w, c, m and ? show what they list:\n" +
@@ -1062,8 +1062,9 @@ func reverse(line string, from, to int) string {
 }
 
 // click acts on what's drawn at column x and row y: it opens a room in the room list, taps a
-// button, closes the panel at its "x close", or does what a message's reply, copy or delete
-// says. A click elsewhere on a message does nothing, so selecting its text doesn't reply.
+// button, closes the panel at its "x close", or does what a message's ↩ (reply), 📋 (copy) or
+// ✕ (delete) says. A click elsewhere on a message does nothing, so selecting its text doesn't
+// reply.
 func (m *tuiModel) click(x, y int) tea.Cmd {
 	if x < m.listW() {
 		if y < len(m.roomAt) && m.roomAt[y] != "" {
@@ -1115,14 +1116,14 @@ func (m *tuiModel) click(x, y int) tea.Cmd {
 		return nil
 	}
 	switch {
-	case cellAt(line, "reply", m.listW(), x):
+	case cellAt(line, replyIcon, m.listW(), x):
 		m.reply = id
 		if m.mode != typing {
 			return m.write("")
 		}
-	case cellAt(line, "copy", m.listW(), x):
+	case cellAt(line, copyIcon, m.listW(), x):
 		m.copyText(msg.text, msg.from+"'s message")
-	case cellAt(line, "delete", m.listW(), x):
+	case cellAt(line, deleteIcon, m.listW(), x):
 		m.confirm = tuiConfirm{"Delete " + msg.from + "'s message? y/n", "delete", func() {
 			if m.reply == id {
 				m.reply = 0
@@ -2165,9 +2166,13 @@ func drawMsg(msg tuiMsg, body []string, look int, cont bool, w int) string {
 	return b.String()
 }
 
-// msgActions are what a bubble's bottom border offers to do with its message, each a word to
-// click.
-const msgActions = " reply  copy  delete "
+// msgActions are what a bubble's bottom border offers to do with its message: reply, copy and
+// delete, each an icon to click with a space either side. 🗑 isn't one: terminals draw it two
+// cells wide where lipgloss counts one, which would shift the border.
+const (
+	replyIcon, copyIcon, deleteIcon = " ↩ ", " 📋 ", " ✕ "
+	msgActions                      = replyIcon + " " + copyIcon + " " + deleteIcon
+)
 
 // wrapPath breaks path after a "/" wherever it would pass w, so a file's name stays whole.
 func wrapPath(path string, w int) string {
