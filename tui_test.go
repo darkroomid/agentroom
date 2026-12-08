@@ -34,7 +34,7 @@ func newTUIHarness(t *testing.T) *tuiHarness {
 	h := &tuiHarness{harness: newHarness(t)}
 	h.harness.room.cfg.Frontend = "tui"
 	os.Mkdir(filepath.Join(h.harness.room.cfg.WorkspaceRoot, "other"), 0o755)
-	h.ui = newTUI(h.harness.room.cfg, h.harness.room.state, func() { h.stopped.Store(true) })
+	h.ui = newTUI(h.harness.room.cfg, h.harness.room.state, func() { h.stopped.Store(true) }, nil)
 	h.room = NewRoom(h.harness.room.cfg, h.harness.room.state, h.ui)
 	h.ui.in, h.ui.ctx = h.room.onInbound, context.Background()
 	h.m = newTUIModel(h.ui, h.ui.cfg)
@@ -652,7 +652,7 @@ func TestTUIStartsWithTheTranscript(t *testing.T) {
 	h.room.state.Append("proj", "@me", "earlier ask")
 	h.room.state.Append("proj", "product", "earlier _answer_")
 	h.room.state.SetActive("proj")
-	ui := newTUI(h.room.cfg, h.room.state, func() {})
+	ui := newTUI(h.room.cfg, h.room.state, func() {}, nil)
 	m := newTUIModel(ui, ui.cfg)
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
 	s := ansi.Strip(m.View())
@@ -665,7 +665,7 @@ func TestTUIStartsWithTheTranscript(t *testing.T) {
 // messages already rendered once.
 func BenchmarkTUIRedraw(b *testing.B) {
 	cfg := &Config{WorkspaceRoot: b.TempDir()}
-	ui := newTUI(cfg, LoadState(filepath.Join(b.TempDir(), "s.json")), func() {})
+	ui := newTUI(cfg, LoadState(filepath.Join(b.TempDir(), "s.json")), func() {}, nil)
 	for i := 0; i < 2000; i++ {
 		ui.add(&tuiMsg{from: "product", text: "Step **" + strings.Repeat("x", i%40) + "** done, see `plan.md`.", md: i%2 == 0,
 			buttons: [][]Button{{{Label: "Plan", Data: "run:-:plans"}}}})

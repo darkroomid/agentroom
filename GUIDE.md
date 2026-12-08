@@ -915,11 +915,36 @@ Noodle loops and review cards work the same way.
 
 1. Skip steps 2 and 3. You need no bots, tokens or group.
 2. In `config.yaml`, set `frontend: tui`.
-3. Start agentroom in a terminal at least 100 columns wide:
+3. Build agentroom, then start it in a terminal at least 100 columns wide:
 
    ```sh
-   go run . config.yaml
+   go build -o ~/.local/bin/agentroom . && agentroom config.yaml
    ```
+
+#### agentroom keeps running when the screen closes
+
+With `frontend: tui`, agentroom runs in the background and the screen attaches to it. The first
+`agentroom config.yaml` starts it, and the screen shows the room. Quitting the screen (q or
+Ctrl+C), closing the terminal or losing the SSH connection leaves agentroom running. Its agents
+finish their turns and post their replies. The next `agentroom config.yaml` shows them, below a
+`new` rule. Several terminals can attach at once and show the same room.
+
+| Command | What it does |
+|---|---|
+| `agentroom config.yaml` | Attaches a screen, and starts agentroom in the background first if it isn't running |
+| `agentroom stop config.yaml` | Stops agentroom. Running turns are killed. It returns once agentroom has exited |
+| `agentroom restart config.yaml` | Stops agentroom and starts the build you just made, in the background |
+| `agentroom serve config.yaml` | Runs agentroom in the foreground with no screen, for a systemd unit |
+
+agentroom in the background keeps the environment of the shell that started it, such as
+`CONFLUENCE_URL` or `CLAUDE_CONFIG_DIR`. After changing it, or after building a new agentroom,
+run `agentroom restart`. A screen from a different build than the agentroom it attaches to says
+so in its status line. agentroom writes its log to `agentroom.log` next to `state_file`, and
+screens attach at `agentroom.sock` there. Only your user can open the socket. A second agentroom
+for the same `state_file` refuses to start (`agentroom.lock`).
+
+To start agentroom at login instead, use the unit in 10.2 with
+`ExecStart=%h/agentroom/agentroom serve config.yaml`, then attach with `agentroom config.yaml`.
 
 The top line counts what needs a look, each in its rooms' colour: the agents at work in green,
 the rooms waiting on you in orange and the unread messages in blue. A count of 0 is left out,

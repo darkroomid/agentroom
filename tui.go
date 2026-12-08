@@ -8,6 +8,7 @@ import (
 	"hash/fnv"
 	"io"
 	"maps"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -36,7 +37,8 @@ type tui struct {
 	cfg   *Config
 	state *State
 	loops *Loops
-	stop  context.CancelFunc // ends agentroom: quitting the screen is quitting the process
+	stop  context.CancelFunc // ends agentroom
+	ln    net.Listener       // where screens attach
 	user  string             // the transcript's name for whoever sits at the terminal
 	ctx   context.Context
 	in    func(context.Context, Inbound)
@@ -93,12 +95,12 @@ type tuiMsg struct {
 	at      time.Time
 }
 
-func newTUI(cfg *Config, state *State, stop context.CancelFunc) *tui {
+func newTUI(cfg *Config, state *State, stop context.CancelFunc, ln net.Listener) *tui {
 	user := os.Getenv("USER")
 	if user == "" {
 		user = "you"
 	}
-	t := &tui{cfg: cfg, state: state, loops: NewLoops(cfg), stop: stop, user: "@" + user, ctx: context.Background(),
+	t := &tui{cfg: cfg, state: state, loops: NewLoops(cfg), stop: stop, ln: ln, user: "@" + user, ctx: context.Background(),
 		dirty: make(chan struct{}, 1), byID: map[int]*tuiMsg{}, turns: map[*tuiTurn]bool{}, open: state.ActiveProject()}
 	for _, e := range state.Transcript() {
 		if e.Project != "" {
@@ -134,16 +136,12 @@ func (t *tui) counts() map[string]int {
 	return n
 }
 
-// Run shows the screen until the person quits or ctx ends. Quitting stops agentroom.
+// Run serves the room to the screens that attach at ln until ctx ends, then waits for the
+// agent turns they started.
 func (t *tui) Run(ctx context.Context, in func(context.Context, Inbound)) {
 	t.ctx, t.in = ctx, in
-	p := tea.NewProgram(newTUIModel(t, t.cfg), tea.WithAltScreen(), tea.WithMouseCellMotion(), tea.WithContext(ctx))
-	if _, err := p.Run(); err != nil && ctx.Err() == nil {
-		fmt.Fprintln(os.Stderr, "agentroom:", err)
-	}
+	t.serve(ctx, t.ln)
 	t.stop()
-	fmt.Fprintln(os.Stderr, "agentroom: stopping; waiting for agent turns to end")
-	t.ins.Wait()
 }
 
 // osc52 writes to w the sequence that asks a terminal to put text on the system clipboard:
