@@ -15,7 +15,9 @@ type AgentConfig struct {
 	TokenEnv        string   `yaml:"token_env"`        // env var holding the bot token (Telegram)
 	Username        string   `yaml:"username"`         // bot @username, without @ (Telegram)
 	Command         string   `yaml:"command"`          // e.g. "pm" -> /pm
-	PromptFile      string   `yaml:"prompt_file"`      // role prompt appended to Claude's system prompt
+	Provider        string   `yaml:"provider"`         // what runs its turns: claude (default) or grok
+	Model           string   `yaml:"model"`            // the provider's model; "" is its default
+	PromptFile      string   `yaml:"prompt_file"`      // role prompt appended to the system prompt
 	AllowedTools    string   `yaml:"allowed_tools"`    // passed to claude --allowedTools
 	DisallowedTools string   `yaml:"disallowed_tools"` // passed to claude --disallowedTools (deny wins)
 	AddDirs         []string `yaml:"add_dirs"`         // extra folders outside the project (claude --add-dir)
@@ -23,6 +25,9 @@ type AgentConfig struct {
 	ID              int64    `yaml:"-"` // the bot's user ID, the token's "<bot id>:" prefix
 	ReadOnly        bool     `yaml:"-"` // a turn another agent started: ignore settings files' allow rules
 }
+
+// runsOn is the provider that runs the agent's turns.
+func (a *AgentConfig) runsOn() string { return cmp(a.Provider, "claude") }
 
 // Handle is how the chat @mentions the agent: its bot's username, else its name.
 func (a *AgentConfig) Handle() string {
@@ -42,6 +47,7 @@ type Config struct {
 	Listener       string  `yaml:"listener"`      // which agent's bot receives group messages; it answers commands
 	DefaultAgent   string  `yaml:"default_agent"` // who answers untargeted messages ("" = nobody)
 	ClaudeBin      string  `yaml:"claude_bin"`
+	GrokBin        string  `yaml:"grok_bin"`
 	TimeoutMin     int     `yaml:"timeout_minutes"`
 	// An agent's chat session that has grown past this many tokens is dropped after the turn,
 	// so the next one starts fresh instead of re-reading it all on every call. -1: never.
@@ -59,7 +65,7 @@ func LoadConfig(path string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	cfg := &Config{Frontend: "telegram", ClaudeBin: "claude", TimeoutMin: 20, SessionMaxTokens: 150_000, StateFile: "state.json",
+	cfg := &Config{Frontend: "telegram", ClaudeBin: "claude", GrokBin: "grok", TimeoutMin: 20, SessionMaxTokens: 150_000, StateFile: "state.json",
 		NoodleCmd: []string{"noodle", "start"}}
 	if err := yaml.Unmarshal(raw, cfg); err != nil {
 		return nil, err
@@ -109,6 +115,9 @@ func LoadConfig(path string) (*Config, error) {
 			a.Username = "" // a Telegram bot's; in the TUI an agent is @<its name>
 		}
 		a.Command = strings.ToLower(strings.TrimPrefix(a.Command, "/"))
+		if _, ok := providers[a.runsOn()]; !ok {
+			return nil, fmt.Errorf("agent %s: provider %q isn't one of %s", name, a.Provider, strings.Join(providerNames(), ", "))
+		}
 		if a.PromptFile != "" {
 			a.PromptFile = expandHome(a.PromptFile)
 			if !filepath.IsAbs(a.PromptFile) { // the config's folder, not wherever agentroom was started

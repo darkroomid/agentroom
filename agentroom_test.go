@@ -442,12 +442,12 @@ func TestClaudeTimeoutKillsItsToolProcesses(t *testing.T) {
 	defer cancel()
 
 	start := time.Now()
-	_, err := AskClaude(ctx, h.room.cfg, h.room.cfg.Agents["product"], h.project, "", "hi")
+	_, err := askClaude(ctx, h.room.cfg, Turn{Agent: h.room.cfg.Agents["product"], Project: h.project, Prompt: "hi"})
 	if err == nil {
 		t.Fatal("want an error from a timed-out run")
 	}
 	if took := time.Since(start); took > 8*time.Second {
-		t.Errorf("AskClaude returned after %v; a leftover child kept it waiting", took)
+		t.Errorf("askClaude returned after %v; a leftover child kept it waiting", took)
 	}
 	raw, _ := os.ReadFile(filepath.Join(h.bin, "child.pid"))
 	child, _ := strconv.Atoi(strings.TrimSpace(string(raw)))

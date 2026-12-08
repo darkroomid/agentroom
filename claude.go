@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,17 +8,11 @@ import (
 	"io/fs"
 	"log"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
-	"time"
 	"unicode/utf8"
 )
-
-// errSessionGone means the saved --resume session no longer exists in Claude Code.
-var errSessionGone = errors.New("saved Claude session no longer exists")
 
 type claudeResult struct {
 	Result    string `json:"result"`
@@ -72,27 +65,26 @@ func (c *Config) scope(project string) (scope, error) {
 			" Stay inside this folder; other projects in the workspace are off limits."}, nil
 }
 
-// AskClaude runs Claude Code headless as one agent, for a turn in project ("" for the workspace,
+// askClaude runs Claude Code headless as one agent, for a turn in project ("" for the workspace,
 // see scope). Sessions are kept per agent AND per room, so contexts never mix between repos.
-func AskClaude(ctx context.Context, cfg *Config, a *AgentConfig, project, sessionID, prompt string) (claudeResult, error) {
+func askClaude(ctx context.Context, cfg *Config, t Turn) (Reply, error) {
+	a, project, sessionID, prompt := t.Agent, t.Project, t.Session, t.Prompt
 	var out claudeResult
 	sc, err := cfg.scope(project)
 	if err != nil {
-		return out, err
+		return Reply{}, err
 	}
 	dir := sc.dir
-	rolePrompt, err := os.ReadFile(a.PromptFile)
+	system, err := sc.system(a)
 	if err != nil {
-		return out, fmt.Errorf("prompt file: %w", err)
+		return Reply{}, err
 	}
-
-	system := string(rolePrompt) + "\n\n" + sc.about
 	var readOnly []string
 	if a.ReadOnly {
 		account := accountDir(cfg, project)
 		settings, accountSafe, err := readOnlySettings(account, dir, a.AddDirs)
 		if err != nil {
-			return out, err
+			return Reply{}, err
 		}
 		// A safe account loads as the user source, with its skills, CLAUDE.md and rules.
 		// Otherwise no source loads, and agentroom passes on what it can of the account itself.
@@ -106,6 +98,9 @@ func AskClaude(ctx context.Context, cfg *Config, a *AgentConfig, project, sessio
 		readOnly = []string{"--setting-sources", sources, "--settings", settings}
 	}
 	args := []string{"-p", prompt, "--output-format", "json", "--append-system-prompt", system}
+	if a.Model != "" {
+		args = append(args, "--model", a.Model)
+	}
 	if a.AllowedTools != "" {
 		args = append(args, "--allowedTools", a.AllowedTools)
 	}
@@ -120,36 +115,20 @@ func AskClaude(ctx context.Context, cfg *Config, a *AgentConfig, project, sessio
 		args = append(args, "--resume", sessionID)
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, time.Duration(cfg.TimeoutMin)*time.Minute)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, cfg.ClaudeBin, args...)
-	cmd.Dir = dir
-	cmd.Env = append(append(os.Environ(), "AGENTROOM_AGENT="+a.Name), sc.env...)
-	if self, err := os.Executable(); err == nil { // Product files items with "agentroom backlog new"
-		cmd.Env = append(cmd.Env, "PATH="+filepath.Dir(self)+string(os.PathListSeparator)+os.Getenv("PATH"))
-	}
-	cmd.Env = append(cmd.Env, cfg.ClaudeEnv(project)...)
-	// Claude runs tools as child processes. On timeout or shutdown, kill the whole group:
-	// killing only claude leaves its children running and holding the output pipe open.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	cmd.WaitDelay = 5 * time.Second
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-
-	if err := cmd.Run(); err != nil {
-		if sessionID != "" && strings.Contains(stderr.String(), "No conversation found") {
-			return out, errSessionGone
+	stdout, stderr, ctxErr, err := runAgent(ctx, cfg, a, sc, cfg.ClaudeBin, args, cfg.ClaudeEnv(project))
+	if err != nil {
+		if sessionID != "" && strings.Contains(string(stderr), "No conversation found") {
+			return Reply{}, errSessionGone
 		}
-		return out, claudeFailure(ctx.Err(), cfg.TimeoutMin, accountDir(cfg, project), err, stdout.Bytes(), stderr.Bytes())
+		return Reply{}, claudeFailure(ctxErr, cfg.TimeoutMin, accountDir(cfg, project), err, stdout, stderr)
 	}
-	if err := json.Unmarshal(stdout.Bytes(), &out); err != nil {
-		return out, fmt.Errorf("Claude's answer couldn't be read (%v): %s", err, tail(stdout.String(), 300))
+	if err := json.Unmarshal(stdout, &out); err != nil {
+		return Reply{}, fmt.Errorf("Claude's answer couldn't be read (%v): %s", err, tail(string(stdout), 300))
 	}
 	if out.IsError {
-		return out, claudeFailure(nil, cfg.TimeoutMin, accountDir(cfg, project), nil, stdout.Bytes(), stderr.Bytes())
+		return Reply{}, claudeFailure(nil, cfg.TimeoutMin, accountDir(cfg, project), nil, stdout, stderr)
 	}
-	return out, nil
+	return Reply{Text: out.Result, Session: out.SessionID, Context: out.contextTokens()}, nil
 }
 
 // readOnlySettings is the --settings JSON of a read-only turn, and whether the account's

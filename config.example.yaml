@@ -13,6 +13,7 @@ timeout_minutes: 20
 # one costs on each message. -1 keeps sessions forever.
 session_max_tokens: 150000
 # claude_bin: /home/you/.local/bin/claude   # if `claude` isn't on PATH
+# grok_bin: /home/you/.local/bin/grok       # for agents with provider: grok (GUIDE 8.6)
 
 # Which Claude account (Claude Code config folder) each project uses, for its chat agents and
 # its Noodle loop. Leave both out to use agentroom's own CLAUDE_CONFIG_DIR.
