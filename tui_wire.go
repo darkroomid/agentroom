@@ -22,12 +22,12 @@ type tuiFrame struct {
 // snapshot's Ack is the last one it took in.
 type tuiOp struct {
 	Seq  int    `json:"seq"`
-	Op   string `json:"op"` // say, tap, answer, hush, show, look, close, menu, notice or stop
+	Op   string `json:"op"` // say, tap, answer, hush, show, look, close, remove, menu, notice or stop
 	Pane string `json:"pane,omitempty"`
 	Text string `json:"text,omitempty"`
 	Data string `json:"data,omitempty"`
 	To   int    `json:"to,omitempty"` // say: the message it replies to
-	ID   int    `json:"id,omitempty"` // tap: the message tapped
+	ID   int    `json:"id,omitempty"` // tap, remove: the message
 	N    int    `json:"n,omitempty"`  // look: how many messages from others pane holds
 }
 
@@ -48,6 +48,8 @@ func (op tuiOp) apply(core tuiCore, stop func()) {
 		core.look(op.Pane, op.N)
 	case "close":
 		core.closePanel()
+	case "remove":
+		core.remove(op.ID)
 	case "menu":
 		core.menu()
 	case "notice":

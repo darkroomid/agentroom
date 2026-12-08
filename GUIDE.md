@@ -1000,7 +1000,16 @@ and Ctrl+Enter as a plain Enter, which sends, so have the terminal send Alt+Ente
 The terminal UI under Troubleshooting). Ctrl+J and Alt+Enter start a new line in any terminal.
 A pasted text keeps its lines.
 
-Click a message to reply to it, as in Telegram. The input line opens with
+Each bubble's bottom border ends in three icons, `↩  📋  ✕`. A click on the rest of a message
+does nothing, so selecting its text never starts a reply.
+
+- **↩** replies to the message, as in Telegram (below).
+- **📋** copies all its text as it was sent, Markdown and all, as a right-click does.
+- **✕** deletes it. It asks `Delete engineer's message? y/n` on the status line. y takes the message out of
+  the room and out of the transcript, so a restart doesn't bring it back and no agent reads it
+  again. An agent that already read it still has it in its Claude session.
+
+Click ↩ under a message to reply to it. The input line opens with
 `↩ engineer: <its first line>` in its top border. Enter sends the reply, and Esc drops the
 reply but keeps what you wrote. A reply to an agent's message goes to that agent (see Replies
 and handoffs). Your bubble starts with the line it replies to. The mouse wheel scrolls the

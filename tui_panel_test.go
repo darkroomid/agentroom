@@ -263,9 +263,9 @@ func TestTUIOnANarrowScreenThePanelSitsOverTheRoom(t *testing.T) {
 		t.Errorf("the message shows at row %d, above the room's box at %d:\n%s", y, room, h.screen())
 	}
 	h.press(escape)
-	h.clickOn(t, "hello under the panel")
+	h.act(t, "hello under the panel", "reply")
 	if s := h.screen(); !strings.Contains(s, "↩ "+h.ui.user+": hello under the panel") {
-		t.Errorf("a click on the message didn't reply to it:\n%s", s)
+		t.Errorf("reply under the message didn't reply to it:\n%s", s)
 	}
 	if title, _ := h.panel(); title != "projects" {
 		t.Errorf("the panel closed: %q", title)

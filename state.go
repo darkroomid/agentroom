@@ -18,6 +18,7 @@ type Entry struct {
 	Project string    `json:"project"` // the room it was said in (Chat.Key)
 	Author  string    `json:"author"`  // "@alice" or "product"
 	Text    string    `json:"text"`
+	Deleted bool      `json:"deleted,omitempty"` // taken out of the room: nobody reads it again
 }
 
 // State keeps the active project, per-(agent,room) Claude sessions, the groups, the project each
@@ -99,7 +100,7 @@ func (s *State) Pending(agent, room string) (string, int) {
 	}
 	out := ""
 	for _, e := range s.Log[start:] {
-		if e.Project == room {
+		if e.Project == room && !e.Deleted {
 			out += fmt.Sprintf("[%s] %s: %s\n", e.At.Format("15:04"), e.Author, e.Text)
 		}
 	}
@@ -114,7 +115,7 @@ func (s *State) Seen(agent, room string, n int) string {
 	end := min(s.LastSeen[key(agent, room)]-s.Offset, len(s.Log))
 	var lines []string
 	for i := end - 1; i >= 0 && len(lines) < n; i-- {
-		if e := s.Log[i]; e.Project == room {
+		if e := s.Log[i]; e.Project == room && !e.Deleted {
 			lines = append(lines, fmt.Sprintf("[%s] %s: %s\n", e.At.Format("Jan 2 15:04"), e.Author, e.Text))
 		}
 	}
@@ -165,5 +166,21 @@ func (s *State) save() {
 func (s *State) Transcript() []Entry {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return append([]Entry(nil), s.Log...)
+	return slices.DeleteFunc(slices.Clone(s.Log), func(e Entry) bool { return e.Deleted })
+}
+
+// Delete marks deleted the newest entry author wrote in room whose text is, by match, the
+// message being deleted. The entry stays in place, so the positions agents have read up to
+// still count the same entries. It reports whether there was one.
+func (s *State) Delete(room, author string, match func(text string) bool) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := len(s.Log) - 1; i >= 0; i-- {
+		if e := &s.Log[i]; e.Project == room && e.Author == author && !e.Deleted && match(e.Text) {
+			e.Deleted = true
+			s.save()
+			return true
+		}
+	}
+	return false
 }
