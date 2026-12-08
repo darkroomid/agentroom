@@ -21,7 +21,7 @@ var ctrlY = tea.KeyMsg{Type: tea.KeyCtrlY}
 // copies makes the clipboard a list: the text of each copy, in order.
 func (h *tuiHarness) copies() *[]string {
 	var sent []string
-	h.ui.copy = func(text string) error { sent = append(sent, text); return nil }
+	h.m.copy = func(text string) error { sent = append(sent, text); return nil }
 	return &sent
 }
 
@@ -272,7 +272,7 @@ func TestTUICtrlYCopiesNothing(t *testing.T) {
 func TestTUIACopyThatFailsShowsTheError(t *testing.T) {
 	h := newTUIHarness(t)
 	h.postShipIt(t)
-	h.ui.copy = func(string) error { return errors.New("write /dev/stdout: broken pipe") }
+	h.m.copy = func(string) error { return errors.New("write /dev/stdout: broken pipe") }
 	h.pressOn(t, "Ship it", tea.MouseButtonRight)
 	if got := h.status(); !strings.HasPrefix(got, "❌") || !strings.Contains(got, "broken pipe") {
 		t.Errorf("the status line after a failed copy: %q", got)
