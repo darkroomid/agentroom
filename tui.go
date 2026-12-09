@@ -463,6 +463,7 @@ func (t *tui) Menu(ctx context.Context, replyTo int) {
 		"message to copy all of it.\n\n" +
 		"The panel, where t, p, a, w, c, m and ? show what they list:\n" +
 		"x            close it, from the room list or a room\n" +
+		"Enter        writes once it is closed\n" +
 		"↑ ↓ or j k   scroll it, from a room\n" +
 		"Tab          choose its buttons; close it for the room's\n" +
 		"In a list (t, p): ↑ ↓ choose, Enter opens, Esc back\n\n" +
@@ -902,6 +903,18 @@ func (m *tuiModel) key(k tea.KeyMsg) (tea.Cmd, bool) {
 	if m.mode != typing {
 		return m.act(s), true
 	}
+	if m.snap.panel.id != 0 { // the line stays put while the panel is open
+		switch s {
+		case "esc":
+			m.stopWriting()
+		case "x":
+			m.stopWriting()
+			return m.act("x"), true
+		default:
+			m.core.answer("Press x to close the panel first.")
+		}
+		return nil, true
+	}
 	if at, handles, _ := m.mention(); len(handles) > 0 {
 		switch s {
 		case "enter":
@@ -1120,6 +1133,10 @@ func (m *tuiModel) click(x, y int) tea.Cmd {
 	}
 	switch {
 	case cellAt(line, replyIcon, m.listW(), x):
+		if m.snap.panel.id != 0 {
+			m.core.answer("Press x to close the panel first.")
+			return nil
+		}
 		m.reply = id
 		if m.mode != typing {
 			return m.write("")
@@ -1447,8 +1464,13 @@ func (m *tuiModel) mentionList(handles []string, first int) string {
 	return strings.Join(parts, "  ")
 }
 
-// write moves to the input line, starting it with text unless text is "".
+// write moves to the input line, starting it with text unless text is "". The panel has the
+// keys while it is open, so the line stays closed and the status line says to press x.
 func (m *tuiModel) write(text string) tea.Cmd {
+	if m.snap.panel.id != 0 {
+		m.core.answer("Press x to close the panel first.")
+		return nil
+	}
 	if text != "" {
 		m.input.SetValue(text)
 		m.input.CursorEnd()
@@ -1461,7 +1483,11 @@ func (m *tuiModel) write(text string) tea.Cmd {
 func (m *tuiModel) ask(p tuiPrompt) tea.Cmd {
 	m.prompt, m.pick = p, 0
 	m.input.Reset()
-	return m.write("")
+	cmd := m.write("")
+	if m.mode != typing {
+		m.prompt = tuiPrompt{} // the panel refused the line, so the question goes with it
+	}
+	return cmd
 }
 
 // inGroup reports whether the open room is a group. Elsewhere it says what the key is for.
@@ -2600,6 +2626,7 @@ func (m *tuiModel) keys() []tuiKey {
 			keys = []tuiKey{{"y", "copy", 0}, {"esc", "unselect", 0}, {"enter", "type", 0}}
 		}
 		if panel.id != 0 {
+			keys = slices.DeleteFunc(keys, func(k tuiKey) bool { return k.key == "enter" })
 			keys = append(keys, tuiKey{"x", "close panel", 0})
 		}
 		if (panel.id != 0 && len(panelRows(panel)) > 0) || (panel.id == 0 && len(m.withButtons()) > 0) {

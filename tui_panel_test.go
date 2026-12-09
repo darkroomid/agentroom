@@ -182,6 +182,7 @@ func TestTUIApprovingAPlanInThePanel(t *testing.T) {
 		t.Errorf("the transcript: %+v", e)
 	}
 
+	h.press(letter('x'))
 	h.typeLine("/plans 2")
 	h.waitPanel(t, "plan #2", "Approve to let Noodle build it.")
 	h.press(escape, tab, arrow(tea.KeyDown), arrow(tea.KeyRight), enter) // past the plan to open
@@ -206,7 +207,7 @@ func TestTUIXClosesThePanel(t *testing.T) {
 	}
 	h.press(enter, letter('a'))
 	h.waitPanel(t, "projects", "Projects in")
-	if s := h.screen(); !strings.Contains(s, "enter type • esc back • x close panel") {
+	if s := h.screen(); strings.Contains(s, "enter type") || !strings.Contains(s, "esc back • x close panel") {
 		t.Errorf("a room's keys with the panel open:\n%s", s)
 	}
 	h.m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
@@ -235,25 +236,64 @@ func TestTUIXClosesThePanel(t *testing.T) {
 	}
 	h.press(letter('a'))
 	h.waitPanel(t, "projects", "Projects in")
-	h.press(enter, letter('x'))
-	if title, _ := h.panel(); title != "projects" || h.m.input.Value() != "x" {
-		t.Errorf("x while writing: the panel is %q, the line holds %q", title, h.m.input.Value())
+	h.press(enter, letter('z'))
+	if title, _ := h.panel(); title != "projects" || h.m.input.Value() != "" || h.m.mode == typing {
+		t.Errorf("enter with the panel open: panel %q, line %q, mode %v", title, h.m.input.Value(), h.m.mode)
 	}
+	if got := h.notice(); got != "Press x to close the panel first." {
+		t.Errorf("enter with the panel open said %q", got)
+	}
+	h.press(letter('x'))
+	if title, _ := h.panel(); title != "" {
+		t.Fatalf("x left the panel %q", title)
+	}
+	h.press(enter, letter('x'))
+	if h.m.input.Value() != "x" {
+		t.Errorf("x while writing, the panel closed: the line holds %q", h.m.input.Value())
+	}
+}
+
+// The input line stays closed while the panel is open, beside the room and over it.
+// Enter and a letter leave it empty, and the status line says to press x. After x, Enter writes.
+func TestTUITheInputLineStaysClosedWhileThePanelIsOpen(t *testing.T) {
+	h := newTUIHarness(t)
+	h.goTo(t, "proj")
+	h.press(enter)
+	for _, size := range [][2]int{{120, 40}, {160, 40}} {
+		h.m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+		h.press(letter('a'))
+		h.waitPanel(t, "projects", "Projects in")
+		h.press(enter, letter('z'))
+		if v, focused := h.m.input.Value(), h.m.input.Focused(); v != "" || focused || strings.Contains(h.screen(), "z") {
+			t.Fatalf("%v: the line holds %q, focused %v:\n%s", size, v, focused, h.screen())
+		}
+		if got := h.notice(); got != "Press x to close the panel first." {
+			t.Errorf("%v: enter said %q", size, got)
+		}
+		if title, _ := h.panel(); title != "projects" {
+			t.Fatalf("%v: the panel is %q", size, title)
+		}
+		h.press(letter('x'))
+	}
+	h.press(enter)
+	h.write("typed after close")
+	h.press(enter)
+	h.waitFor(t, "typed after close")
 }
 
 // On a wide screen the panel sits beside the room's box; on a narrow one it takes its place
 // until x closes it.
-// On a narrow terminal the panel sits over the room, so the room's messages stay in sight: a
-// message typed while it's open shows under it, and a click on that message replies to it.
+// On a narrow terminal the panel sits over the room, so a message sent before it opened stays
+// in sight. ↩ under that message does not start a reply while the panel is open.
 func TestTUIOnANarrowScreenThePanelSitsOverTheRoom(t *testing.T) {
 	h := newTUIHarness(t)
 	h.goTo(t, "proj")
-	h.press(enter, letter('a'))
-	h.waitPanel(t, "projects", "Projects in")
-	h.press(enter)
+	h.press(enter, enter)
 	h.write("hello under the panel")
 	h.press(enter)
 	h.waitFor(t, "hello under the panel")
+	h.press(escape, letter('a'))
+	h.waitPanel(t, "projects", "Projects in")
 	lines := strings.Split(h.screen(), "\n")
 	_, room := h.find(t, "╭ proj ")
 	if column(lines[1], "╭ projects ─ x close") != h.m.listW() || room <= 1 || column(lines[room], "╭ proj ") != h.m.listW() {
@@ -262,10 +302,12 @@ func TestTUIOnANarrowScreenThePanelSitsOverTheRoom(t *testing.T) {
 	if _, y := h.find(t, "hello under the panel"); y <= room {
 		t.Errorf("the message shows at row %d, above the room's box at %d:\n%s", y, room, h.screen())
 	}
-	h.press(escape)
 	h.act(t, "hello under the panel", "reply")
-	if s := h.screen(); !strings.Contains(s, "↩ "+h.ui.user+": hello under the panel") {
-		t.Errorf("reply under the message didn't reply to it:\n%s", s)
+	if s := h.screen(); strings.Contains(s, "↩ "+h.ui.user+": hello under the panel") || h.m.input.Focused() {
+		t.Errorf("reply under the panel started writing:\n%s", s)
+	}
+	if got := h.notice(); got != "Press x to close the panel first." {
+		t.Errorf("reply under the panel said %q", got)
 	}
 	if title, _ := h.panel(); title != "projects" {
 		t.Errorf("the panel closed: %q", title)

@@ -267,7 +267,7 @@ func TestTUITabThenRightThenEnterTapsTheSecondButton(t *testing.T) {
 	h.press(escape, letter('1'), letter('2'))
 	h.press(tab, arrow(tea.KeyRight), enter)
 	h.waitFor(t, "This chat works in proj now")
-	if s := h.screen(); strings.Contains(s, "works in other") || !strings.Contains(s, "enter type • esc back") {
+	if s := h.screen(); strings.Contains(s, "works in other") || strings.Contains(s, "←/→ choose") || !strings.Contains(s, "esc back • x close panel") {
 		t.Errorf("a digit tapped, or the tap didn't go back to the room:\n%s", s)
 	}
 }
@@ -326,7 +326,7 @@ func TestTUIEscLeavesTheButtonsWithoutTapping(t *testing.T) {
 	}
 	h.press(escape)
 	time.Sleep(200 * time.Millisecond)
-	if s := h.screen(); strings.Contains(s, "works in other") || !strings.Contains(s, "enter type • esc back") {
+	if s := h.screen(); strings.Contains(s, "works in other") || strings.Contains(s, "←/→ choose") || !strings.Contains(s, "esc back • x close panel") {
 		t.Errorf("Esc tapped, or didn't go back to the room:\n%s", s)
 	}
 }

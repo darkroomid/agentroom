@@ -1110,8 +1110,9 @@ border names what it shows, such as `todos · kebun`, `plans · workspace`, `pla
 
 From 140 columns, the panel sits to the right of the room's box and takes 40% of the space
 right of the room list. On a narrower terminal, the panel sits over the room's box, as tall
-as what it shows and at most half the height, and the room keeps the rest: you can still read
-and write in the room, and click its messages. x closes the panel, from the room list or from a room. Esc still goes back one
+as what it shows and at most half the height, and the room keeps the rest, so you can still read
+it. The input line stays closed while the panel is open. Enter, `/`, and a reply say to press x
+first. x closes the panel, from the room list or from a room. Esc still goes back one
 step, and the panel stays open.
 
 While the panel is open, ↑ ↓, j k, PgUp and PgDn scroll it, and Tab chooses its buttons. The
@@ -1126,7 +1127,7 @@ the rule while it waits for approval. Enter on a document opens its file in your
 `$VISUAL`, else `$EDITOR`, else nvim, vim or vi. agentroom steps aside while it runs and comes
 back to the same list when you quit it. ↓ past the documents reaches the buttons. Esc goes back to
 the list you came from, its item still chosen; from the first list it gives the keys back to the
-room, so Enter writes again. A click on a line opens it too.
+room. x closes the panel, and then Enter writes. A click on a line opens it too.
 
 A tap's outcome stays in the room as history. Approve posts `✅ Plan #3 approved by …`, and
 Change posts `✏️ … wants changes to plan #3` into the project's room and its transcript, as in
@@ -1191,7 +1192,8 @@ newest 500 messages.
 
 The screen starts in the room list, where single keys act on the rooms. ↑ and ↓ show each
 room as you pass it. Enter goes into the open room, and there single keys act in that room.
-In a room, Enter takes you to the input line and Tab takes you to the room's buttons. Esc
+In a room, Enter takes you to the input line and Tab takes you to the room's buttons. While the
+panel is open, Enter stays in the room and the status line says to press x first. Esc
 goes back one step.
 
 The box that has the keys is pink. In the room list, the open room's row is reversed. In a
@@ -1215,7 +1217,7 @@ the input says `Press Enter to go into the room first.`
 
 | Key in a room | Does |
 |---|---|
-| Enter | Write in the room |
+| Enter | Write in the room. With the panel open, the status line says to press x first |
 | t, p, a, w, c | Show `/todos`, `/plans`, `/projects`, `/where` or `/prd` in the panel |
 | b | Ask whether to start or stop Noodle for the room's project. y does it |
 | Tab | Choose a button. With the panel open, it highlights the panel's first button. Otherwise it highlights the first button of the newest message with buttons. With none, the line above the input says so |
