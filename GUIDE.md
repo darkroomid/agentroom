@@ -702,6 +702,37 @@ Keep new roles as advisors with read-only tools, and send real work through Prod
 Noodle backlog. A chat role that edits the repo works alongside Noodle's worktrees with nothing
 coordinating the two. Approve/Reject replies always come from the `qa` role.
 
+### 8.6 An agent on Grok
+
+An agent runs on Claude Code unless it names another provider. `provider: grok` runs its turns
+with xAI's Grok CLI (`grok`), in the same rooms, with the same chat and the same project folder:
+
+```yaml
+  engineer:
+    provider: grok
+    model: grok-4.6                      # optional; any agent's model, Claude's too
+    prompt_file: prompts/engineer.md
+    allowed_tools: "Read,Grep,Bash(git log:*)"
+```
+
+1. Install `grok` and sign in, with `grok login` or `XAI_API_KEY` in agentroom's environment.
+   If `grok` isn't on agentroom's PATH, set `grok_bin:` at the top of `config.yaml`.
+2. Restart agentroom. A typo in `provider:` stops it at startup and names the agent.
+
+What differs from Claude:
+- `allowed_tools` and `disallowed_tools` become Grok's `--allow` and `--deny` rules. Grok has
+  rules only for `Bash`, `Edit`, `Write`, `Read`, `Grep` and `WebFetch`, so the other tools in
+  the list are left out. `Bash(git log:*)` becomes `Bash(git log*)`.
+- A turn another agent started gets only Grok's `read_file`, `grep` and `list_dir`, so it can't
+  run commands, read-only ones included.
+- The skills in `skills/` load only in Claude Code, so a Grok agent can't follow the tech-spec,
+  qa or execute workflows. Keep those roles on Claude.
+- The project's `CLAUDE.md` files and the agent's `add_dirs` go into Grok's system prompt.
+- Each agent keeps one session per room per provider. After you switch an agent's provider, its
+  next turn starts a new session from the room's recent messages.
+- Noodle builds stay on the provider in each project's `.noodle.toml`, which offers only
+  `claude` and `codex`.
+
 ---
 
 ## 9. Agent permissions
@@ -907,6 +938,21 @@ Check the account before starting: `CLAUDE_CONFIG_DIR=… claude auth status` sh
 Noodle loops keep running across agentroom restarts with the account they started with. After
 switching a project's account, `/noodle stop` and `/noodle start` it. Chat sessions belong to
 an account, so each agent starts a fresh session there on its next message.
+
+**Noodle on Codex.** A project's `.noodle.toml` picks the provider of Noodle's stages:
+`[routing.defaults] provider = "codex"`, and a stage's `with` overrides it. agentroom only reads
+that file and never writes it. `/noodle start` names the provider and account the loop runs on
+(Claude when the file names none), and refuses to start if the file doesn't parse. Codex reads
+its login from `CODEX_HOME` (default `~/.codex`), picked like Claude's account:
+
+```yaml
+codex_home: ~/.codex-personal              # every project not listed below
+project_codex_home:
+  s3gate: ~/.codex-work
+```
+
+The loop gets both accounts, so a stage routed with `with` to the other provider still runs on
+the project's account.
 
 ### 10.4 In the terminal instead of Telegram
 

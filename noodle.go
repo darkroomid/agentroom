@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +15,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/BurntSushi/toml"
 )
 
 // Loops runs one Noodle loop per project. A loop lives in its own process group and is
@@ -71,7 +74,8 @@ func (l *Loops) Start(project string) (string, error) {
 	if self, err := os.Executable(); err == nil { // the backlog adapters run this agentroom
 		cmd.Env = append(cmd.Env, "AGENTROOM_BIN="+self)
 	}
-	cmd.Env = append(cmd.Env, l.cfg.ClaudeEnv(project)...) // Noodle passes it on to its agents
+	// Noodle passes them on to its agents. Both go: a stage's `with` can pick either provider.
+	cmd.Env = append(append(cmd.Env, l.cfg.ClaudeEnv(project)...), l.cfg.CodexEnv(project)...)
 	cmd.Stdout, cmd.Stderr = logf, logf
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // so Stop also stops its agents
 	if err := cmd.Start(); err != nil {
@@ -240,4 +244,45 @@ func writeFileAtomic(path string, data []byte) error {
 		return err
 	}
 	return os.Rename(tmp, path)
+}
+
+// noodleProvider is the provider the project's .noodle.toml routes Noodle's stages to by
+// default: [routing.defaults] provider, or Claude, Noodle's own default, when it names none.
+// agentroom only reads the file; it stays the one place Noodle's provider is set.
+func (r *Room) noodleProvider(project string) (string, error) {
+	dir, err := r.cfg.ProjectDir(project)
+	if err != nil {
+		return "", err
+	}
+	var conf struct {
+		Routing struct {
+			Defaults struct {
+				Provider string `toml:"provider"`
+			} `toml:"defaults"`
+		} `toml:"routing"`
+	}
+	path := filepath.Join(dir, ".noodle.toml")
+	if _, err := toml.DecodeFile(path, &conf); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", fmt.Errorf("%s: %v", path, err)
+	}
+	return cmp(conf.Routing.Defaults.Provider, "claude"), nil
+}
+
+// noodleAccount says which provider and account the project's loop runs its stages on.
+func (r *Room) noodleAccount(project, provider string) string {
+	var env []string
+	switch provider {
+	case "claude":
+		env = r.cfg.ClaudeEnv(project)
+	case "codex":
+		env = r.cfg.CodexEnv(project)
+	default:
+		return provider + ", with its own account"
+	}
+	name := map[string]string{"claude": "Claude", "codex": "Codex"}[provider]
+	if env == nil {
+		return "agentroom's default " + name + " account"
+	}
+	_, dir, _ := strings.Cut(env[0], "=")
+	return name + " account " + dir
 }

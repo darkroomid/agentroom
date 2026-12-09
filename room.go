@@ -453,16 +453,17 @@ func (r *Room) noodleCmd(ctx context.Context, ans answer, arg string, replyTo in
 	}
 	switch action {
 	case "start":
+		provider, err := r.noodleProvider(name)
+		if err != nil {
+			ans.say(ctx, "❌ "+err.Error(), replyTo)
+			return
+		}
 		logPath, err := r.loops.Start(name)
 		if err != nil {
 			ans.say(ctx, "❌ "+err.Error(), replyTo)
 			return
 		}
-		account := "agentroom's default Claude account"
-		if env := r.cfg.ClaudeEnv(name); env != nil {
-			account = strings.TrimPrefix(env[0], "CLAUDE_CONFIG_DIR=")
-		}
-		ans.say(ctx, "🍜 Noodle started for "+name+" on "+account+". Log: "+logPath, replyTo)
+		ans.say(ctx, "🍜 Noodle started for "+name+" on "+r.noodleAccount(name, provider)+". Log: "+logPath, replyTo)
 	case "stop":
 		if err := r.loops.Stop(name); err != nil {
 			ans.say(ctx, "❌ "+err.Error(), replyTo)
@@ -585,7 +586,6 @@ func (r *Room) runAgent(ctx context.Context, agent string, chat Chat, replyTo in
 		instruction += "\nTo ask a teammate agent something, @mention it: " + strings.Join(mates, ", ") + "."
 	}
 	if by.agent != "" {
-		a = a.readOnly()
 		instruction = "The " + by.agent + " agent (not a human) addressed you. This turn is read-only: " +
 			"answer, explain, check status or run read-only checks, but change nothing (no edits, commits, " +
 			"branch deletes, settings changes or killing processes). If the request needs a change, say a " +
@@ -603,15 +603,17 @@ func (r *Room) runAgent(ctx context.Context, agent string, chat Chat, replyTo in
 			"(context only, don't act on them again):\n\n" + seen + "\n" + prompt
 	}
 
-	session := r.state.Session(agent, room)
+	ask := providers[a.runsOn()]
+	session := sessionOf(r.state.Session(agent, room), a.runsOn()) // another provider's can't resume
 	if session == "" {
 		prompt = fresh
 	}
-	res, err := AskClaude(ctx, r.cfg, a, project, session, prompt)
+	readOnly := by.agent != ""
+	res, err := ask(ctx, r.cfg, Turn{Agent: a, Project: project, Session: session, Prompt: prompt, ReadOnly: readOnly})
 	if errors.Is(err, errSessionGone) {
 		log.Printf("%s@%s: saved session is gone, starting a fresh one", agent, room)
 		r.state.SetSession(agent, room, "")
-		res, err = AskClaude(ctx, r.cfg, a, project, "", fresh)
+		res, err = ask(ctx, r.cfg, Turn{Agent: a, Project: project, Prompt: fresh, ReadOnly: readOnly})
 	}
 	if err != nil {
 		log.Printf("%s@%s: %v", agent, room, err)
@@ -619,24 +621,24 @@ func (r *Room) runAgent(ctx context.Context, agent string, chat Chat, replyTo in
 		return
 	}
 	r.state.MarkSeen(agent, room, upto)
-	next := res.SessionID
-	if size := res.contextTokens(); r.cfg.SessionMaxTokens > 0 && size > r.cfg.SessionMaxTokens {
+	next := res.Session
+	if r.cfg.SessionMaxTokens > 0 && res.Context > r.cfg.SessionMaxTokens {
 		next = ""
-		log.Printf("%s@%s: session %s reached %d tokens; the next turn starts fresh", agent, room, res.SessionID, size)
+		log.Printf("%s@%s: session %s reached %d tokens; the next turn starts fresh", agent, room, res.Session, res.Context)
 	}
-	r.state.SetSession(agent, room, next)
-	post, err := r.Post(ctx, agent, room, res.Result, nil, replyTo)
+	r.state.SetSession(agent, room, savedSession(a.runsOn(), next))
+	post, err := r.Post(ctx, agent, room, res.Text, nil, replyTo)
 	if next == "" && err == nil {
 		r.Send(ctx, agent, fmt.Sprintf("🧹 [%s] My session reached %dk tokens, and every call re-reads it, so my next turn "+
-			"starts fresh, from the group's recent messages. (session_max_tokens)", place, res.contextTokens()/1000), nil, post)
+			"starts fresh, from the group's recent messages. (session_max_tokens)", place, res.Context/1000), nil, post)
 	}
 	if err != nil {
 		// The answer exists only here. Hand it to the outbox, which retries delivery and then hands off.
-		if err := queueOutbox(r.cfg, room, OutboxMessage{Agent: agent, Text: res.Result, Hops: by.hops}); err != nil {
+		if err := queueOutbox(r.cfg, room, OutboxMessage{Agent: agent, Text: res.Text, Hops: by.hops}); err != nil {
 			log.Printf("%s@%s: reply lost: %v", agent, room, err)
 		}
 	} else {
-		r.handOff(ctx, agent, chat, res.Result, by, post)
+		r.handOff(ctx, agent, chat, res.Text, by, post)
 	}
 	r.announcePlans(ctx) // the run may have written a plan that needs approval
 }

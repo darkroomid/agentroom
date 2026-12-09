@@ -4,7 +4,6 @@ import (
 	"context"
 	"log"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 )
@@ -82,48 +81,4 @@ func (r *Room) handOff(ctx context.Context, from string, chat Chat, text string,
 			}()
 		}
 	}
-}
-
-// readOnlyTools are the tools a turn another agent started may keep. WebSearch is on it: it
-// changes nothing. WebFetch isn't: it could send data out in a URL that agent's message wrote.
-var readOnlyTools = []string{"Read", "Grep", "Glob", "Skill", "WebSearch",
-	"Bash(git log", "Bash(git diff", "Bash(git show", "Bash(git status",
-	"Bash(noodle status", "Bash(noodle worktree list", "Bash(go test", "Bash(go vet"}
-
-// readOnly is the agent's config for a turn another agent started. It keeps only the
-// allowed tools that can't change anything, so an entry it doesn't know is dropped, denies
-// edits outright, and marks the turn so Claude Code skips settings files and the allow rules in them.
-func (a AgentConfig) readOnly() *AgentConfig {
-	var keep []string
-	for _, t := range strings.Split(a.AllowedTools, ",") {
-		t = strings.TrimSpace(t)
-		if isReadOnly(t) {
-			keep = append(keep, t)
-		}
-	}
-	a.AllowedTools = strings.Join(keep, ",")
-	deny := "Edit,Write,NotebookEdit"
-	if a.DisallowedTools != "" {
-		deny = a.DisallowedTools + "," + deny
-	}
-	a.DisallowedTools = deny
-	a.ReadOnly = true
-	return &a
-}
-
-// isReadOnly matches "Read" exactly, and "Bash(git log" only as a whole command:
-// "Bash(git log:*)" matches, "Bash(git logs:*)" doesn't.
-func isReadOnly(tool string) bool {
-	for _, ro := range readOnlyTools {
-		if !strings.HasPrefix(ro, "Bash(") {
-			if tool == ro {
-				return true
-			}
-			continue
-		}
-		if strings.HasPrefix(tool, ro) && len(tool) > len(ro) && strings.ContainsRune(": )", rune(tool[len(ro)])) {
-			return true
-		}
-	}
-	return false
 }

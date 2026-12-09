@@ -9,6 +9,7 @@ require (
 
 require (
 	github.com/AlexanderGrooff/mermaid-ascii v0.0.0-20261202200432-2e253801dafe
+	github.com/BurntSushi/toml v1.5.0
 	github.com/alecthomas/chroma/v2 v2.20.0
 	github.com/charmbracelet/bubbles v1.0.1
 	github.com/charmbracelet/bubbletea v1.3.11

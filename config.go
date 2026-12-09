@@ -15,14 +15,18 @@ type AgentConfig struct {
 	TokenEnv        string   `yaml:"token_env"`        // env var holding the bot token (Telegram)
 	Username        string   `yaml:"username"`         // bot @username, without @ (Telegram)
 	Command         string   `yaml:"command"`          // e.g. "pm" -> /pm
-	PromptFile      string   `yaml:"prompt_file"`      // role prompt appended to Claude's system prompt
+	Provider        string   `yaml:"provider"`         // what runs its turns: claude (default) or grok
+	Model           string   `yaml:"model"`            // the provider's model; "" is its default
+	PromptFile      string   `yaml:"prompt_file"`      // role prompt appended to the system prompt
 	AllowedTools    string   `yaml:"allowed_tools"`    // passed to claude --allowedTools
 	DisallowedTools string   `yaml:"disallowed_tools"` // passed to claude --disallowedTools (deny wins)
 	AddDirs         []string `yaml:"add_dirs"`         // extra folders outside the project (claude --add-dir)
 	Token           string   `yaml:"-"`
 	ID              int64    `yaml:"-"` // the bot's user ID, the token's "<bot id>:" prefix
-	ReadOnly        bool     `yaml:"-"` // a turn another agent started: ignore settings files' allow rules
 }
+
+// runsOn is the provider that runs the agent's turns.
+func (a *AgentConfig) runsOn() string { return cmp(a.Provider, "claude") }
 
 // Handle is how the chat @mentions the agent: its bot's username, else its name.
 func (a *AgentConfig) Handle() string {
@@ -42,6 +46,7 @@ type Config struct {
 	Listener       string  `yaml:"listener"`      // which agent's bot receives group messages; it answers commands
 	DefaultAgent   string  `yaml:"default_agent"` // who answers untargeted messages ("" = nobody)
 	ClaudeBin      string  `yaml:"claude_bin"`
+	GrokBin        string  `yaml:"grok_bin"`
 	TimeoutMin     int     `yaml:"timeout_minutes"`
 	// An agent's chat session that has grown past this many tokens is dropped after the turn,
 	// so the next one starts fresh instead of re-reading it all on every call. -1: never.
@@ -49,9 +54,13 @@ type Config struct {
 	NoodleCmd        []string `yaml:"noodle_cmd"` // how to start the loop in a project
 	// Which Claude Code config folder (account) a project's agents and Noodle loop use.
 	// Empty = whatever CLAUDE_CONFIG_DIR agentroom itself was started with.
-	ClaudeConfigDir        string                  `yaml:"claude_config_dir"`         // default for every project
-	ProjectClaudeConfigDir map[string]string       `yaml:"project_claude_config_dir"` // project -> folder, overrides the default
-	Agents                 map[string]*AgentConfig `yaml:"agents"`
+	ClaudeConfigDir        string            `yaml:"claude_config_dir"`         // default for every project
+	ProjectClaudeConfigDir map[string]string `yaml:"project_claude_config_dir"` // project -> folder, overrides the default
+	// Which Codex home (account) a project's Noodle loop uses when its .noodle.toml routes
+	// stages to Codex. Empty = whatever CODEX_HOME agentroom itself was started with.
+	CodexHome        string                  `yaml:"codex_home"`
+	ProjectCodexHome map[string]string       `yaml:"project_codex_home"`
+	Agents           map[string]*AgentConfig `yaml:"agents"`
 }
 
 func LoadConfig(path string) (*Config, error) {
@@ -59,7 +68,7 @@ func LoadConfig(path string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	cfg := &Config{Frontend: "telegram", ClaudeBin: "claude", TimeoutMin: 20, SessionMaxTokens: 150_000, StateFile: "state.json",
+	cfg := &Config{Frontend: "telegram", ClaudeBin: "claude", GrokBin: "grok", TimeoutMin: 20, SessionMaxTokens: 150_000, StateFile: "state.json",
 		NoodleCmd: []string{"noodle", "start"}}
 	if err := yaml.Unmarshal(raw, cfg); err != nil {
 		return nil, err
@@ -85,15 +94,21 @@ func LoadConfig(path string) (*Config, error) {
 		return nil, fmt.Errorf("workspace_root: %w", err)
 	}
 	cfg.WorkspaceRoot = root
-	if cfg.ClaudeConfigDir, err = claudeConfigDir(cfg.ClaudeConfigDir); err != nil {
-		return nil, fmt.Errorf("claude_config_dir: %w", err)
-	}
-	for p, d := range cfg.ProjectClaudeConfigDir {
-		if !projectName.MatchString(p) {
-			return nil, fmt.Errorf("project_claude_config_dir: invalid project name %q", p)
+	for _, acc := range []struct {
+		key  string
+		def  *string
+		proj map[string]string
+	}{{"claude_config_dir", &cfg.ClaudeConfigDir, cfg.ProjectClaudeConfigDir}, {"codex_home", &cfg.CodexHome, cfg.ProjectCodexHome}} {
+		if *acc.def, err = accountFolder(*acc.def); err != nil {
+			return nil, fmt.Errorf("%s: %w", acc.key, err)
 		}
-		if cfg.ProjectClaudeConfigDir[p], err = claudeConfigDir(d); err != nil {
-			return nil, fmt.Errorf("project_claude_config_dir %s: %w", p, err)
+		for p, d := range acc.proj {
+			if !projectName.MatchString(p) {
+				return nil, fmt.Errorf("project_%s: invalid project name %q", acc.key, p)
+			}
+			if acc.proj[p], err = accountFolder(d); err != nil {
+				return nil, fmt.Errorf("project_%s %s: %w", acc.key, p, err)
+			}
 		}
 	}
 	// Routing matches commands and @mentions case-insensitively, so each must point to
@@ -109,6 +124,9 @@ func LoadConfig(path string) (*Config, error) {
 			a.Username = "" // a Telegram bot's; in the TUI an agent is @<its name>
 		}
 		a.Command = strings.ToLower(strings.TrimPrefix(a.Command, "/"))
+		if _, ok := providers[a.runsOn()]; !ok {
+			return nil, fmt.Errorf("agent %s: provider %q isn't one of %s", name, a.Provider, strings.Join(providerNames(), ", "))
+		}
 		if a.PromptFile != "" {
 			a.PromptFile = expandHome(a.PromptFile)
 			if !filepath.IsAbs(a.PromptFile) { // the config's folder, not wherever agentroom was started
@@ -150,19 +168,24 @@ func LoadConfig(path string) (*Config, error) {
 // ClaudeEnv is the environment that points Claude Code at the project's account, or nil
 // to keep agentroom's own. Later entries win in exec.Cmd.Env, so append it last.
 func (c *Config) ClaudeEnv(project string) []string {
-	d := c.ProjectClaudeConfigDir[project]
-	if d == "" {
-		d = c.ClaudeConfigDir
-	}
-	if d == "" {
-		return nil
-	}
-	return []string{"CLAUDE_CONFIG_DIR=" + d}
+	return accountEnv("CLAUDE_CONFIG_DIR", cmp(c.ProjectClaudeConfigDir[project], c.ClaudeConfigDir))
 }
 
-// claudeConfigDir expands ~ and checks the folder exists, so a typo fails at startup
+// CodexEnv is ClaudeEnv for Codex: CODEX_HOME.
+func (c *Config) CodexEnv(project string) []string {
+	return accountEnv("CODEX_HOME", cmp(c.ProjectCodexHome[project], c.CodexHome))
+}
+
+func accountEnv(name, dir string) []string {
+	if dir == "" {
+		return nil
+	}
+	return []string{name + "=" + dir}
+}
+
+// accountFolder expands ~ and checks the folder exists, so a typo fails at startup
 // instead of sending agents to a fresh, signed-out config.
-func claudeConfigDir(d string) (string, error) {
+func accountFolder(d string) (string, error) {
 	if d == "" {
 		return "", nil
 	}

@@ -1,0 +1,159 @@
+package main
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// fakeGrok stands in for the grok binary, with the output shapes xAI documents for
+// `grok -p --output-format json`. Each run leaves its arguments, one per line, in "grok.args",
+// its --rules in "grok.rules" and its folder in "grok.cwd", and adds the session it resumed
+// ("" for none) to "grok.resumes". A "grok.mode" of "error" fails with Grok's error object; a
+// --resume of session "dead" fails as a missing session does; otherwise it answers "grok here"
+// as session "g-1".
+const fakeGrok = `#!/bin/sh
+dir=$(dirname "$0")
+: > "$dir/grok.args"; resume=""
+for a in "$@"; do printf '%s\n' "$a" >> "$dir/grok.args"; done
+while [ $# -gt 0 ]; do
+  case "$1" in --rules) printf '%s' "$2" > "$dir/grok.rules"; shift;; --resume) resume="$2"; shift;; esac
+  shift
+done
+pwd -P > "$dir/grok.cwd"; printf '%s\n' "$resume" >> "$dir/grok.resumes"
+if [ "$(cat "$dir/grok.mode" 2>/dev/null)" = error ]; then echo '{"type":"error","message":"Invalid API key"}'; exit 1; fi
+if [ "$resume" = dead ]; then echo '{"type":"error","message":"Session not found: dead"}'; exit 1; fi
+echo '{"text":"grok here","stopReason":"end_turn","sessionId":"g-1","num_turns":2,"usage":{"input_tokens":10,"cache_read_input_tokens":3990,"output_tokens":5}}'
+`
+
+// onGrok switches the harness's product agent to Grok, run by fakeGrok.
+func (h *harness) onGrok(t *testing.T) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(h.bin, "grok"), []byte(fakeGrok), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h.room.cfg.GrokBin = filepath.Join(h.bin, "grok")
+	h.room.cfg.Agents["product"].Provider = "grok"
+}
+
+func (h *harness) read(name string) string {
+	raw, _ := os.ReadFile(filepath.Join(h.bin, name))
+	return string(raw)
+}
+
+func TestGrokAgentAnswersAndKeepsItsSession(t *testing.T) {
+	h := newHarness(t)
+	h.onGrok(t)
+	ctx := context.Background()
+	h.room.state.Append(h.project, "@me", "status?")
+	h.room.runAgent(ctx, "product", Chat{Name: h.project}, 0, caller{})
+	h.room.state.Append(h.project, "@me", "and now?")
+	h.room.runAgent(ctx, "product", Chat{Name: h.project}, 0, caller{})
+
+	if msgs := h.tg.messages(); len(msgs) != 2 || msgs[0] != "[proj] grok here" {
+		t.Errorf("group got %q, want Grok's answers", msgs)
+	}
+	if got := h.read("grok.resumes"); got != "\ng-1\n" {
+		t.Errorf("resumed %q, want a new session, then g-1", got)
+	}
+	if got := h.room.state.Session("product", h.project); got != "grok:g-1" {
+		t.Errorf("saved session %q, want grok:g-1", got)
+	}
+	proj := filepath.Join(h.room.cfg.WorkspaceRoot, "proj")
+	if got := strings.TrimSpace(h.read("grok.cwd")); got != proj {
+		t.Errorf("ran in %q, want %q", got, proj)
+	}
+	if rules := h.read("grok.rules"); !strings.HasPrefix(rules, "role") || !strings.Contains(rules, proj) {
+		t.Errorf("--rules lacks the role prompt or the project folder: %q", rules)
+	}
+	if args := h.read("grok.args"); strings.Contains(args, "--tools") {
+		t.Errorf("a turn a person started has its tools cut:\n%s", args)
+	}
+}
+
+// A session saved under one provider is never resumed by another.
+func TestAnotherProvidersSessionIsNotResumed(t *testing.T) {
+	h := newHarness(t)
+	h.onGrok(t)
+	h.room.state.SetSession("product", h.project, "fresh-1") // Claude's
+	h.room.state.Append(h.project, "@me", "status?")
+	h.room.runAgent(context.Background(), "product", Chat{Name: h.project}, 0, caller{})
+	if got := h.read("grok.resumes"); got != "\n" {
+		t.Errorf("Grok resumed %q, want a new session", got)
+	}
+
+	h.room.cfg.Agents["product"].Provider = "" // back to Claude, with Grok's session saved
+	h.room.state.Append(h.project, "@me", "and now?")
+	h.room.runAgent(context.Background(), "product", Chat{Name: h.project}, 0, caller{})
+	if got := h.read("resumes"); got != "\n" {
+		t.Errorf("Claude resumed %q, want a new session", got)
+	}
+	if got := h.room.state.Session("product", h.project); got != "fresh-1" {
+		t.Errorf("saved session %q, want Claude's fresh-1", got)
+	}
+}
+
+// A turn another agent started gets only Grok's read tools.
+func TestReadOnlyGrokTurnGetsOnlyReadTools(t *testing.T) {
+	h := newHarness(t)
+	h.onGrok(t)
+	h.addAgent(&AgentConfig{Name: "engineer"})
+	h.room.state.Append(h.project, "engineer", "@pm_bot is the spec done?")
+	h.room.runAgent(context.Background(), "product", Chat{Name: h.project}, 0, caller{agent: "engineer", hops: 1})
+	args := strings.Split(h.read("grok.args"), "\n")
+	if i := slices.Index(args, "--tools"); i < 0 || args[i+1] != grokReadTools {
+		t.Errorf("read-only turn ran with %q", args)
+	}
+}
+
+func TestGrokErrorIsShown(t *testing.T) {
+	h := newHarness(t)
+	h.onGrok(t)
+	os.WriteFile(filepath.Join(h.bin, "grok.mode"), []byte("error"), 0o644)
+	h.room.state.Append(h.project, "@me", "status?")
+	h.room.runAgent(context.Background(), "product", Chat{Name: h.project}, 0, caller{})
+	if msgs := h.tg.messages(); len(msgs) != 1 || !strings.Contains(msgs[0], "Grok failed: Invalid API key") {
+		t.Errorf("group got %q, want Grok's error", msgs)
+	}
+}
+
+func TestGrokMissingSessionStartsFresh(t *testing.T) {
+	h := newHarness(t)
+	h.onGrok(t)
+	h.room.state.SetSession("product", h.project, "grok:dead")
+	h.room.state.Append(h.project, "@me", "status?")
+	h.room.runAgent(context.Background(), "product", Chat{Name: h.project}, 0, caller{})
+	if got := h.read("grok.resumes"); got != "dead\n\n" {
+		t.Errorf("resumed %q, want dead, then a new session", got)
+	}
+	if msgs := h.tg.messages(); len(msgs) != 1 || msgs[0] != "[proj] grok here" {
+		t.Errorf("group got %q, want the answer from the new session", msgs)
+	}
+}
+
+func TestGrokRulesFromClaudeToolLists(t *testing.T) {
+	got := grokRules("Read, Bash(git log:*),Glob,Edit(docs/**),mcp__x__y")
+	if want := []string{"Read", "Bash(git log*)", "Edit(docs/**)"}; !slices.Equal(got, want) {
+		t.Errorf("grokRules = %q, want %q", got, want)
+	}
+}
+
+func TestConfigChecksTheProvider(t *testing.T) {
+	t.Setenv("TG_TEST_TOKEN", "1:x")
+	load := func(provider string) error {
+		p := filepath.Join(t.TempDir(), "config.yaml")
+		os.WriteFile(p, []byte("chat_id: 1\nallowed_users: [7]\nworkspace_root: "+t.TempDir()+"\nlistener: product\n"+
+			"agents:\n  product: {token_env: TG_TEST_TOKEN, provider: "+provider+"}\n"), 0o644)
+		_, err := LoadConfig(p)
+		return err
+	}
+	if err := load("grok"); err != nil {
+		t.Errorf("provider grok: %v", err)
+	}
+	if err := load("nope"); err == nil || !strings.Contains(err.Error(), "agent product") || !strings.Contains(err.Error(), "nope") {
+		t.Errorf("provider nope: %v", err)
+	}
+}

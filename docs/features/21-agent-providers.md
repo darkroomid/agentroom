@@ -42,10 +42,10 @@ type Reply struct{ Text, Session string }
 
 type Provider func(ctx context.Context, cfg *Config, t Turn) (Reply, error)
 
-var providers = map[string]Provider{"claude": runClaude}
+var providers = map[string]Provider{"claude": askClaude, "grok": askGrok}
 ```
 
-`runClaude` is `AskClaude` with a new name. `LoadConfig` rejects an unknown provider, so a
+`askClaude` is `AskClaude` with a new name. `LoadConfig` rejects an unknown provider, so a
 typo fails at startup and not on the first message.
 
 Rules for every provider:
@@ -67,31 +67,22 @@ Rules for every provider:
    never resumed, and the turn starts a new one.
 5. The read-only shaping in `relay.go` moves into the Claude provider. The
    `TestReadOnlyTurn*` tests still pass.
-6. `/noodle start` reads `routing.defaults.provider` from the project's `.noodle.toml`, passes
-   that provider's account setting (`CLAUDE_CONFIG_DIR` for Claude, `CODEX_HOME` for Codex) and
-   names that provider in its reply. agentroom never writes `.noodle.toml`; it stays the only
-   place Noodle's provider is set.
-
 ## Out of scope
-- A second agent provider. Its shape decides the design: a CLI agent (Codex CLI, Gemini CLI)
-  fits `Provider` as written, while a plain model API has no tool loop or sessions, so
-  agentroom would have to run both itself.
+- Noodle's provider: item 22.
 - Rewriting the prompts and skills for other providers.
 
 ## Open questions
-- Which provider comes second? Decide that before criteria 2 to 5 are built: with only Claude
-  they ship a key that takes one value.
-- Can Noodle's Codex agents follow the shared skills? Settle it with one Codex test run on a
-  small project before criterion 6. Codex isn't installed yet.
+- Which provider comes second? Grok, through xAI's `grok` CLI (`provider: grok`, GUIDE 8.6).
+  Its turns are tested against a fake `grok` built from xAI's documented output, not yet
+  against the real CLI.
 
 ## after:
 none
 
 ## Plan
 1. Criterion 1, on its own. It fixes a gap that exists with Claude alone.
-2. `provider` field, registry and startup check; rename `AskClaude` to `runClaude`
+2. `provider` field, registry and startup check; rename `AskClaude` to `askClaude`
    (criteria 2 and 3).
 3. Save the provider with each session, tested with a fake second provider (criterion 4).
 4. Move read-only into the Claude provider (criterion 5).
-5. Noodle reads its provider and passes that provider's account (criterion 6), after the
-   Codex test run.
+5. The Grok provider.

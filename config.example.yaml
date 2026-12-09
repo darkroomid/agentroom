@@ -13,12 +13,17 @@ timeout_minutes: 20
 # one costs on each message. -1 keeps sessions forever.
 session_max_tokens: 150000
 # claude_bin: /home/you/.local/bin/claude   # if `claude` isn't on PATH
+# grok_bin: /home/you/.local/bin/grok       # for agents with provider: grok (GUIDE 8.6)
 
 # Which Claude account (Claude Code config folder) each project uses, for its chat agents and
 # its Noodle loop. Leave both out to use agentroom's own CLAUDE_CONFIG_DIR.
 # claude_config_dir: ~/.claude-personal     # default for every project
 # project_claude_config_dir:                # per-project overrides
 #   s3gate: ~/.claude-work
+# The same for Codex (CODEX_HOME), when a project's .noodle.toml routes Noodle to it.
+# codex_home: ~/.codex-personal
+# project_codex_home:
+#   s3gate: ~/.codex-work
 
 # How agentroom starts a Noodle loop in a project (/noodle start).
 noodle_cmd: ["noodle", "start"]
