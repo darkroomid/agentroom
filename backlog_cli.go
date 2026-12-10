@@ -342,10 +342,17 @@ func formatPull(rep PullReport, dryRun bool) string {
 		fmt.Fprintf(&b, "%s %s: %s · %s%s\n", verb[0], id, it.Title, it.ProjectNames(), map[bool]string{true: " (approved in Jira)"}[it.Approved])
 	}
 	for _, it := range rep.Updated {
-		fmt.Fprintf(&b, "%s #%d: %s · %s\n", verb[1], it.ID, it.Title, it.ProjectNames())
+		note := ""
+		if rep.JustApproved[it.ID] {
+			note = " (approved in Jira)"
+		}
+		fmt.Fprintf(&b, "%s #%d: %s · %s%s\n", verb[1], it.ID, it.Title, it.ProjectNames(), note)
 	}
 	for _, s := range rep.Skipped {
 		fmt.Fprintf(&b, "Left out %s\n", s)
+	}
+	if len(rep.Recovered) > 0 && len(rep.Added)+len(rep.Updated) == 0 {
+		fmt.Fprintf(&b, "Committed %d backlog paths left uncommitted.\n", len(rep.Recovered))
 	}
 	if b.Len() == 0 {
 		return "Nothing new from Jira.\n"

@@ -112,6 +112,12 @@ func (r *Room) announcePlans(ctx context.Context) {
 	}
 }
 
+// planDecides reports whether a person can approve or change p. A plan with no steps is not
+// one yet: Product writes it first, and approving it would send Noodle an empty item.
+func planDecides(p itemPlan) bool {
+	return p.Stage == stageAwaiting && len(p.Steps) > 0
+}
+
 // planFooters ends a plan card by stage. Only a plan awaiting approval gets buttons.
 var planFooters = map[backlogStage]string{
 	stageAwaiting: "Approve to let Noodle build it.",
@@ -131,7 +137,7 @@ func (r *Room) postPlan(ctx context.Context, project string, p itemPlan, replyTo
 	if _, err := r.Post(ctx, card.As, project, card.Text, card.Buttons, replyTo); err != nil {
 		return // not announced; try again after the next run
 	}
-	if p.Stage != stageAwaiting || readLines(r.announcedPath())[p.ID] {
+	if !planDecides(p) || readLines(r.announcedPath())[p.ID] {
 		return
 	}
 	if err := appendLine(r.announcedPath(), p.ID); err != nil {
@@ -156,7 +162,11 @@ func (r *Room) planCard(project string, p itemPlan, replyTo int) Post {
 	if line := r.specLine(p); line != "" {
 		b.WriteString("\n\n" + line)
 	}
-	b.WriteString("\n\n" + planFooters[p.Stage])
+	if len(p.Steps) == 0 && p.Stage == stageAwaiting {
+		b.WriteString("\n\nNo plan yet. Product writes it before it can be approved.")
+	} else {
+		b.WriteString("\n\n" + planFooters[p.Stage])
+	}
 	buttons := append(planButtons(project, p), r.planTaps(project, p)...)
 	return Post{As: "product", Project: project, Text: b.String(), Markdown: true, Buttons: buttons, ReplyTo: replyTo}
 }
@@ -177,7 +187,7 @@ func (r *Room) addressProduct(text string) string {
 // planButtons are Approve / Change for a plan awaiting approval, and none for any other.
 func planButtons(project string, p itemPlan) [][]Button {
 	ok, no := "plan-ok:"+project+":"+p.ID, "plan-no:"+project+":"+p.ID
-	if p.Stage != stageAwaiting || len(ok) > 64 || len(no) > 64 { // Telegram's callback data limit
+	if !planDecides(p) || len(ok) > 64 || len(no) > 64 { // Telegram's callback data limit
 		return nil
 	}
 	return [][]Button{{
@@ -261,6 +271,21 @@ func (r *Room) plansCmd(ctx context.Context, ans answer, arg string, replyTo int
 // Change settles it too: the revised plan gets a card of its own.
 func (r *Room) onPlanButton(ctx context.Context, action, project, id, who string) bool {
 	if action == "plan-no" {
+		it, ok := r.backlog().Find(id)
+		if !ok {
+			r.Post(ctx, "product", project, fmt.Sprintf("📋 No item %s in the backlog.", id), nil, 0)
+			return true
+		}
+		if it.Stage("") == stageDone {
+			r.Post(ctx, "product", project, fmt.Sprintf("Plan #%s is already done.", id), nil, 0)
+			return true
+		}
+		if it.Approved {
+			if _, err := r.holdPlan(id); err != nil {
+				r.Post(ctx, "product", project, fmt.Sprintf("❌ Couldn't hold plan #%s: %v", id, err), nil, 0)
+				return false
+			}
+		}
 		removeLine(r.announcedPath(), id)
 		removeLine(r.specRequestedPath(), id) // the changed plan gets its spec redone
 		r.Post(ctx, "product", project, fmt.Sprintf("✏️ %s wants changes to plan #%s. Say what to change: %s", who, id,
@@ -278,6 +303,30 @@ func (r *Room) onPlanButton(ctx context.Context, action, project, id, who string
 		r.Post(ctx, "product", project, fmt.Sprintf("✅ Plan #%s approved by %s. Noodle picks it up on its next cycle.", id, who), nil, 0)
 	}
 	return true
+}
+
+// holdPlan clears item id's approval, so Noodle stops seeing it until it is approved again.
+// It reports whether the item was approved. A commit failure still leaves it held: item.yaml says so.
+func (r *Room) holdPlan(id string) (bool, error) {
+	n, err := strconv.Atoi(id)
+	if err != nil {
+		return false, err
+	}
+	changed := false
+	it, err := r.backlog().Update(n, func(it *Item) error {
+		changed = it.Approved && it.Stage("") != stageDone
+		if changed {
+			it.Approved = false
+		}
+		return nil
+	})
+	if err != nil || !changed {
+		return false, err
+	}
+	if err := r.backlog().Commit(fmt.Sprintf("backlog: hold #%d %s", it.ID, it.Title), it.Dir); err != nil {
+		log.Printf("hold #%d: %v", it.ID, err)
+	}
+	return true, nil
 }
 
 // approvePlan approves item id's plan, so backlog sync hands it to Noodle on its next cycle,

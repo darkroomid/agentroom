@@ -190,7 +190,13 @@ func TestPullFilesAndUpdatesItemsFromJira(t *testing.T) {
 
 	// Jira's status approves; it never takes an approval back, nor removes a project.
 	f.issues = []map[string]any{issue("GJ-5", "Task", "Ready for Dev", "Cleanup", "Onboarding")}
-	b.pull(context.Background(), mustJira(t, b), isProject, false)
+	rep, err = b.pull(context.Background(), mustJira(t, b), isProject, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := formatPull(rep, false); !strings.Contains(got, "Updated #3:") || !strings.Contains(got, "(approved in Jira)") {
+		t.Errorf("an approval of an existing item said:\n%s", got)
+	}
 	if it, _ := b.Find("3"); !it.Approved || it.ProjectNames() != "docgen, onboarding" {
 		t.Errorf("#3 after Jira moved it: %+v", it)
 	}
@@ -208,6 +214,32 @@ func mustJira(t *testing.T, b Backlog) *jiraSource {
 		t.Fatalf("jira source: %v", err)
 	}
 	return src
+}
+
+func TestAFailedPullCommitIsRetried(t *testing.T) {
+	ws, b, f := jiraWorkspace(t, testSources)
+	hook := filepath.Join(ws, ".git", "hooks", "pre-commit")
+	if err := os.WriteFile(hook, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f.issues = []map[string]any{issue("GJ-9", "Task", "To Do", "Left behind", "Doc Generator")}
+	rep, err := b.pull(context.Background(), mustJira(t, b), isWorkspaceProject(ws), false)
+	if err == nil || len(rep.Added) != 1 || !strings.Contains(formatPull(rep, false), "Filed #") {
+		t.Fatalf("a commit failure hid the filed item: %+v %v\n%s", rep, err, formatPull(rep, false))
+	}
+	if err := os.Remove(hook); err != nil {
+		t.Fatal(err)
+	}
+	rep, err = b.pull(context.Background(), mustJira(t, b), isWorkspaceProject(ws), false)
+	if err != nil || len(rep.Recovered) == 0 {
+		t.Fatalf("the retry left the files uncommitted: %+v %v", rep, err)
+	}
+	if got := formatPull(rep, false); !strings.Contains(got, "Committed ") {
+		t.Errorf("the retry said:\n%s", got)
+	}
+	if st := gitIn(t, ws, "status", "--porcelain"); st != "" {
+		t.Errorf("still uncommitted:\n%s", st)
+	}
 }
 
 func TestJiraSourceRefusesWhatItCantUse(t *testing.T) {

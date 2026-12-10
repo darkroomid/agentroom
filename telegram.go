@@ -3,8 +3,11 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"log"
+	"net/http"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -42,7 +45,7 @@ func newTelegram(cfg *Config, state *State) (*telegram, error) {
 			switch {
 			case u.CallbackQuery != nil:
 				t.onButton(ctx, b, u.CallbackQuery)
-			case isListener && u.Message != nil && u.Message.Text != "":
+			case isListener && u.Message != nil && messageToRead(u.Message):
 				t.onMessage(ctx, u.Message)
 			}
 		}
@@ -77,6 +80,12 @@ func (t *telegram) bot(agent string) (*bot.Bot, string) {
 	return t.bots[t.cfg.Listener], t.cfg.Listener
 }
 
+// messageToRead is a chat message the room takes. A photo or a document counts with or
+// without a caption. Voice and video stay ignored.
+func messageToRead(m *models.Message) bool {
+	return m.Text != "" || len(m.Photo) > 0 || m.Document != nil
+}
+
 func (t *telegram) onMessage(ctx context.Context, m *models.Message) {
 	if m.Chat.ID != t.cfg.ChatID || m.From == nil || m.From.IsBot || !t.cfg.Allowed(m.From.ID) {
 		return
@@ -87,6 +96,9 @@ func (t *telegram) onMessage(ctx context.Context, m *models.Message) {
 		t.learnTopic(m)
 	}
 	text := strings.TrimSpace(m.Text)
+	if text == "" {
+		text = strings.TrimSpace(m.Caption) // a photo or a document carries its text here
+	}
 	if c, ok := menuCommand(text); ok { // a key of the bottom keyboard
 		text = c
 	}
@@ -95,7 +107,108 @@ func (t *telegram) onMessage(ctx context.Context, m *models.Message) {
 	if m.IsTopicMessage && reply != nil && reply.ID == m.MessageThreadID {
 		reply = nil
 	}
-	t.in(ctx, Inbound{Msg: m.ID, From: t.sender(m.From), Text: text, Quote: t.quote(reply)})
+	t.in(ctx, Inbound{Msg: m.ID, From: t.sender(m.From), Text: text, Files: t.takeFile(ctx, m), Quote: t.quote(reply)})
+}
+
+// telegramFile is the file on m: a document, or the largest photo (the last entry).
+// The size is 0 when Telegram didn't say.
+func telegramFile(m *models.Message) (id, name string, size int64, ok bool) {
+	if m.Document != nil {
+		name = m.Document.FileName
+		if name == "" {
+			name = "file"
+		}
+		return m.Document.FileID, name, m.Document.FileSize, true
+	}
+	if len(m.Photo) > 0 {
+		p := m.Photo[len(m.Photo)-1]
+		return p.FileID, "photo.jpg", int64(p.FileSize), true
+	}
+	return "", "", 0, false
+}
+
+// inboxRoom is the chat key a file is saved under: the project of the message's topic
+// when that topic is linked, else the active project. The topic was noted before this.
+func (t *telegram) inboxRoom(msg int) string {
+	if p, _ := t.Place(msg); p != "" {
+		if _, err := t.cfg.ProjectDir(p); err == nil {
+			return p
+		}
+	}
+	if p := t.state.ActiveProject(); p != "" {
+		if _, err := t.cfg.ProjectDir(p); err == nil {
+			return p
+		}
+	}
+	return ""
+}
+
+// takeFile saves m's photo or document into the inbox and returns its path.
+// A declared size over the cap is refused before the download. A body that crosses
+// the cap is deleted. The room gets one line either way, and the path is not returned.
+func (t *telegram) takeFile(ctx context.Context, m *models.Message) []string {
+	id, name, size, ok := telegramFile(m)
+	if !ok {
+		return nil
+	}
+	name = safeFileName(name)
+	room := t.inboxRoom(m.ID)
+	if size > maxAttach {
+		t.Post(ctx, Post{Project: room, Text: overSizeLine(name), ReplyTo: m.ID})
+		return nil
+	}
+	body, err := t.downloadFile(ctx, id, size)
+	if err != nil {
+		if errors.Is(err, errTooBig) {
+			t.Post(ctx, Post{Project: room, Text: overSizeLine(name), ReplyTo: m.ID})
+		} else {
+			log.Printf("attachment: %v", err)
+		}
+		return nil
+	}
+	defer body.Close()
+	path, err := saveInbox(t.cfg.WorkspaceRoot, room, m.ID, name, 0, body)
+	if err != nil {
+		if errors.Is(err, errTooBig) {
+			t.Post(ctx, Post{Project: room, Text: overSizeLine(name), ReplyTo: m.ID})
+		} else {
+			log.Printf("attachment: %v", err)
+		}
+		return nil
+	}
+	return []string{path}
+}
+
+// downloadFile fetches id. declared over the cap, or a size GetFile reports over the
+// cap, returns errTooBig before the bytes are requested.
+func (t *telegram) downloadFile(ctx context.Context, id string, declared int64) (io.ReadCloser, error) {
+	if declared > maxAttach {
+		return nil, errTooBig
+	}
+	b := t.bots[t.cfg.Listener]
+	if b == nil {
+		return nil, errors.New("no listener bot")
+	}
+	f, err := b.GetFile(ctx, &bot.GetFileParams{FileID: id})
+	if err != nil {
+		return nil, err
+	}
+	if f.FileSize > maxAttach {
+		return nil, errTooBig
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, b.FileDownloadLink(f), nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
+		return nil, fmt.Errorf("download %s: %s", f.FilePath, resp.Status)
+	}
+	return resp.Body, nil
 }
 
 // quote is the message m replies to, nil for none or one with no author.

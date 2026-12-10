@@ -158,7 +158,7 @@ func attachTUI(cfgPath string, cfg *Config) error {
 	if own := buildID(); c.build != own {
 		c.notice("⚠ The agentroom in the background is another build than this one. agentroom restart runs this one; its running turns end.")
 	}
-	p := tea.NewProgram(newTUIModel(c, cfg), tea.WithAltScreen(), tea.WithMouseCellMotion())
+	p := tea.NewProgram(newTUIModel(c, cfg), tea.WithAltScreen(), tea.WithMouseCellMotion(), tea.WithReportFocus())
 	go func() {
 		<-c.gone
 		p.Quit()

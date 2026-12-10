@@ -11,10 +11,11 @@ import (
 // caller is who addressed an agent: a human (no agent) or another agent, hops handoffs deep.
 // chain is the ID of the message that started the chain: a human's message or an outbox post.
 type caller struct {
-	agent string
-	hops  int
-	chain int
-	task  string // a job agentroom gives the agent itself, such as writing a tech spec
+	agent   string
+	hops    int
+	chain   int
+	task    string // a job agentroom gives the agent itself, such as writing a tech spec
+	routine string // set when that job is a routine: the reply is prefixed, and a failure is one line
 }
 
 const (
@@ -23,19 +24,21 @@ const (
 	relayLimit  = 6
 )
 
-// relay drops duplicate handoffs within a chain and caps handoffs per window. One chat, so the
-// cap is per chat.
+// relay drops duplicate handoffs within a chain and caps handoffs per room per window.
 type relay struct {
 	mu   sync.Mutex
-	seen map[string]time.Time // chain, from, to and text, NUL-joined -> when it was handed off
-	sent []time.Time
+	seen map[string]time.Time   // chain, from, to and text, NUL-joined -> when it was handed off
+	sent map[string][]time.Time // room -> when each handoff in the window was admitted
 }
 
-func (g *relay) admit(chain int, from, to, text string, now time.Time) bool {
+func (g *relay) admit(room string, chain int, from, to, text string, now time.Time) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.seen == nil {
 		g.seen = map[string]time.Time{}
+	}
+	if g.sent == nil {
+		g.sent = map[string][]time.Time{}
 	}
 	cutoff := now.Add(-relayWindow)
 	for k, t := range g.seen {
@@ -43,15 +46,17 @@ func (g *relay) admit(chain int, from, to, text string, now time.Time) bool {
 			delete(g.seen, k)
 		}
 	}
-	for len(g.sent) > 0 && g.sent[0].Before(cutoff) {
-		g.sent = g.sent[1:]
+	sent := g.sent[room]
+	for len(sent) > 0 && sent[0].Before(cutoff) {
+		sent = sent[1:]
 	}
 	k := strconv.Itoa(chain) + "\x00" + from + "\x00" + to + "\x00" + text
-	if _, dup := g.seen[k]; dup || len(g.sent) >= relayLimit {
+	if _, dup := g.seen[k]; dup || len(sent) >= relayLimit {
+		g.sent[room] = sent
 		return false
 	}
 	g.seen[k] = now
-	g.sent = append(g.sent, now)
+	g.sent[room] = append(sent, now)
 	return true
 }
 
@@ -71,7 +76,7 @@ func (r *Room) handOff(ctx context.Context, from string, chat Chat, text string,
 		switch {
 		case next.hops > maxHops:
 			log.Printf("%s@%s: not handing off to %s, the chain is already %d handoffs deep", from, room, name, by.hops)
-		case !r.relay.admit(next.chain, from, name, text, time.Now()):
+		case !r.relay.admit(room, next.chain, from, name, text, time.Now()):
 			log.Printf("%s@%s: not handing off to %s, a duplicate in its chain or over %d handoffs in %v", from, room, name, relayLimit, relayWindow)
 		default:
 			r.runs.Add(1)

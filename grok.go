@@ -28,6 +28,11 @@ type grokResult struct {
 // grokReadTools are the only tools a read-only Grok turn gets: no shell, no edits.
 const grokReadTools = "read_file,grep,list_dir"
 
+// grokSkipTools are the ids `grok --disallowed-tools` removes. They are the calls
+// that open another round after the answer (background await, MCP, a subagent, the
+// JS cell). The names in a daemon log, such as AwaitShell, are not these ids.
+const grokSkipTools = "Task,Execute,Await,GetMcpTools,CallMcpTool"
+
 // askGrok runs xAI's Grok CLI headless as one agent. It reads XAI_API_KEY, or the login of
 // `grok login`, from agentroom's environment.
 func askGrok(ctx context.Context, cfg *Config, t Turn) (Reply, error) {
@@ -44,14 +49,22 @@ func askGrok(ctx context.Context, cfg *Config, t Turn) (Reply, error) {
 		system += "\nYou may also work in " + expandHome(d) + "."
 	}
 	system += claudeMdFiles("", sc.dir) // the project's rules, whichever files Grok reads itself
-	args := []string{"--no-auto-update", "-p", t.Prompt, "--output-format", "json", "--rules", system, "--cwd", sc.dir}
+	// Exit when the first turn ends. A background shell and the follow-up turn it
+	// starts otherwise hold the process, and the room posts nothing until it exits.
+	args := []string{"--no-auto-update", "--no-wait-for-background",
+		"-p", t.Prompt, "--output-format", "json", "--rules", system, "--cwd", sc.dir,
+		"--disallowed-tools", grokSkipTools}
 	if a.Model != "" {
 		args = append(args, "--model", a.Model)
 	}
 	if t.ReadOnly {
 		args = append(args, "--tools", grokReadTools)
 	}
-	for _, r := range grokRules(a.AllowedTools) {
+	allowed := a.AllowedTools
+	if !t.ReadOnly {
+		allowed = withMemoryTool(allowed)
+	}
+	for _, r := range grokRules(allowed) {
 		args = append(args, "--allow", r)
 	}
 	for _, r := range grokRules(a.DisallowedTools) {
@@ -61,7 +74,11 @@ func askGrok(ctx context.Context, cfg *Config, t Turn) (Reply, error) {
 		args = append(args, "--resume", t.Session)
 	}
 
-	stdout, stderr, ctxErr, runErr := runAgent(ctx, cfg, a, sc, cfg.GrokBin, args, nil)
+	var turnEnv []string
+	if t.ReadOnly {
+		turnEnv = []string{"AGENTROOM_READONLY=1"}
+	}
+	stdout, stderr, ctxErr, runErr := runAgent(ctx, cfg, a, sc, cfg.GrokBin, args, turnEnv)
 	var res grokResult
 	parseErr := json.Unmarshal(stdout, &res)
 	switch {

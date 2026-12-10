@@ -74,9 +74,10 @@ type Inbound struct {
 	Msg   int    // this message's ID, or the ID of the message whose button was tapped
 	From  string // the transcript's name for the person
 	Text  string
-	Tap   string // the tapped button's Data
-	Quote *Quote // the message this one replies to, if any
-	Chat  Chat   // the room it was written in. For a project's room, the room works out which project.
+	Files []string // saved attachment paths, already on disk
+	Tap   string   // the tapped button's Data
+	Quote *Quote   // the message this one replies to, if any
+	Chat  Chat     // the room it was written in. For a project's room, the room works out which project.
 
 	Answer func(text string) // a tap's short answer, shown to the tapper only ("" for none)
 	Clear  func()            // remove the buttons from the tapped message

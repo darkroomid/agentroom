@@ -69,9 +69,11 @@ func TestGrokAgentAnswersAndKeepsItsSession(t *testing.T) {
 	if rules := h.read("grok.rules"); !strings.HasPrefix(rules, "role") || !strings.Contains(rules, proj) {
 		t.Errorf("--rules lacks the role prompt or the project folder: %q", rules)
 	}
-	if args := h.read("grok.args"); strings.Contains(args, "--tools") {
+	args := h.read("grok.args")
+	if strings.Contains(args, "--tools") {
 		t.Errorf("a turn a person started has its tools cut:\n%s", args)
 	}
+	assertGrokHeadless(t, args)
 }
 
 // A session saved under one provider is never resumed by another.
@@ -103,9 +105,25 @@ func TestReadOnlyGrokTurnGetsOnlyReadTools(t *testing.T) {
 	h.addAgent(&AgentConfig{Name: "engineer"})
 	h.room.state.Append(h.project, "engineer", "@pm_bot is the spec done?")
 	h.room.runAgent(context.Background(), "product", Chat{Name: h.project}, 0, caller{agent: "engineer", hops: 1})
-	args := strings.Split(h.read("grok.args"), "\n")
+	raw := h.read("grok.args")
+	args := strings.Split(raw, "\n")
 	if i := slices.Index(args, "--tools"); i < 0 || args[i+1] != grokReadTools {
 		t.Errorf("read-only turn ran with %q", args)
+	}
+	assertGrokHeadless(t, raw)
+}
+
+// assertGrokHeadless checks the flags that keep a headless turn from waiting on
+// IDE background work. The value after --disallowed-tools is one argument.
+func assertGrokHeadless(t *testing.T, raw string) {
+	t.Helper()
+	args := strings.Split(raw, "\n")
+	if !slices.Contains(args, "--no-wait-for-background") {
+		t.Errorf("headless turn missing --no-wait-for-background:\n%s", raw)
+	}
+	i := slices.Index(args, "--disallowed-tools")
+	if i < 0 || i+1 >= len(args) || args[i+1] != grokSkipTools {
+		t.Errorf("headless turn disallowed %q, want %s", args, grokSkipTools)
 	}
 }
 

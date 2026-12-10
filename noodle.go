@@ -82,8 +82,10 @@ func (l *Loops) Start(project string) (string, error) {
 		logf.Close()
 		return "", err
 	}
+	exited := make(chan struct{})
 	go func() { // reap it if it exits while this agentroom is alive
 		_ = cmd.Wait()
+		close(exited)
 		logf.Close()
 	}()
 	pid := strconv.Itoa(cmd.Process.Pid)
@@ -92,9 +94,31 @@ func (l *Loops) Start(project string) (string, error) {
 		return "", fmt.Errorf("record noodle pid: %w", err)
 	}
 	// Until the child has exec'd, /proc still shows agentroom's own environment, so loopPID
-	// can't recognize the loop yet. Return once it can, so Running is true right after Start.
+	// can't recognize the loop yet. A child that dies in this window (a bad command, a loop
+	// that refuses the repo) must not be reported as started: Kill 0 still succeeds on a
+	// zombie the Wait above has not reaped, so the exit itself is the signal.
+	died := func() bool {
+		select {
+		case <-exited:
+			return true
+		default:
+			return false
+		}
+	}
 	for deadline := time.Now().Add(2 * time.Second); loopPID(dir, outbox) == 0 && time.Now().Before(deadline); {
+		if died() {
+			return "", fmt.Errorf("noodle for %s exited. Log: %s", project, logPath)
+		}
 		time.Sleep(5 * time.Millisecond)
+	}
+	for deadline := time.Now().Add(200 * time.Millisecond); time.Now().Before(deadline); {
+		if died() {
+			return "", fmt.Errorf("noodle for %s exited. Log: %s", project, logPath)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if died() {
+		return "", fmt.Errorf("noodle for %s exited. Log: %s", project, logPath)
 	}
 	return logPath, nil
 }

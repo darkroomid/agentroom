@@ -107,6 +107,7 @@ type wireSnap struct {
 	Msgs        []wireMsg            `json:"msgs"`
 	Working     map[string]time.Time `json:"working"`
 	Busy        map[string]bool      `json:"busy"`
+	Typing      map[string]string    `json:"typing"`
 	Counts      map[string]int       `json:"counts"`
 	Seen        map[string]int       `json:"seen"`
 	Last        map[string]int       `json:"last"`
@@ -124,7 +125,7 @@ type wireSnap struct {
 }
 
 func toWireSnap(s tuiSnapshot, ack int) *wireSnap {
-	w := &wireSnap{ack, make([]wireMsg, len(s.msgs)), s.working, s.busy, s.counts, s.seen, s.last, s.open,
+	w := &wireSnap{ack, make([]wireMsg, len(s.msgs)), s.working, s.busy, s.typing, s.counts, s.seen, s.last, s.open,
 		s.status, s.until, toWireMsg(s.panel), s.title, s.cmd, s.user, s.rooms, s.members, s.roomProject, s.active}
 	for i, m := range s.msgs {
 		w.Msgs[i] = toWireMsg(m)
@@ -133,7 +134,7 @@ func toWireSnap(s tuiSnapshot, ack int) *wireSnap {
 }
 
 func (w *wireSnap) snapshot() tuiSnapshot {
-	s := tuiSnapshot{make([]tuiMsg, len(w.Msgs)), w.Working, w.Busy, w.Counts, w.Seen, w.Last, w.Open, w.Status,
+	s := tuiSnapshot{make([]tuiMsg, len(w.Msgs)), w.Working, w.Busy, w.Typing, w.Counts, w.Seen, w.Last, w.Open, w.Status,
 		w.Panel.msg(), w.Title, w.Cmd, w.Until, w.User, w.Rooms, w.Members, w.RoomProject, w.Active}
 	for i, m := range w.Msgs {
 		s.msgs[i] = m.msg()

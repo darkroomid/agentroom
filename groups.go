@@ -286,12 +286,26 @@ func (r *Room) moveGroup(ctx context.Context, ui rooms, ans answer, cmd string, 
 	case busy: // it may be typed outside the group, so it names no member
 		ans.say(ctx, "An agent is still working in "+from.Name+", try again when it's done.", replyTo)
 	case to.Name == "":
-		ui.Move(from.Key(), "")
-		r.state.MoveGroup(from.Name, "")
+		r.relocate(ui, from, "")
 		ans.say(ctx, "🗑 Deleted the group "+from.Name+".", replyTo)
 	default:
-		ui.Move(from.Key(), to.Key())
-		r.state.MoveGroup(from.Name, to.Name)
+		r.relocate(ui, from, to.Name)
 		ans.say(ctx, "✏️ "+from.Name+" is "+to.Name+" now.", replyTo)
 	}
+}
+
+// relocate moves group from's room to the group named to, or deletes it when to is "". The
+// terminal applies that and the open room under one lock. Another front end moves its messages
+// first, while from is still in the room list, and then forgets from.
+func (r *Room) relocate(ui rooms, from Chat, to string) {
+	key := ""
+	if to != "" {
+		key = Chat{GroupChat, to}.Key()
+	}
+	if screen, ok := ui.(*tui); ok {
+		screen.move(from.Key(), key, func() { r.state.MoveGroup(from.Name, to) })
+		return
+	}
+	ui.Move(from.Key(), key)
+	r.state.MoveGroup(from.Name, to)
 }

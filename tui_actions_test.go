@@ -95,3 +95,43 @@ func TestTUIDeleteWhileWritingTakesTheAnswer(t *testing.T) {
 		t.Errorf("the line holds %q, mode %v", got, h.m.mode)
 	}
 }
+
+func TestDeletingTheOlderOfTwoIdenticalMessagesKeepsTheNewer(t *testing.T) {
+	h := newTUIHarness(t)
+	h.addAgent(&AgentConfig{Name: "engineer"})
+	h.goTo(t, "proj")
+	h.press(enter)
+	h.room.Post(context.Background(), "engineer", "proj", "ok", nil, 0)
+	h.room.Post(context.Background(), "engineer", "proj", "ok", nil, 0)
+	h.waitFor(t, "ok")
+	h.act(t, "ok", "delete")
+	h.press(letter('y'))
+	waitFor(t, "one copy to remain", func() bool { return strings.Count(h.screen(), "ok") == 1 })
+	var kept, dropped int
+	for _, e := range h.room.state.Log {
+		if e.Author != "engineer" || e.Text != "ok" {
+			continue
+		}
+		if e.Deleted {
+			dropped++
+		} else {
+			kept++
+		}
+	}
+	if dropped != 1 || kept != 1 {
+		t.Fatalf("transcript deleted %d copies and kept %d, want 1 and 1", dropped, kept)
+	}
+	for i, e := range h.room.state.Log {
+		if e.Author == "engineer" && e.Text == "ok" && e.Deleted {
+			for _, later := range h.room.state.Log[i+1:] {
+				if later.Author == "engineer" && later.Text == "ok" && later.Deleted {
+					t.Error("the newer copy was deleted too")
+				}
+				if later.Author == "engineer" && later.Text == "ok" && !later.Deleted {
+					return
+				}
+			}
+			t.Error("the deleted copy was the newest")
+		}
+	}
+}

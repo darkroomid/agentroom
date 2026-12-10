@@ -17,6 +17,9 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "backlog" {
 		os.Exit(backlogCLI(os.Args[2:], os.Stdout, os.Stderr))
 	}
+	if len(os.Args) > 1 && os.Args[1] == "memory" {
+		os.Exit(memoryCLI(os.Args[2:], os.Stdout, os.Stderr))
+	}
 	if len(os.Args) > 1 && os.Args[1] == "mermaid" { // the screen's diagrams, drawn apart from it
 		os.Exit(mermaidCLI(os.Args[2:], os.Stdin, os.Stdout))
 	}

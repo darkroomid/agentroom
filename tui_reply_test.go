@@ -74,6 +74,11 @@ func TestTUIReplyUnderAMessageRepliesToIt(t *testing.T) {
 	if s := h.screen(); h.m.mode != typing || !strings.Contains(s, "↩ engineer: The schema needs a migration.") {
 		t.Fatalf("after reply the input line doesn't say it replies:\n%s", s)
 	}
+	h.dragOver(t, "schema", "migration")
+	h.press(enter)
+	if h.m.mode != typing || h.m.reply == 0 || !strings.Contains(h.screen(), "↩ engineer: The schema needs a migration.") {
+		t.Fatalf("a drag then Enter dropped the reply:\n%s", h.screen())
+	}
 	h.press(typed("why?"), enter)
 	h.waitIn(t, "proj", "engineer: eng here")
 	turns := h.turns()

@@ -629,6 +629,8 @@ state_file: /home/you/.agentroom/state.json
 listener: product                        # the bot with privacy mode OFF
 default_agent: ""                        # "" = agents answer only when addressed
 timeout_minutes: 20
+# notify: off                          # the terminal pings when an agent replies in another
+#                                       # room, or a card has buttons. On unless this says off
 # claude_bin: /home/you/.local/bin/claude   # if `claude` isn't on PATH
 # claude_config_dir: ~/.claude-personal     # Claude account per project, see 10.3
 # project_claude_config_dir:
@@ -656,7 +658,7 @@ agents:
     username: team_qa_bot
     command: qa
     prompt_file: prompts/qa.md
-    allowed_tools: "Read,Grep,Glob,Skill,Bash(go test:*),Bash(go vet:*),Bash(go build:*),Bash(git diff:*),Bash(noodle worktree list:*)"
+    allowed_tools: "Read,Grep,Glob,Skill,Bash(go test:*),Bash(go vet:*),Bash(go build:*),Bash(git diff:*),Bash(git show:*),Bash(git rev-parse:*),Bash(ls -td:*),Bash(jq:*),Bash(noodle worktree list:*)"
 ```
 
 agentroom refuses to start if `listener` or `default_agent` isn't an agent, or if two agents
@@ -1089,7 +1091,7 @@ nothing, such as a plan card or a QA verdict, goes to its project's room. A mess
 belongs to no room, such as the key help, goes to the open room.
 
 A command that changes a setting, or starts or stops Noodle, isn't conversation: `/group`,
-`/invite`, `/remove`, `/rename`, `/ungroup`, `/use`, `/reset`, `/new`, `/noodle` and `/prd add`,
+`/invite`, `/remove`, `/rename`, `/ungroup`, `/use`, `/reset`, `/routine`, `/new`, `/noodle` and `/prd add`,
 `sync` or `rm`, typed or
 sent from a key's prompt. Neither the line nor its answer shows in a room. The answer shows on
 the status line above the input for 6 seconds, or for 10 when it is an error, a usage line or
@@ -1102,32 +1104,37 @@ command.
 #### The panel
 
 A command that shows a list, a plan, where the room works or the keys isn't conversation
-either: `/todos`, `/plans`, `/projects`, `/members`, `/where`, `/prd` and `/menu`, typed or sent with
-t, p, a, m, w, c or ?. `/prd add`, `/prd sync` and `/prd rm` answer on the status line, an error such as `❌ set CONFLUENCE_URL …` included.
+either: `/todos`, `/plans`, `/projects`, `/members`, `/where`, `/prd`, `/routines` and `/menu`, typed or sent with
+t, p, a, m, w, c or ?. `/memory` is typed. `/prd add`, `/prd sync` and `/prd rm` answer on the status line, an error such as `❌ set CONFLUENCE_URL …` included.
 Its answer opens a panel, and neither the line nor the answer shows in a room. The panel's top
 border names what it shows, such as `todos · kebun`, `plans · workspace`, `plan #3`,
-`plan #3 docs`, `members · core`, `where · kebun`, `PRDs` or `keys`, then `x close`. The next such command replaces the panel.
+`plan #3 docs`, `members · core`, `where · kebun`, `PRDs`, `keys`, `routines` or `memory · product`, then `x close`. The next such command replaces the panel.
 
 From 140 columns, the panel sits to the right of the room's box and takes 40% of the space
 right of the room list. On a narrower terminal, the panel sits over the room's box, as tall
-as what it shows and at most half the height, and the room keeps the rest, so you can still read
-it. The input line stays closed while the panel is open. Enter, `/`, and a reply say to press x
-first. x closes the panel, from the room list or from a room. Esc still goes back one
+as what it shows and at most half the height, and the room keeps the rest: you can still read
+and write in the room, and click its messages. x closes the panel, from the room list or from a room. Esc still goes back one
 step, and the panel stays open.
 
-While the panel is open, ↑ ↓, j k, PgUp and PgDn scroll it, and Tab chooses its buttons. The
-buttons stay in sight under a rule while the text scrolls. To choose the buttons of the room's
-messages, close the panel first.
+While the panel is open, it has the keys. ↑ ↓, j k, PgUp and PgDn scroll it, and Tab chooses its
+buttons. The buttons stay in sight under a rule while the text scrolls. To choose the buttons of
+the room's messages, close the panel first.
+
+Shift+tab gives the keys to the room. The panel stays open. The room's box turns pink. ↑ ↓, j k,
+PgUp and PgDn scroll its messages, and the room's keys work, such as t, p and Enter. Shift+tab
+again gives the keys back to the panel. A list then chooses its items again. A click on the
+room's messages gives the keys to the room. A click on the panel's empty space gives them back.
 
 `/todos`, `/plans` and `/plans 3` list what you can open, one to a line, and the list takes the
 keys when t or p opens it: ↑ ↓ choose (the chosen line is marked `›`), Enter opens it, Esc goes
-back. An item, in `/todos` or `/plans`, opens `/plans 3`: the plan's steps, then its documents
+back. Space writes a new chat in the room, and the panel stays open. ↩ on a message replies to
+that message. An item, in `/todos` or `/plans`, opens `/plans 3`: the plan's steps, then its documents
 (`📄 Plan`, `📐 TRD`, `📐 TSD`, the ones written), then `✅ Approve plan` and `✏️ Change` under
 the rule while it waits for approval. Enter on a document opens its file in your editor:
 `$VISUAL`, else `$EDITOR`, else nvim, vim or vi. agentroom steps aside while it runs and comes
 back to the same list when you quit it. ↓ past the documents reaches the buttons. Esc goes back to
 the list you came from, its item still chosen; from the first list it gives the keys back to the
-room. x closes the panel, and then Enter writes. A click on a line opens it too.
+room, so Enter writes again. A click on a line opens it too.
 
 A tap's outcome stays in the room as history. Approve posts `✅ Plan #3 approved by …`, and
 Change posts `✏️ … wants changes to plan #3` into the project's room and its transcript, as in
@@ -1192,13 +1199,13 @@ newest 500 messages.
 
 The screen starts in the room list, where single keys act on the rooms. ↑ and ↓ show each
 room as you pass it. Enter goes into the open room, and there single keys act in that room.
-In a room, Enter takes you to the input line and Tab takes you to the room's buttons. While the
-panel is open, Enter stays in the room and the status line says to press x first. Esc
+In a room, Enter takes you to the input line and Tab takes you to the room's buttons. Esc
 goes back one step.
 
 The box that has the keys is pink. In the room list, the open room's row is reversed. In a
-room, the room's box is pink and the open room's row underlines its name. While the panel is
-open, the panel's box is pink in a room instead, because the scroll keys and Tab act on it.
+room, the room's box is pink and the open room's row underlines its name. While the panel has
+the keys, the panel's box is pink instead. Shift+tab gives the keys to the room, and the room's
+box is pink.
 
 | Key in the room list | Does |
 |---|---|
@@ -1209,28 +1216,30 @@ open, the panel's box is pink in a room instead, because the scroll keys and Tab
 | d | In a group, delete it. y confirms, and any other key keeps the group |
 | x | Close the panel |
 | r | Read the project folders again and redraw the screen |
-| ? | Show the keys in the panel |
-| q | Stop agentroom |
+| ? | Show the keys in the panel. ? again closes it |
+| q | Close the screen. agentroom keeps running |
 
 In the room list, a key that works in a room, such as w or Tab, sends nothing. The line above
 the input says `Press Enter to go into the room first.`
 
 | Key in a room | Does |
 |---|---|
-| Enter | Write in the room. With the panel open, the status line says to press x first |
-| t, p, a, w, c | Show `/todos`, `/plans`, `/projects`, `/where` or `/prd` in the panel |
+| Enter | Write in the room |
+| t, p, a, w, c, r | Show `/todos`, `/plans`, `/projects`, `/where`, `/prd` or `/routines` in the panel. The same key again closes it |
 | b | Ask whether to start or stop Noodle for the room's project. y does it |
+| s | Ask whether to stop the agent working in the room. y does it. `/stop <agent>` stops that agent |
 | Tab | Choose a button. With the panel open, it highlights the panel's first button. Otherwise it highlights the first button of the newest message with buttons. With none, the line above the input says so |
+| Shift+tab | With the panel open, give the keys to the room, or back to the panel. The panel stays open |
 | o | Open the room's newest doc file with `xdg-open` or `open` |
 | i | In a group, invite agents. The input line asks `invite to <group> ›` |
-| m | In a group, show its members in the panel with `/members` |
+| m | In a group, show its members in the panel with `/members`. m again closes it |
 | x | Close the panel |
 | / | Write a command. The line starts with `/` |
-| ↑ ↓, j k | Scroll the panel one line while it's open, else the room |
+| ↑ ↓, j k | Scroll one line. The panel scrolls while it has the keys, and the room scrolls while the room has them |
 | y | Copy the text you dragged over. With none, the line above the input says how to select it |
 | Esc | Drop the text you dragged over. With none, go back to the room list |
-| ? | Show the keys in the panel |
-| q | Stop agentroom |
+| ? | Show the keys in the panel. ? again closes it |
+| q | Close the screen. agentroom keeps running |
 
 In a room, a key of the room list, such as n or d, does nothing. The line above the input says
 `Press Esc to go back to the room list first.`
@@ -1264,7 +1273,7 @@ The highlighted button is reversed. While you choose, the other messages' button
 | Key anywhere | Does |
 |---|---|
 | PgUp, PgDn | Scroll the panel while it's open, else the room |
-| Ctrl+C | Stop agentroom |
+| Ctrl+C | Close the screen. agentroom keeps running |
 
 #### Groups
 
@@ -1301,9 +1310,9 @@ Some things differ from Telegram:
 - A tap's short answer, such as "That section is gone", shows on the line above the input.
   So does the name of each agent at work.
 - The log goes to `agentroom.log` next to `state_file`, so it doesn't draw over the screen.
-- agentroom runs only while the terminal UI is open. q in the room list or in a room, or Ctrl+C
-  anywhere, stops running agent turns, then exits. Noodle loops keep running. Their posts wait in each project's outbox and appear the
-  next time you start agentroom.
+- q in the room list or in a room, or Ctrl+C anywhere, closes the screen. agentroom keeps
+  running, and its agents finish their turns. `agentroom stop` stops it. Noodle loops keep
+  running either way.
 
 ---
 
@@ -1331,11 +1340,82 @@ There, `/use` picks a private chat's or a group's project instead of the active 
 | `/backlog [pull\|on\|off]` | The Jira source (6.6): its state with Pull now and Turn on/off buttons, or that action |
 | `/pm …` · `/eng …` · `/qa …` | Talk to an agent about the active project (each agent's `command:` in `config.yaml`) |
 | `#name` anywhere in a message | Target that project for this message only |
-| `/reset <agent> …` | Fresh Claude session for those agents (exact names) in the active project. agentroom also does this itself once a session passes `session_max_tokens` (150k); a fresh session starts from the group's last 20 messages |
+| `/reset <agent> …` | Fresh Claude session for those agents (exact names) in the active project. The memory file stays. agentroom also does this itself once a session passes `session_max_tokens` (150k); a fresh session starts from the group's last 20 messages |
+| `/routines` | Each routine, with its next run and its last result, and Pause or Resume, Run now and Delete |
+| `/memory [agent]` | That agent's memory. With no name, a private chat shows its agent, and any other room shows every agent |
+| `/routine add <name> <agent> [#room] <trigger> -- <prompt>` | Add a routine in this room, or in `#room`. It does not run at the minute you add it. See Routines below |
+| `/routine pause\|resume\|run\|delete <name>` | Pause, resume, run once, or delete a routine. Run now leaves a paused routine paused. Delete from a button asks first |
+| `/attach <path> [text]` | Copy a local file into the room and send `[text]` with it. The agent's reply is the answer. A missing file, or one over 20 MB, is a notice |
 | `/prd [add\|sync\|rm] [page]` | Mirror Confluence PRDs into `.prds/` (9.1) |
 
 Each agent keeps a **separate session per project**; contexts never mix. Every agent message is
 prefixed with `[project]`.
+
+### Routines
+
+A routine runs an agent on a schedule, or when a Noodle stage finishes or fails, or when a
+GitHub check fails. You keep the list in `<workspace>/.agentroom/routines.yaml`. agentroom
+keeps the last run in `.agentroom/routines-state.json` next to that file. Pause lives in the
+yaml, so you can pause a routine by editing `paused`.
+
+`/routines` opens the list in the panel. Each line shows the next run and the last result.
+Pause or Resume, Run now and Delete sit under it. Delete asks first. Typing
+`/routine delete <name>` deletes it without asking.
+
+Add one in the room you are in. `#room` names a project instead.
+
+```
+/routine add morning product 0 9 * * 1-5 -- what's waiting for approval
+/routine add ci engineer #proj github main -- look at why
+/routine add built engineer noodle failed execute -- the stage failed
+```
+
+The cron expression is five fields: minute, hour, day of month, month, day of week. `*` is
+every value. Lists, ranges and steps work, as in `1,15`, `1-5` and `*/15`. Day 0 and day 7
+are Sunday. When both the day of the month and the day of the week are restricted, a time
+matches if either one does. Times use `timezone` in the file, an IANA name such as
+`Asia/Jakarta`. Leave it out to use the machine's local zone. A bad name is reported, and
+nothing runs.
+
+A new routine does not run in the minute you add it. The next run is the next matching time
+after that. The first time agentroom sees a stage, or the failures already on a branch, it
+records them and does not run. The next change runs the routine once.
+
+The reply starts with `🔁 <name>`, then the agent's text. A failed run posts one line,
+`❌ routine <name>: …`, and the schedule stays. A routine does not start a second run while
+its previous run is still going. The list then shows that the run was skipped.
+
+A Noodle routine matches a stage that changes to `finished` or `failed`. Add the stage name,
+such as `execute`, to match only that stage. In the file, `project` limits it to one project.
+With no project, any project matches. A GitHub routine watches one branch of the room's
+project through `gh`. If `gh` is missing or fails, agentroom writes a log line and does not
+post about it every minute.
+
+### Memory
+
+Each agent has a memory file, `<workspace>/.agentroom/memory/<agent>.md`, one fact per line, at
+most 200 lines. A turn reads it, including a turn another agent started. The file stays when
+you `/reset` the agent, and when you remove the agent from config.
+
+The agent writes it with `agentroom memory add "fact"`, `agentroom memory forget "text"`, or
+`agentroom memory replace` with one argument per line. A writable turn is allowed to run those.
+A read-only turn is not. When a writable turn changes the file, the room posts one line naming
+the agent and what it saved, forgot, or rewrote.
+
+`/memory` shows the file in the panel. In Telegram the same command posts it in the chat.
+
+### Attachments
+
+A photo or a document you send in Telegram is saved under
+`<workspace>/.agentroom/inbox/<room>/`. The caption is the message. An `@mention` in it runs
+that agent. Voice and video are ignored. `/attach <path> [text]` copies a file that is
+already on the machine. In a project's room, a relative path starts in that project's
+directory. In a private chat or a group, it starts in the workspace root. The text after the
+path is the message.
+
+The transcript records the file name and the full path. A later turn can read the file there,
+including a turn another agent started. The bytes stay on disk. A file over 20 MB is not
+saved. The room says so.
 
 ### Buttons
 
@@ -1685,6 +1765,9 @@ it came from.
 | `state.go` | Active project, sessions per agent+project, shared transcript |
 | `outbox.go` | Watches every project's outbox and posts messages as the right agent |
 | `noodle.go` | Starts/stops one Noodle loop per project, tracked in `.agentroom/noodle.pid` |
+| `routines.go` | Routines in `.agentroom/routines.yaml`: a cron schedule, a Noodle stage, or a failing GitHub check |
+| `memory.go` | Each agent's memory in `.agentroom/memory/<agent>.md`, and `agentroom memory` |
+| `attachments.go` | Saves a Telegram photo or document, and `/attach`, under `.agentroom/inbox/<room>/` |
 | `prompts/*.md` | Role prompts for product, engineer, qa |
 | `skills/` | `telegram-post`, `schedule`, `execute` and `qa`, shared by every project |
 | `adapters/` | Noodle backlog adapters, and `backlog-bundle`, which lands an item as one commit |

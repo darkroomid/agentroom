@@ -40,6 +40,7 @@ func (r claudeResult) contextTokens() int {
 // scope is where an agent's turn runs.
 type scope struct {
 	dir   string   // the folder Claude works in
+	root  string   // the workspace, where an agent's memory file lives
 	env   []string // what the turn's tools are told about it
 	about string   // what the system prompt says about it
 }
@@ -48,7 +49,7 @@ type scope struct {
 // root, whose subfolders are the projects. Only a project's turn has an outbox.
 func (c *Config) scope(project string) (scope, error) {
 	if project == "" {
-		return scope{dir: c.WorkspaceRoot, env: []string{"AGENTROOM_PROJECT="},
+		return scope{dir: c.WorkspaceRoot, root: c.WorkspaceRoot, env: []string{"AGENTROOM_PROJECT="},
 			about: "You are working in the workspace folder " + c.WorkspaceRoot +
 				". Each of its direct subfolders is a project."}, nil
 	}
@@ -60,7 +61,7 @@ func (c *Config) scope(project string) (scope, error) {
 	if err != nil {
 		return scope{}, err
 	}
-	return scope{dir: dir, env: []string{"AGENTROOM_OUTBOX=" + outbox, "AGENTROOM_PROJECT=" + project},
+	return scope{dir: dir, root: c.WorkspaceRoot, env: []string{"AGENTROOM_OUTBOX=" + outbox, "AGENTROOM_PROJECT=" + project},
 		about: "You are working in the project folder " + dir + " (project name: " + project + ")." +
 			" Stay inside this folder; other projects in the workspace are off limits."}, nil
 }
@@ -104,8 +105,12 @@ func askClaude(ctx context.Context, cfg *Config, t Turn) (Reply, error) {
 	if a.Model != "" {
 		args = append(args, "--model", a.Model)
 	}
-	if a.AllowedTools != "" {
-		args = append(args, "--allowedTools", a.AllowedTools)
+	allowed := a.AllowedTools
+	if !t.ReadOnly {
+		allowed = withMemoryTool(allowed)
+	}
+	if allowed != "" {
+		args = append(args, "--allowedTools", allowed)
 	}
 	if a.DisallowedTools != "" {
 		args = append(args, "--disallowedTools", a.DisallowedTools)
@@ -118,7 +123,11 @@ func askClaude(ctx context.Context, cfg *Config, t Turn) (Reply, error) {
 		args = append(args, "--resume", sessionID)
 	}
 
-	stdout, stderr, ctxErr, err := runAgent(ctx, cfg, a, sc, cfg.ClaudeBin, args, cfg.ClaudeEnv(project))
+	turnEnv := cfg.ClaudeEnv(project)
+	if t.ReadOnly {
+		turnEnv = append(turnEnv, "AGENTROOM_READONLY=1")
+	}
+	stdout, stderr, ctxErr, err := runAgent(ctx, cfg, a, sc, cfg.ClaudeBin, args, turnEnv)
 	if err != nil {
 		if sessionID != "" && strings.Contains(string(stderr), "No conversation found") {
 			return Reply{}, errSessionGone

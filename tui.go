@@ -152,6 +152,23 @@ func osc52(w io.Writer, text string) error {
 	return err
 }
 
+// osc9 writes the sequence that asks a terminal to show text as a desktop notification.
+// OSC 9, which is ESC ] 9 ; the text, then BEL. WezTerm and Windows Terminal show it.
+// A terminal without it ignores the sequence, so this fails only when w can't be written.
+func osc9(w io.Writer, text string) error {
+	text = strings.Map(func(r rune) rune {
+		if r < ' ' || r == '\x7f' {
+			return -1
+		}
+		return r
+	}, text)
+	if text == "" {
+		return nil
+	}
+	_, err := io.WriteString(w, "\x1b]9;"+text+"\a")
+	return err
+}
+
 func (t *tui) notify() {
 	select {
 	case t.dirty <- struct{}{}:
@@ -280,13 +297,20 @@ func (t *tui) remove(id int) {
 			t.seen[m.pane]--
 		}
 	}
+	same := oneCell.Replace(strings.TrimSpace(m.text))
+	later := 0
+	for _, o := range t.msgs[i+1:] {
+		if o.pane == m.pane && o.from == m.from && oneCell.Replace(strings.TrimSpace(o.text)) == same {
+			later++
+		}
+	}
 	t.msgs = slices.Delete(t.msgs, i, i+1)
 	delete(t.byID, id)
 	t.mu.Unlock()
 	t.state.Delete(m.pane, m.from, func(text string) bool {
 		_, rest := splitReply(text)
-		return oneCell.Replace(strings.TrimSpace(rest)) == m.text
-	})
+		return oneCell.Replace(strings.TrimSpace(rest)) == same
+	}, later)
 	t.notify()
 }
 
@@ -389,10 +413,19 @@ func (t *tui) paneOf(msg int) string {
 // Move moves pane from's messages, and how many were seen, to pane to, which opens if from
 // was open. With to "", it drops them, and the next room down opens in place of from, else the
 // one above.
-func (t *tui) Move(from, to string) {
+func (t *tui) Move(from, to string) { t.move(from, to, nil) }
+
+// move does Move's work. sync runs after the room list is read and before the open room
+// changes, still under mu. A snapshot then sees the list and the open room from the same
+// moment: a rename cannot leave the new room open beside the old list. The list is read
+// first so a delete still has from in it when it picks the room that opens instead.
+func (t *tui) move(from, to string, sync func()) {
+	t.mu.Lock()
 	rooms := t.rooms()
 	all := slices.Concat(rooms[:]...)
-	t.mu.Lock()
+	if sync != nil {
+		sync()
+	}
 	if p := t.panel; p != nil && p.room == from && to != "" {
 		p.room, p.msg.pane = to, to
 	}
@@ -434,6 +467,7 @@ var tuiMenu = []struct {
 }{
 	{'t', "todos", "/todos"}, {'p', "plans", "/plans"}, {'b', "noodle", "/noodle"},
 	{'a', "projects", "/projects"}, {'w', "where", "/where"}, {'c', "PRDs", "/prd"},
+	{'r', "routines", "/routines"},
 }
 
 func (t *tui) Menu(ctx context.Context, replyTo int) {
@@ -441,11 +475,11 @@ func (t *tui) Menu(ctx context.Context, replyTo int) {
 	for _, k := range tuiMenu {
 		keys = append(keys, fmt.Sprintf("%c %s", k.key, k.cmd))
 	}
-	t.Show(ctx, view{title: "keys", Post: Post{Text: "⌨️ Keys in the room list:\n" +
+	t.Show(ctx, view{title: "keys", cmd: "/menu", Post: Post{Text: "⌨️ Keys in the room list:\n" +
 		"↑ ↓ or j k   move between rooms\n" +
 		"Enter        go into the room\n" +
 		"n            new group · e rename it · d delete it\n" +
-		"r            refresh · ? these keys · q quit\n\n" +
+		"r            refresh · ? these keys · q close\n\n" +
 		"Keys in a room:\n" +
 		"Enter        write · Esc comes back\n" +
 		"Tab          choose a button: ← → pick · Enter taps\n" +
@@ -454,18 +488,20 @@ func (t *tui) Menu(ctx context.Context, replyTo int) {
 		"i            invite agents, in a group\n" +
 		"m            list the members, in a group\n" +
 		"↑ ↓ or j k   scroll\n" +
+		"s            stop the agent that is working. y does it\n" +
 		strings.Join(keys[:3], " · ") + "\n" + strings.Join(keys[3:], " · ") + "\n" +
-		"Esc          back to the room list · ? these keys · q quit\n\n" +
+		"Esc          back to the room list · ? these keys · q close\n\n" +
 		"The mouse: click a room to open it, a button to tap it, and\n" +
 		"x close to close the panel. Under each message, ↩ replies to\n" +
 		"it, 📋 copies it and ✕ deletes it, once you say y.\n" +
 		"Drag over text to select it, and y copies it. Right-click a\n" +
 		"message to copy all of it.\n\n" +
-		"The panel, where t, p, a, w, c, m and ? show what they list:\n" +
+		"The panel, where t, p, a, w, c, r, m and ? show what they list.\n" +
+		"The same key again closes it.\n" +
 		"x            close it, from the room list or a room\n" +
-		"Enter        writes once it is closed\n" +
-		"↑ ↓ or j k   scroll it, from a room\n" +
+		"↑ ↓ or j k   scroll it, while it has the keys\n" +
 		"Tab          choose its buttons; close it for the room's\n" +
+		"Shift+tab    give the keys to the room, or back to the panel\n" +
 		"In a list (t, p): ↑ ↓ choose, Enter opens, Esc back\n\n" +
 		"b asks y/n before it starts or stops Noodle.\n" +
 		"While you write, @ suggests agents.",
@@ -594,6 +630,7 @@ type tuiSnapshot struct {
 	msgs    []tuiMsg
 	working map[string]time.Time // agent -> since when it works
 	busy    map[string]bool      // pane -> a turn answers in it
+	typing  map[string]string    // pane -> the agent working there longest, the one s stops
 	counts  map[string]int       // pane -> its messages from others
 	seen    map[string]int       // pane -> as many of them as were on screen
 	last    map[string]int       // pane -> its newest message's index in msgs
@@ -621,7 +658,10 @@ func (s tuiSnapshot) project(pane string) string {
 }
 
 func (t *tui) snapshot() tuiSnapshot {
-	rooms := t.rooms() // before the lock: a rename moves the open room after the list changes
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	// The list and t.open are read under the same lock move holds across both changes.
+	rooms := t.rooms()
 	s := tuiSnapshot{user: t.user, rooms: rooms, members: map[string][]string{}, roomProject: map[string]string{},
 		active: t.state.ActiveProject()}
 	for _, pane := range slices.Concat(rooms[0], rooms[1]) {
@@ -630,9 +670,9 @@ func (t *tui) snapshot() tuiSnapshot {
 	for _, g := range t.state.GroupNames() {
 		s.members[g], _ = t.state.Members(g)
 	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
 	s.msgs, s.working, s.busy = make([]tuiMsg, len(t.msgs)), map[string]time.Time{}, map[string]bool{}
+	s.typing = map[string]string{}
+	typingSince := map[string]time.Time{}
 	s.counts, s.seen, s.last, s.open = t.counts(), maps.Clone(t.seen), map[string]int{}, t.open
 	for i, m := range t.msgs {
 		s.msgs[i] = *m
@@ -643,6 +683,10 @@ func (t *tui) snapshot() tuiSnapshot {
 			s.working[turn.agent] = turn.since
 		}
 		s.busy[turn.pane] = true
+		if since, ok := typingSince[turn.pane]; !ok || turn.since.Before(since) {
+			typingSince[turn.pane] = turn.since
+			s.typing[turn.pane] = turn.agent
+		}
 	}
 	if time.Now().Before(t.until) {
 		s.status, s.until = t.status, t.until
@@ -705,7 +749,7 @@ var placeholders = [...]string{
 	navigating: "Enter to go into the room, ? for keys",
 	inRoom:     "Enter to write here, ? for keys",
 	typing:     "Message, /command or @agent …",
-	choosing:   "Enter taps the button, Esc goes back",
+	choosing:   "Space writes a message. Enter taps, Esc goes back",
 }
 
 // tuiButton is a message's button: the message's ID and the button's index across its rows.
@@ -769,6 +813,11 @@ type tuiModel struct {
 	cfg       *Config
 	loops     *Loops
 	copy      func(text string) error   // puts text on the clipboard, through the screen's terminal
+	ping      func(text string) error   // asks the terminal for a desktop notification
+	focused   bool                      // the terminal has the keyboard; a reply here stays quiet
+	announced int                       // the newest message already considered for a ping
+	pingReady bool                      // the screen has opened, so what was already there stays quiet
+	pinged    map[string]time.Time      // pane -> when it last pinged
 	edit      func(path string) tea.Cmd // opens a file in the person's editor, the screen set aside meanwhile
 	mode      tuiMode
 	sections  [3][]string    // the sidebar's rooms: DMs, groups, projects
@@ -797,6 +846,7 @@ type tuiModel struct {
 	trail     []tuiStep // the lists the panel came from by picking, the last on top; Esc goes back to it
 	drill     bool      // the next panel takes the keys, its entry at drillAt chosen: one picked or gone back to
 	drillAt   int
+	roomKeys  bool           // the open room has the scroll keys and its shortcuts while a panel is also open
 	came      *tuiStep       // the panel whose button was tapped, its button chosen, until another panel shows
 	input     textarea.Model // focused while typing
 	w, h      int
@@ -809,6 +859,7 @@ type tuiModel struct {
 
 func newTUIModel(core tuiCore, cfg *Config) *tuiModel {
 	m := &tuiModel{core: core, cfg: cfg, loops: NewLoops(cfg), copy: func(text string) error { return osc52(os.Stdout, text) },
+		ping: func(text string) error { return osc9(os.Stdout, text) }, focused: true,
 		edit: editFile, view: viewport.New(80, 20), side: viewport.New(0, 0), input: newInput(),
 		cache: map[int]*tuiBlock{}, renderers: map[int]*glamour.TermRenderer{}}
 	m.refresh()
@@ -854,6 +905,12 @@ func (m *tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tuiTick:
 		m.refresh()
 		return m, tick(len(m.snap.working) > 0)
+	case tea.FocusMsg:
+		m.focused = true
+		return m, nil
+	case tea.BlurMsg:
+		m.focused = false
+		return m, nil
 	case tea.KeyMsg:
 		if cmd, done := m.key(msg); done {
 			return m, cmd
@@ -902,18 +959,6 @@ func (m *tuiModel) key(k tea.KeyMsg) (tea.Cmd, bool) {
 	}
 	if m.mode != typing {
 		return m.act(s), true
-	}
-	if m.snap.panel.id != 0 { // the line stays put while the panel is open
-		switch s {
-		case "esc":
-			m.stopWriting()
-		case "x":
-			m.stopWriting()
-			return m.act("x"), true
-		default:
-			m.core.answer("Press x to close the panel first.")
-		}
-		return nil, true
 	}
 	if at, handles, _ := m.mention(); len(handles) > 0 {
 		switch s {
@@ -1108,13 +1153,22 @@ func (m *tuiModel) click(x, y int) tea.Cmd {
 				m.core.closePanel()
 				m.refresh()
 			} else if i := slices.Index(m.sideAt, m.side.YOffset+y-2); i >= 0 && y-2 < m.side.Height {
+				if m.mode == typing {
+					m.stopWriting()
+				}
+				m.roomKeys = false
 				m.mode, m.button = choosing, tuiButton{p.id, i}
 				return m.press(m.button)
 			} else if i := buttonAt(line, slices.Concat(p.buttons...), left, x); i >= 0 {
+				m.roomKeys = false
 				return m.press(tuiButton{p.id, picks(p) + i})
 			}
+			m.focusPanel()
 			return nil
 		}
+	}
+	if _, in := m.pointAt(x, y); in {
+		m.focusRoom()
 	}
 	id := m.msgAt(x, y)
 	if id == 0 {
@@ -1133,10 +1187,6 @@ func (m *tuiModel) click(x, y int) tea.Cmd {
 	}
 	switch {
 	case cellAt(line, replyIcon, m.listW(), x):
-		if m.snap.panel.id != 0 {
-			m.core.answer("Press x to close the panel first.")
-			return nil
-		}
 		m.reply = id
 		if m.mode != typing {
 			return m.write("")
@@ -1259,6 +1309,14 @@ func (m *tuiModel) act(s string) tea.Cmd {
 		m.refresh()
 		return nil
 	}
+	if s == "shift+tab" && m.snap.panel.id != 0 && (m.mode == inRoom || m.mode == choosing) {
+		m.switchBox()
+		return nil
+	}
+	// A key that opened the panel closes it. On the room list those letters keep their own meaning.
+	if m.mode != navigating && m.samePanel(panelKey(s)) {
+		return m.dismissPanel()
+	}
 	switch m.mode {
 	case navigating:
 		return m.navKey(s)
@@ -1287,6 +1345,9 @@ func (m *tuiModel) navKey(s string) tea.Cmd {
 	case "n":
 		return m.ask(tuiPrompt{label: "new group", cmd: "/group", hint: "name, then @agents", agents: 1})
 	case "?":
+		if m.samePanel("/menu") {
+			return m.dismissPanel()
+		}
 		m.core.menu()
 	case "e":
 		if m.inGroup("e renames a group") {
@@ -1325,9 +1386,10 @@ func (m *tuiModel) roomKey(s string) tea.Cmd {
 			m.sel = tuiSel{}
 			return nil
 		}
-		if m.goBack() {
+		if !m.roomKeys && m.goBack() {
 			return nil
 		}
+		m.roomKeys = false
 		m.mode = navigating
 		m.core.hush()
 	case "q":
@@ -1351,7 +1413,9 @@ func (m *tuiModel) roomKey(s string) tea.Cmd {
 		}
 	case "b":
 		m.noodle()
-	case "n", "e", "d", "r":
+	case "s":
+		m.stopAsk()
+	case "n", "e", "d":
 		m.core.answer("Press Esc to go back to the room list first.")
 	default:
 		if cmd := menuCmd(s); cmd != "" {
@@ -1375,6 +1439,50 @@ func (m *tuiModel) noodle() {
 		verb, question = "stop", "Stop Noodle for "+project+"? y/n"
 	}
 	m.confirm = tuiConfirm{question, verb, func() { m.say(pane, "/noodle "+verb+" "+project) }}
+}
+
+// stopAsk asks, in the status line, whether to stop the agent that has been working longest
+// in the open room. With none working, it says so.
+func (m *tuiModel) stopAsk() {
+	agent := m.snap.typing[m.pane]
+	if agent == "" {
+		m.core.answer("Nobody is working on a turn here.")
+		return
+	}
+	pane := m.pane
+	m.confirm = tuiConfirm{"Stop " + agent + "? y/n", "stop", func() { m.say(pane, "/stop "+agent) }}
+}
+
+// panelKey is the command key s shows in the panel, "" for a key that doesn't.
+func panelKey(s string) string {
+	switch s {
+	case "?":
+		return "/menu"
+	case "m":
+		return "/members"
+	}
+	return menuCmd(s)
+}
+
+// samePanel reports whether the open panel is what cmd shows. A plan opened from the
+// plans list still counts as /plans.
+func (m *tuiModel) samePanel(cmd string) bool {
+	if cmd == "" || m.snap.panel.id == 0 {
+		return false
+	}
+	open, _ := splitCommand(m.snap.cmd)
+	want, _ := splitCommand(cmd)
+	return open != "" && open == want
+}
+
+// dismissPanel closes the panel. Choosing its buttons returns to the room.
+func (m *tuiModel) dismissPanel() tea.Cmd {
+	m.core.closePanel()
+	if m.mode == choosing {
+		m.mode = inRoom
+	}
+	m.refresh()
+	return nil
 }
 
 // menuCmd is the /menu command key s sends in a room, "" for none.
@@ -1464,13 +1572,8 @@ func (m *tuiModel) mentionList(handles []string, first int) string {
 	return strings.Join(parts, "  ")
 }
 
-// write moves to the input line, starting it with text unless text is "". The panel has the
-// keys while it is open, so the line stays closed and the status line says to press x.
+// write moves to the input line, starting it with text unless text is "".
 func (m *tuiModel) write(text string) tea.Cmd {
-	if m.snap.panel.id != 0 {
-		m.core.answer("Press x to close the panel first.")
-		return nil
-	}
 	if text != "" {
 		m.input.SetValue(text)
 		m.input.CursorEnd()
@@ -1483,11 +1586,7 @@ func (m *tuiModel) write(text string) tea.Cmd {
 func (m *tuiModel) ask(p tuiPrompt) tea.Cmd {
 	m.prompt, m.pick = p, 0
 	m.input.Reset()
-	cmd := m.write("")
-	if m.mode != typing {
-		m.prompt = tuiPrompt{} // the panel refused the line, so the question goes with it
-	}
-	return cmd
+	return m.write("")
 }
 
 // inGroup reports whether the open room is a group. Elsewhere it says what the key is for.
@@ -1514,12 +1613,70 @@ func (m *tuiModel) move(d int) {
 	}
 }
 
-// scroller is what the scroll keys scroll: the panel while it's open, else the room.
+// panelHasKeys reports whether the open panel has the scroll keys and its own shortcuts.
+func (m *tuiModel) panelHasKeys() bool {
+	return m.snap.panel.id != 0 && !m.roomKeys && (m.mode == inRoom || m.mode == choosing)
+}
+
+// roomHasKeys reports whether the open room's box has the keys. The input line has its own.
+func (m *tuiModel) roomHasKeys() bool {
+	switch {
+	case m.mode == navigating || m.mode == typing:
+		return false
+	case m.snap.panel.id == 0:
+		return true
+	default:
+		return m.roomKeys && m.mode == inRoom
+	}
+}
+
+// scroller is what the scroll keys scroll. A panel has them until shift+tab gives them to the room.
 func (m *tuiModel) scroller() *viewport.Model {
-	if m.snap.panel.id != 0 {
+	if m.snap.panel.id != 0 && !m.roomKeys {
 		return &m.side
 	}
 	return &m.view
+}
+
+// switchBox moves the keys between the open panel and the room. The panel stays open.
+func (m *tuiModel) switchBox() {
+	if m.roomKeys {
+		m.focusPanel()
+		return
+	}
+	m.focusRoom()
+}
+
+// focusRoom gives the open room the scroll keys and the room's shortcuts.
+func (m *tuiModel) focusRoom() {
+	if m.snap.panel.id == 0 || m.mode == typing || m.mode == navigating {
+		return
+	}
+	m.roomKeys = true
+	if m.mode == choosing {
+		m.mode = inRoom
+	}
+}
+
+// focusPanel gives the panel the scroll keys. A list takes the shortcuts again, its item still chosen.
+func (m *tuiModel) focusPanel() {
+	if m.snap.panel.id == 0 || m.mode == typing || m.mode == navigating {
+		return
+	}
+	m.roomKeys = false
+	p := m.snap.panel
+	if m.mode == choosing || picks(p) == 0 {
+		return
+	}
+	n := m.buttonCount(p.id)
+	if n == 0 {
+		return
+	}
+	i := 0
+	if m.button.msg == p.id {
+		i = min(m.button.i, n-1)
+	}
+	m.mode, m.button = choosing, tuiButton{p.id, i}
 }
 
 // withButtons are the IDs of the pane's messages that have buttons, oldest first.
@@ -1542,6 +1699,7 @@ func (m *tuiModel) choose() {
 			m.core.answer("The panel has no buttons. x closes it.")
 			return
 		}
+		m.roomKeys = false
 		m.mode, m.button = choosing, tuiButton{p.id, 0}
 		m.refresh()
 		return
@@ -1581,6 +1739,8 @@ func (m *tuiModel) buttonKey(s string) tea.Cmd {
 			m.view.GotoBottom() // where its answer comes
 		}
 		cmd = m.press(m.button)
+	case " ", "space":
+		cmd = m.write("")
 	case "esc":
 		if m.button.msg != m.snap.panel.id || !m.goBack() {
 			m.mode = inRoom
@@ -1845,9 +2005,9 @@ func (m *tuiModel) layout() {
 func (m *tuiModel) roomTop() int { return 2 + m.over + chatHead }
 
 // refresh rereads the room's state and redraws the open pane. The open room is the one the
-// front end says, unless that room isn't made yet, such as a group being renamed. A rename or a
-// delete moves the open room before the room list, so the list is read first: a list without
-// the old room comes with the open room already moved, and the open room is never lost.
+// front end says when that room is in the list. A rename changes the list and the open room
+// together, so the open room stays in the list. A pane that is no longer a room falls back to
+// the active project, then the first room.
 func (m *tuiModel) refresh() {
 	m.snap = m.core.snapshot()
 	m.sections = m.snap.rooms
@@ -1890,6 +2050,72 @@ func (m *tuiModel) refresh() {
 			m.view.GotoBottom()
 		}
 	}
+	m.pingNew()
+}
+
+// pingGap is the quiet between desktop notifications for one room.
+const pingGap = 10 * time.Second
+
+// pingNew asks the terminal to show a notification for a message that arrived since the
+// screen opened. A reply in another room always counts, and so does any card with buttons.
+// A reply in the open room counts only while the terminal is in the background. The messages
+// already on screen at open stay quiet, and a room pings at most once per pingGap.
+func (m *tuiModel) pingNew() {
+	if !m.pingReady {
+		for _, msg := range m.snap.msgs {
+			m.announced = max(m.announced, msg.id)
+		}
+		m.pingReady = true
+		return
+	}
+	if m.ping == nil || !m.cfg.notifies() {
+		for _, msg := range m.snap.msgs {
+			m.announced = max(m.announced, msg.id)
+		}
+		return
+	}
+	if m.pinged == nil {
+		m.pinged = map[string]time.Time{}
+	}
+	for _, msg := range m.snap.msgs {
+		if msg.id <= m.announced {
+			continue
+		}
+		if !m.wantsPing(msg) {
+			m.announced = msg.id
+			continue
+		}
+		if since, ok := m.pinged[msg.pane]; ok && time.Since(since) < pingGap {
+			m.announced = msg.id
+			continue
+		}
+		room := parseChat(msg.pane).Name
+		if room == "" {
+			room = msg.pane
+		}
+		if err := m.ping(msg.from + " in " + room + ": " + firstLine(msg.text)); err != nil {
+			return
+		}
+		m.pinged[msg.pane] = time.Now()
+		m.announced = msg.id
+	}
+}
+
+// wantsPing reports whether msg should ping. The person's own messages never do.
+func (m *tuiModel) wantsPing(msg tuiMsg) bool {
+	if msg.from == "" || msg.from == m.snap.user || strings.TrimSpace(msg.text) == "" {
+		return false
+	}
+	if len(msg.buttons) > 0 {
+		return true
+	}
+	if _, ok := m.cfg.Agents[msg.from]; !ok {
+		return false
+	}
+	if msg.pane != m.pane {
+		return true
+	}
+	return !m.focused
 }
 
 // followPanel keeps the keys with the panel as it changes. A panel that comes from picking an
@@ -1904,9 +2130,10 @@ func (m *tuiModel) followPanel() {
 	was := m.shownID
 	switch {
 	case p.id == 0:
-		m.trail = nil
+		m.trail, m.roomKeys = nil, false
 	case m.drill && m.mode != typing:
-		if picks(p) > 0 { // a panel that lists nothing to pick leaves the keys where they were
+		m.roomKeys = false // a list this opens takes the keys
+		if picks(p) > 0 {  // a panel that lists nothing to pick leaves the keys where they were
 			m.mode, m.button = choosing, tuiButton{p.id, min(m.drillAt, m.buttonCount(p.id)-1)}
 		}
 	case m.snap.cmd == m.shownCmd:
@@ -1914,12 +2141,13 @@ func (m *tuiModel) followPanel() {
 			m.button.msg = p.id
 		}
 	case m.came != nil && m.came.cmd == m.shownCmd && m.mode != typing:
+		m.roomKeys = false
 		m.trail = append(m.trail, *m.came)
 		if m.buttonCount(p.id) > 0 {
 			m.mode, m.button = choosing, tuiButton{p.id, 0}
 		}
 	default:
-		m.trail = nil
+		m.trail, m.roomKeys = nil, false
 	}
 	m.drill, m.drillAt, m.came = false, 0, nil
 	m.shownID, m.shownCmd = p.id, m.snap.cmd
@@ -2614,10 +2842,11 @@ func (m *tuiModel) keys() []tuiKey {
 		return []tuiKey{{"enter", "send", 0}, {"ctrl+enter", "new line", 1}, {"@", "an agent", 1}, {"esc", "back", 0},
 			{"pgup/pgdn", "scroll", 2}, {"ctrl+c", "quit", 1}}
 	case m.mode == choosing && m.button.msg == panel.id && m.button.i < picks(panel):
-		return []tuiKey{{"↑/↓", "choose", 0}, {"enter", "open", 0}, {"esc", "back", 0}, {"x", "close panel", 0}}
+		return []tuiKey{{"↑/↓", "choose", 0}, {"enter", "open", 0}, {"esc", "back", 0}, {"space", "type", 2}, {"x", "close panel", 0},
+			{"shift+tab", "room", 1}}
 	case m.mode == choosing && panel.id != 0:
 		return []tuiKey{{"←/→", "choose", 0}, {"enter", "tap", 0}, {"↑/↓", "other row", 1}, {"esc", "back", 0},
-			{"x", "close panel", 0}}
+			{"x", "close panel", 0}, {"space", "type", 2}, {"shift+tab", "room", 1}}
 	case m.mode == choosing:
 		return []tuiKey{{"←/→", "choose", 0}, {"enter", "tap", 0}, {"↑/↓", "other message", 1}, {"esc", "back", 0}}
 	case m.mode == inRoom:
@@ -2626,8 +2855,12 @@ func (m *tuiModel) keys() []tuiKey {
 			keys = []tuiKey{{"y", "copy", 0}, {"esc", "unselect", 0}, {"enter", "type", 0}}
 		}
 		if panel.id != 0 {
-			keys = slices.DeleteFunc(keys, func(k tuiKey) bool { return k.key == "enter" })
 			keys = append(keys, tuiKey{"x", "close panel", 0})
+			does := "room"
+			if m.roomKeys {
+				does = "panel"
+			}
+			keys = append(keys, tuiKey{"shift+tab", does, 1})
 		}
 		if (panel.id != 0 && len(panelRows(panel)) > 0) || (panel.id == 0 && len(m.withButtons()) > 0) {
 			keys = append(keys, tuiKey{"tab", "buttons", 1})
@@ -2641,8 +2874,9 @@ func (m *tuiModel) keys() []tuiKey {
 		for _, k := range tuiMenu {
 			keys = append(keys, tuiKey{string(k.key), k.label, 1})
 		}
+		keys = append(keys, tuiKey{"s", "stop", 1})
 		return append(keys, tuiKey{"↑↓", "scroll", 3}, tuiKey{"pgup/pgdn", "scroll", 4},
-			tuiKey{"?", "help", 2}, tuiKey{"q", "quit", 3})
+			tuiKey{"?", "help", 2}, tuiKey{"q", "close", 3})
 	}
 	keys := []tuiKey{{"↑↓", "move", 0}, {"enter", "room", 0}}
 	if panel.id != 0 {
@@ -2652,7 +2886,7 @@ func (m *tuiModel) keys() []tuiKey {
 	if parseChat(m.pane).Kind == GroupChat {
 		keys = append(keys, tuiKey{"e", "rename", 3}, tuiKey{"d", "delete", 3})
 	}
-	return append(keys, tuiKey{"r", "refresh", 5}, tuiKey{"pgup/pgdn", "scroll", 4}, tuiKey{"?", "help", 1}, tuiKey{"q", "quit", 1})
+	return append(keys, tuiKey{"r", "refresh", 5}, tuiKey{"pgup/pgdn", "scroll", 4}, tuiKey{"?", "help", 1}, tuiKey{"q", "close", 1})
 }
 
 // keyBar draws keys as claude-monitor's help line, "key does • key does", in w cells. While it
@@ -2686,7 +2920,7 @@ func keyBar(keys []tuiKey, w int) string {
 func (m *tuiModel) panelBox(w, h int) []string {
 	p := m.snap.panel
 	edge, look := border, plainButtons
-	if m.mode == inRoom || m.mode == choosing {
+	if m.panelHasKeys() {
 		edge = focus
 	}
 	if m.mode == choosing && m.button.msg == p.id && m.button.i >= picks(p) {
@@ -2732,7 +2966,7 @@ func (m *tuiModel) main(w, h int) []string {
 	switch {
 	case m.mode == typing:
 		edge = focus
-	case m.mode != navigating && m.snap.panel.id == 0:
+	case m.roomHasKeys():
 		room = focus
 	}
 	var out []string

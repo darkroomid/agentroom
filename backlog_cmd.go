@@ -123,7 +123,11 @@ func (r *Room) pullJira(ctx context.Context, replyTo int, verbose bool) {
 	case err != nil:
 		log.Printf("jira pull: %v", err)
 		if verbose || !sameErr {
-			r.say(ctx, "❌ Jira pull: "+err.Error(), replyTo)
+			text := "❌ Jira pull: " + err.Error()
+			if rep.changed() {
+				text += "\n" + strings.TrimSpace(formatPull(rep, false))
+			}
+			r.say(ctx, text, replyTo)
 		}
 		return
 	case !rep.changed() && !verbose:

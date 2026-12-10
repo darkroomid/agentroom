@@ -267,7 +267,7 @@ func TestTUITabThenRightThenEnterTapsTheSecondButton(t *testing.T) {
 	h.press(escape, letter('1'), letter('2'))
 	h.press(tab, arrow(tea.KeyRight), enter)
 	h.waitFor(t, "This chat works in proj now")
-	if s := h.screen(); strings.Contains(s, "works in other") || strings.Contains(s, "←/→ choose") || !strings.Contains(s, "esc back • x close panel") {
+	if s := h.screen(); strings.Contains(s, "works in other") || !strings.Contains(s, "enter type • esc back") {
 		t.Errorf("a digit tapped, or the tap didn't go back to the room:\n%s", s)
 	}
 }
@@ -326,7 +326,7 @@ func TestTUIEscLeavesTheButtonsWithoutTapping(t *testing.T) {
 	}
 	h.press(escape)
 	time.Sleep(200 * time.Millisecond)
-	if s := h.screen(); strings.Contains(s, "works in other") || strings.Contains(s, "←/→ choose") || !strings.Contains(s, "esc back • x close panel") {
+	if s := h.screen(); strings.Contains(s, "works in other") || !strings.Contains(s, "enter type • esc back") {
 		t.Errorf("Esc tapped, or didn't go back to the room:\n%s", s)
 	}
 }
@@ -445,6 +445,9 @@ func TestTUIFilesAreWrittenAndShown(t *testing.T) {
 func TestTUIRoomKeysInTheRoomListSendNothingAndSayToGoIn(t *testing.T) {
 	keys := map[string]tea.KeyMsg{"tab": tab, "o": letter('o'), "/": letter('/'), "i": letter('i'), "m": letter('m')}
 	for _, k := range tuiMenu {
+		if k.key == 'r' { // r refreshes the room list
+			continue
+		}
 		keys[string(k.key)] = letter(k.key)
 	}
 	for name, key := range keys {
@@ -460,6 +463,17 @@ func TestTUIRoomKeysInTheRoomListSendNothingAndSayToGoIn(t *testing.T) {
 			}
 		})
 	}
+	t.Run("r", func(t *testing.T) {
+		h := newTUIHarness(t)
+		h.goTo(t, "proj")
+		before := h.said("proj")
+		h.press(letter('r'))
+		s := h.screen()
+		if h.said("proj") != before || h.m.mode != navigating || h.m.input.Value() != "" ||
+			strings.Contains(s, "Press Enter to go into the room first.") || !strings.Contains(s, "r refresh") {
+			t.Errorf("r in the room list didn't stay a refresh; proj holds:\n%s\nthe screen:\n%s", h.said("proj"), s)
+		}
+	})
 }
 
 func TestTUIEscGoesBackOneStepAtATime(t *testing.T) {
@@ -527,7 +541,7 @@ func TestTUIHelpListsTheMenuLettersUnderARoomsKeys(t *testing.T) {
 	if room < strings.Index(s, "Keys in the room list") {
 		t.Fatalf("the help doesn't list a room's keys after the room list's:\n%s", s)
 	}
-	for _, k := range []string{"t /todos", "p /plans", "b /noodle", "a /projects", "w /where", "c /prd"} {
+	for _, k := range []string{"t /todos", "p /plans", "b /noodle", "a /projects", "w /where", "c /prd", "r /routines"} {
 		if i := strings.Index(s, k); i < room {
 			t.Errorf("the help doesn't list %q under a room's keys:\n%s", k, s)
 		}
@@ -780,7 +794,7 @@ func TestADMTurnRunsInTheWorkspaceWithItsOwnTranscript(t *testing.T) {
 	if cwd := strings.TrimSpace(h.file("cwd")); cwd != h.room.cfg.WorkspaceRoot {
 		t.Errorf("the DM's turn ran in %s, not the workspace %s", cwd, h.room.cfg.WorkspaceRoot)
 	}
-	if env := h.file("env"); env != "AGENTROOM_AGENT=engineer\nAGENTROOM_PROJECT=\n" {
+	if env, want := h.file("env"), "AGENTROOM_AGENT=engineer\nAGENTROOM_PROJECT=\nAGENTROOM_WORKSPACE="+h.room.cfg.WorkspaceRoot+"\n"; env != want {
 		t.Errorf("the DM's turn was told:\n%s", env)
 	}
 	if !strings.Contains(h.file("system.txt"), "workspace folder "+h.room.cfg.WorkspaceRoot) {
@@ -1321,7 +1335,7 @@ func TestADMWorksInTheProjectUsePicks(t *testing.T) {
 	root := h.room.cfg.WorkspaceRoot
 	h.room.state.SetActive("other")
 	h.ask(t, "dm:product", "first")
-	if cwd := strings.TrimSpace(h.file("cwd")); cwd != root || h.file("env") != "AGENTROOM_AGENT=product\nAGENTROOM_PROJECT=\n" {
+	if cwd := strings.TrimSpace(h.file("cwd")); cwd != root || h.file("env") != "AGENTROOM_AGENT=product\nAGENTROOM_PROJECT=\nAGENTROOM_WORKSPACE="+root+"\n" {
 		t.Fatalf("before /use the DM's turn ran in %s, told:\n%s", cwd, h.file("env"))
 	}
 
@@ -1525,6 +1539,139 @@ func TestTUIHeaderSaysWhetherNoodleRuns(t *testing.T) {
 	h.sayAndNotice(t, "dm:product", "/use proj", "📌 This chat works in proj now.")
 	if got := h.noodleLine(); !strings.HasPrefix(got, "noodle: running · since ") {
 		t.Errorf("a DM that works in proj: %q", got)
+	}
+}
+
+func TestWhereInADMResetsOnlyThatAgent(t *testing.T) {
+	h := newTUIHarness(t)
+	h.addAgent(&AgentConfig{Name: "engineer"})
+	h.goTo(t, "dm:product")
+	h.typeLine("/use proj")
+	h.waitFor(t, "This chat works in proj now")
+	h.typeLine("/where")
+	s := h.waitFor(t, "[🧹 Reset product]")
+	if strings.Contains(s, "Reset engineer") {
+		t.Errorf("/where offered Reset for an agent who does not speak here:\n%s", s)
+	}
+}
+
+func TestNoodleHonorsAProjectTag(t *testing.T) {
+	h := newTUIHarness(t)
+	h.sayAndNotice(t, "proj", "/noodle #other", "🍜 Noodle for other: stopped")
+	h.sayAndNotice(t, "proj", "/noodle #missing", "❌")
+}
+
+func TestNoodleStartReportsALoopThatExitsImmediately(t *testing.T) {
+	h := newTUIHarness(t)
+	h.room.cfg.NoodleCmd = []string{"sh", "-c", "echo gone >&2; exit 1"}
+	h.sayAndNotice(t, "proj", "/noodle start", "❌ noodle for proj exited. Log: ")
+	if h.room.loops.Running("proj") {
+		t.Error("a loop that exited is still running")
+	}
+}
+
+func TestTUIStopAsksThenStopsTheWorkingAgent(t *testing.T) {
+	h := newTUIHarness(t)
+	h.room.cfg.DefaultAgent = "product"
+	h.setMode("wait")
+	h.room.state.SetSession("product", "proj", "old-sess")
+	h.goTo(t, "proj")
+	h.press(enter, letter('s'))
+	if got := h.notice(); !strings.Contains(got, "Nobody is working on a turn here.") {
+		t.Errorf("s with nobody working: %q", got)
+	}
+	h.ui.say("proj", "hello")
+	waitFor(t, "the turn to start", func() bool { return strings.Contains(h.file("resumes"), "old-sess") })
+	h.press(letter('s'))
+	if got := h.status(); got != "Stop product? y/n" {
+		t.Fatalf("s asked %q", got)
+	}
+	h.press(letter('n'))
+	if !h.room.busy("product", "proj") {
+		t.Fatal("n stopped the turn")
+	}
+	h.press(letter('s'), letter('y'))
+	if s := h.waitFor(t, "stopped product's turn"); !strings.Contains(s, "stopped product's turn") {
+		t.Fatalf("the room showed:\n%s", s)
+	}
+	waitFor(t, "the turn to end", func() bool { return !h.room.busy("product", "proj") })
+	if got := h.room.state.Session("product", "proj"); got != "old-sess" {
+		t.Errorf("session after stop = %q, want it kept", got)
+	}
+}
+
+func TestTUIPingsWhenAnAgentNeedsYou(t *testing.T) {
+	h := newTUIHarness(t)
+	var pings []string
+	h.m.ping = func(text string) error {
+		pings = append(pings, text)
+		return nil
+	}
+	h.goTo(t, "proj")
+	h.screen()
+	ctx := context.Background()
+	h.ui.Post(ctx, Post{As: "product", Project: "proj", Text: "watching this"})
+	h.screen()
+	if len(pings) != 0 {
+		t.Errorf("a reply in the open room pinged %q", pings)
+	}
+	h.ui.Post(ctx, Post{As: "product", Project: "other", Text: "look at the log\nand the rest"})
+	h.screen()
+	if len(pings) != 1 || pings[0] != "product in other: look at the log" {
+		t.Fatalf("another room: %q", pings)
+	}
+	h.ui.Post(ctx, Post{As: "product", Project: "other", Text: "again"})
+	h.screen()
+	if len(pings) != 1 {
+		t.Fatalf("a burst pinged %q", pings)
+	}
+	h.m.pinged["other"] = time.Now().Add(-pingGap - time.Second)
+	h.ui.Post(ctx, Post{As: "product", Project: "other", Text: "later"})
+	h.screen()
+	if len(pings) != 2 || pings[1] != "product in other: later" {
+		t.Fatalf("after the quiet: %q", pings)
+	}
+	h.ui.Post(ctx, Post{As: "product", Project: "proj", Text: "approve this", Buttons: [][]Button{{{Label: "Approve", Data: "plan-ok:proj:1"}}}})
+	h.screen()
+	if len(pings) != 3 || pings[2] != "product in proj: approve this" {
+		t.Fatalf("a card while the room is open: %q", pings)
+	}
+	h.m.pinged["proj"] = time.Now().Add(-pingGap - time.Second)
+	h.m.Update(tea.BlurMsg{})
+	h.ui.Post(ctx, Post{As: "product", Project: "proj", Text: "while you were away"})
+	h.screen()
+	if len(pings) != 4 || pings[3] != "product in proj: while you were away" {
+		t.Fatalf("the open room in the background: %q", pings)
+	}
+	h.m.Update(tea.FocusMsg{})
+	h.m.cfg.Notify = "off"
+	h.ui.Post(ctx, Post{As: "product", Project: "other", Text: "quiet"})
+	h.screen()
+	if len(pings) != 4 {
+		t.Errorf("notify off still pinged %q", pings)
+	}
+}
+
+func TestAFollowUpAfterUseRunsInTheNewProject(t *testing.T) {
+	h := newTUIHarness(t)
+	h.room.state.SetSession("product", "dm:product", "old-sess")
+	h.setMode("wait")
+	h.goTo(t, "dm:product")
+	h.ui.say("dm:product", "first")
+	waitFor(t, "the first turn to start", func() bool { return strings.Contains(h.file("resumes"), "old-sess") })
+	h.sayAndNotice(t, "dm:product", "/use proj", "📌 This chat works in proj now.")
+	h.ui.say("dm:product", "second")
+	h.waitIn(t, "dm:product", "pick this up next")
+	if err := os.WriteFile(filepath.Join(h.bin, "go"), []byte("1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "both turns", func() bool { return len(h.turns()) >= 2 })
+	want := filepath.Join(h.room.cfg.WorkspaceRoot, "proj")
+	if cwd := strings.TrimSpace(h.file("cwd")); cwd != want {
+		t.Errorf("the follow-up ran in %s, want %s", cwd, want)
+	}
+	if got := h.lastResume(); got != "" {
+		t.Errorf("the follow-up resumed %q, a session from before /use", got)
 	}
 }
 
@@ -1735,7 +1882,7 @@ func TestTUIKeyBarDropsTheLeastUsefulKeysWhenNarrow(t *testing.T) {
 	shown := func(all []string, dropped ...string) string {
 		return strings.Join(slices.DeleteFunc(slices.Clone(all), func(k string) bool { return slices.Contains(dropped, k) }), " • ")
 	}
-	list := []string{"↑↓ move", "enter room", "n new group", "r refresh", "pgup/pgdn scroll", "? help", "q quit"}
+	list := []string{"↑↓ move", "enter room", "n new group", "r refresh", "pgup/pgdn scroll", "? help", "q close"}
 	for _, w := range []int{160, 100} {
 		if got := bar(w); got != shown(list) {
 			t.Errorf("the room list's key bar at %d columns:\n got %q\nwant %q", w, got, shown(list))
@@ -1743,11 +1890,11 @@ func TestTUIKeyBarDropsTheLeastUsefulKeysWhenNarrow(t *testing.T) {
 	}
 	h.press(enter)
 	room := []string{"enter type", "esc back", "tab buttons", "o open file", "t todos", "p plans", "b noodle",
-		"a projects", "w where", "c PRDs", "↑↓ scroll", "pgup/pgdn scroll", "? help", "q quit"}
-	if got, want := bar(160), shown(room, "pgup/pgdn scroll"); got != want {
+		"a projects", "w where", "c PRDs", "r routines", "s stop", "↑↓ scroll", "pgup/pgdn scroll", "? help", "q close"}
+	if got, want := bar(160), shown(room, "pgup/pgdn scroll", "q close"); got != want {
 		t.Errorf("a room's key bar at 160 columns:\n got %q\nwant %q", got, want)
 	}
-	if got, want := bar(100), shown(room, "pgup/pgdn scroll", "↑↓ scroll", "q quit", "? help", "o open file"); got != want {
+	if got, want := bar(100), shown(room, "pgup/pgdn scroll", "↑↓ scroll", "q close", "? help", "o open file", "s stop", "r routines"); got != want {
 		t.Errorf("a room's key bar at 100 columns:\n got %q\nwant %q", got, want)
 	}
 }

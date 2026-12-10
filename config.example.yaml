@@ -8,6 +8,8 @@ state_file: /home/you/.agentroom/state.json
 listener: product              # this bot receives group messages (privacy mode OFF)
 default_agent: ""              # "" = only answer when addressed
 timeout_minutes: 20
+# notify: off                     # the terminal pings when an agent replies in another room,
+#                                 # or a card has buttons. On for the terminal UI unless this says off
 # An agent's chat session is dropped once it grows past this many tokens; its next turn starts
 # fresh, with the group's recent messages. Every call re-reads the whole session, so a long
 # one costs on each message. -1 keeps sessions forever.
@@ -44,6 +46,8 @@ noodle_cmd: ["noodle", "start"]
 #   Edit(~/notes/**)               path in your home folder
 # A folder OUTSIDE the project also needs add_dirs, or Claude Code won't touch it.
 # disallowed_tools always wins over allowed_tools.
+# A writable turn may also run `agentroom memory add`, `forget` and `replace`. agentroom adds
+# that allow itself. A read-only turn does not get it.
 agents:
   product:
     token_env: TG_PRODUCT_TOKEN
@@ -71,4 +75,4 @@ agents:
     command: qa
     prompt_file: prompts/qa.md
     add_dirs: ["/home/you/workspace/.backlog"]   # plans and specs
-    allowed_tools: "Read,Grep,Glob,Skill,Bash(go test:*),Bash(go vet:*),Bash(go build:*),Bash(git diff:*),Bash(noodle worktree list:*)"
+    allowed_tools: "Read,Grep,Glob,Skill,Bash(go test:*),Bash(go vet:*),Bash(go build:*),Bash(git diff:*),Bash(git show:*),Bash(git rev-parse:*),Bash(ls -td:*),Bash(jq:*),Bash(noodle worktree list:*)"

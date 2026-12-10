@@ -298,3 +298,13 @@ func TestOSC52SendsTheTextInBase64(t *testing.T) {
 		t.Error("a write to a closed file copied without an error")
 	}
 }
+
+func TestOSC9SendsTheText(t *testing.T) {
+	var b bytes.Buffer
+	if err := osc9(&b, "product in proj: on it\nnext"); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := b.String(), "\x1b]9;product in proj: on itnext\a"; got != want {
+		t.Errorf("the sequence is %q, want %q", got, want)
+	}
+}

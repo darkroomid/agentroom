@@ -130,7 +130,7 @@ func TestTUIListCommandsShowInThePanel(t *testing.T) {
 	}
 }
 
-// t, p, a, w and c show in the panel.
+// t, p, a, w, c and r show in the panel.
 func TestTUIMenuLettersSendTheirCommandsInARoom(t *testing.T) {
 	for _, c := range []struct {
 		key                rune
@@ -141,6 +141,7 @@ func TestTUIMenuLettersSendTheirCommandsInARoom(t *testing.T) {
 		{'a', "/projects", "projects", "Projects in"},
 		{'w', "/where", "where · proj", "This room is proj."},
 		{'c', "/prd", "PRDs", "No PRDs yet"},
+		{'r', "/routines", "routines", "No routines."},
 	} {
 		t.Run(string(c.key), func(t *testing.T) {
 			h := newTUIHarness(t)
@@ -157,6 +158,45 @@ func TestTUIMenuLettersSendTheirCommandsInARoom(t *testing.T) {
 				t.Errorf("%c: proj holds %q; the screen:\n%s", c.key, h.said("proj"), s)
 			}
 		})
+	}
+}
+
+// The key that opened the panel closes it, including while its list has the keys.
+// A different panel key still replaces it.
+func TestTUISamePanelKeyClosesIt(t *testing.T) {
+	h := newTUIHarness(t)
+	h.goTo(t, "proj")
+	h.press(enter, letter('t'))
+	h.waitPanel(t, "todos · proj", "The proj backlog has no items")
+	h.press(letter('t'))
+	if title, _ := h.panel(); title != "" {
+		t.Fatalf("t again left %q open", title)
+	}
+	h.press(letter('a'))
+	h.waitPanel(t, "projects", "Projects in")
+	h.press(letter('p'))
+	h.waitPanel(t, "plans · proj", "No plan in proj yet")
+	h.press(letter('p'))
+	if title, _ := h.panel(); title != "" {
+		t.Fatalf("p again left %q open", title)
+	}
+	h.press(letter('?'))
+	h.waitPanel(t, "keys", "Keys in a room")
+	h.press(letter('?'))
+	if title, _ := h.panel(); title != "" {
+		t.Fatalf("? again left %q open", title)
+	}
+
+	h.returnIDs(t)
+	h.press(letter('t'))
+	h.waitPanel(t, "todos · proj", "Backlog for proj")
+	waitFor(t, "the list to take the keys", func() bool { return strings.Contains(h.screen(), "› 1. Return IDs #feature") })
+	if h.m.mode != choosing {
+		t.Fatalf("the todo list left the keys in %v", h.m.mode)
+	}
+	h.press(letter('t'))
+	if title, _ := h.panel(); title != "" || h.m.mode != inRoom {
+		t.Fatalf("t again left %q open in %v", title, h.m.mode)
 	}
 }
 
@@ -182,7 +222,6 @@ func TestTUIApprovingAPlanInThePanel(t *testing.T) {
 		t.Errorf("the transcript: %+v", e)
 	}
 
-	h.press(letter('x'))
 	h.typeLine("/plans 2")
 	h.waitPanel(t, "plan #2", "Approve to let Noodle build it.")
 	h.press(escape, tab, arrow(tea.KeyDown), arrow(tea.KeyRight), enter) // past the plan to open
@@ -207,7 +246,7 @@ func TestTUIXClosesThePanel(t *testing.T) {
 	}
 	h.press(enter, letter('a'))
 	h.waitPanel(t, "projects", "Projects in")
-	if s := h.screen(); strings.Contains(s, "enter type") || !strings.Contains(s, "esc back • x close panel") {
+	if s := h.screen(); !strings.Contains(s, "enter type • esc back • x close panel") {
 		t.Errorf("a room's keys with the panel open:\n%s", s)
 	}
 	h.m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
@@ -236,64 +275,185 @@ func TestTUIXClosesThePanel(t *testing.T) {
 	}
 	h.press(letter('a'))
 	h.waitPanel(t, "projects", "Projects in")
-	h.press(enter, letter('z'))
-	if title, _ := h.panel(); title != "projects" || h.m.input.Value() != "" || h.m.mode == typing {
-		t.Errorf("enter with the panel open: panel %q, line %q, mode %v", title, h.m.input.Value(), h.m.mode)
-	}
-	if got := h.notice(); got != "Press x to close the panel first." {
-		t.Errorf("enter with the panel open said %q", got)
-	}
-	h.press(letter('x'))
-	if title, _ := h.panel(); title != "" {
-		t.Fatalf("x left the panel %q", title)
-	}
 	h.press(enter, letter('x'))
-	if h.m.input.Value() != "x" {
-		t.Errorf("x while writing, the panel closed: the line holds %q", h.m.input.Value())
+	if title, _ := h.panel(); title != "projects" || h.m.input.Value() != "x" {
+		t.Errorf("x while writing: the panel is %q, the line holds %q", title, h.m.input.Value())
 	}
 }
 
-// The input line stays closed while the panel is open, beside the room and over it.
-// Enter and a letter leave it empty, and the status line says to press x. After x, Enter writes.
-func TestTUITheInputLineStaysClosedWhileThePanelIsOpen(t *testing.T) {
+// A chat sent with the panel open is a new message. Enter writes it beside the panel.
+// Space writes it while a list has the keys. Neither one is a reply.
+func TestTUIAChatSendsWhileThePanelIsOpen(t *testing.T) {
 	h := newTUIHarness(t)
+	h.returnIDs(t)
 	h.goTo(t, "proj")
+	h.m.Update(tea.WindowSizeMsg{Width: 160, Height: 40})
+	h.press(enter, letter('a'))
+	h.waitPanel(t, "projects", "Projects in")
 	h.press(enter)
-	for _, size := range [][2]int{{120, 40}, {160, 40}} {
-		h.m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
-		h.press(letter('a'))
-		h.waitPanel(t, "projects", "Projects in")
-		h.press(enter, letter('z'))
-		if v, focused := h.m.input.Value(), h.m.input.Focused(); v != "" || focused || strings.Contains(h.screen(), "z") {
-			t.Fatalf("%v: the line holds %q, focused %v:\n%s", size, v, focused, h.screen())
-		}
-		if got := h.notice(); got != "Press x to close the panel first." {
-			t.Errorf("%v: enter said %q", size, got)
-		}
-		if title, _ := h.panel(); title != "projects" {
-			t.Fatalf("%v: the panel is %q", size, title)
-		}
-		h.press(letter('x'))
+	h.write("plain chat")
+	h.press(enter)
+	h.waitFor(t, "plain chat")
+	if title, _ := h.panel(); title != "projects" {
+		t.Fatalf("the projects panel is %q", title)
 	}
+	chatText(t, h, "plain chat")
+
+	h.press(escape, letter('t'))
+	h.waitPanel(t, "todos · proj", "Backlog for proj")
+	waitFor(t, "the list to take the keys", func() bool { return strings.Contains(h.screen(), "enter open") })
+	h.press(tea.KeyMsg{Type: tea.KeySpace})
+	if h.m.mode != typing || h.m.reply != 0 {
+		t.Fatalf("space with the list open: mode %v, reply %d", h.m.mode, h.m.reply)
+	}
+	h.write("second chat")
 	h.press(enter)
-	h.write("typed after close")
+	h.waitFor(t, "second chat")
+	if title, _ := h.panel(); title != "todos · proj" {
+		t.Fatalf("the todos panel is %q", title)
+	}
+	chatText(t, h, "second chat")
+}
+
+// Shift+tab gives the open room the keys while the panel stays open. Messages scroll, and a
+// room key runs. Shift+tab again gives a list the keys back.
+func TestTUIShiftTabGivesTheRoomTheKeys(t *testing.T) {
+	h := newTUIHarness(t)
+	h.returnIDs(t)
+	ctx := context.Background()
+	h.goTo(t, "proj")
+	h.m.Update(tea.WindowSizeMsg{Width: 160, Height: 40})
 	h.press(enter)
-	h.waitFor(t, "typed after close")
+	for i := range 40 {
+		h.ui.Post(ctx, Post{Project: "proj", Text: fmt.Sprintf("filler %d", i)})
+	}
+	h.screen()
+	at := h.m.view.YOffset
+	if at == 0 {
+		t.Fatalf("the room fits without scrolling: %d lines in %d", h.m.view.TotalLineCount(), h.m.view.Height)
+	}
+	h.press(letter('t'))
+	h.waitPanel(t, "todos · proj", "Backlog for proj")
+	waitFor(t, "the list to take the keys", func() bool { return strings.Contains(h.screen(), "shift+tab room") })
+	if h.m.mode != choosing {
+		t.Fatalf("the list left mode %v", h.m.mode)
+	}
+	h.press(arrow(tea.KeyUp))
+	if h.m.view.YOffset != at {
+		t.Fatalf("↑ scrolled the room while the panel has the keys: %d to %d", at, h.m.view.YOffset)
+	}
+	h.press(letter('w'))
+	if title, _ := h.panel(); title != "todos · proj" {
+		t.Fatalf("w ran while the panel has the keys and left %q", title)
+	}
+	h.press(tea.KeyMsg{Type: tea.KeyShiftTab})
+	if title, _ := h.panel(); title != "todos · proj" || h.m.mode != inRoom {
+		t.Fatalf("shift+tab left the panel %q in mode %v", title, h.m.mode)
+	}
+	if s := h.screen(); !strings.Contains(s, "shift+tab panel") {
+		t.Fatalf("the room's keys:\n%s", s)
+	}
+	h.press(arrow(tea.KeyUp))
+	if h.m.view.YOffset >= at {
+		t.Fatalf("↑ didn't scroll the room: %d to %d", at, h.m.view.YOffset)
+	}
+	scrolled := h.m.view.YOffset
+	h.press(tea.KeyMsg{Type: tea.KeyPgUp})
+	if h.m.view.YOffset >= scrolled {
+		t.Fatalf("pgup didn't scroll the room: %d to %d", scrolled, h.m.view.YOffset)
+	}
+	h.press(tea.KeyMsg{Type: tea.KeyShiftTab})
+	if h.m.mode != choosing {
+		t.Fatalf("shift+tab back left mode %v", h.m.mode)
+	}
+	if s := h.screen(); !strings.Contains(s, "shift+tab room") {
+		t.Fatalf("the list doesn't have the keys:\n%s", s)
+	}
+	back := h.m.view.YOffset
+	h.press(arrow(tea.KeyUp))
+	if h.m.view.YOffset != back {
+		t.Fatalf("↑ scrolled the room after the keys went back to the list: %d to %d", back, h.m.view.YOffset)
+	}
+	h.press(tea.KeyMsg{Type: tea.KeyShiftTab})
+	h.press(letter('w'))
+	h.waitPanel(t, "where · proj", "This room is proj.")
+}
+
+// Beside the room, a panel that is not a list still takes the scroll keys. Shift+tab gives
+// them to the room, and a click on a message does too.
+func TestTUIShiftTabScrollsTheRoomBesideThePanel(t *testing.T) {
+	h := newTUIHarness(t)
+	ctx := context.Background()
+	h.goTo(t, "proj")
+	h.m.Update(tea.WindowSizeMsg{Width: 160, Height: 40})
+	h.press(enter)
+	for i := range 40 {
+		h.ui.Post(ctx, Post{Project: "proj", Text: fmt.Sprintf("note %d", i)})
+	}
+	h.screen()
+	at := h.m.view.YOffset
+	if at == 0 {
+		t.Fatalf("the room fits without scrolling: %d lines in %d", h.m.view.TotalLineCount(), h.m.view.Height)
+	}
+	h.press(letter('a'))
+	h.waitPanel(t, "projects", "Projects in")
+	if h.m.mode != inRoom {
+		t.Fatalf("projects left mode %v", h.m.mode)
+	}
+	h.press(arrow(tea.KeyUp))
+	if h.m.view.YOffset != at {
+		t.Fatalf("↑ scrolled the room while the panel has the keys: %d to %d", at, h.m.view.YOffset)
+	}
+	h.press(tea.KeyMsg{Type: tea.KeyShiftTab})
+	h.press(arrow(tea.KeyUp))
+	if title, _ := h.panel(); title != "projects" {
+		t.Fatalf("shift+tab closed the panel: %q", title)
+	}
+	if h.m.view.YOffset >= at {
+		t.Fatalf("↑ didn't scroll the room: %d to %d", at, h.m.view.YOffset)
+	}
+	h.press(tea.KeyMsg{Type: tea.KeyShiftTab})
+	back := h.m.view.YOffset
+	h.press(arrow(tea.KeyUp))
+	if h.m.view.YOffset != back {
+		t.Fatalf("↑ scrolled the room after the keys went back to the panel: %d to %d", back, h.m.view.YOffset)
+	}
+	h.clickOn(t, "note 39")
+	h.press(arrow(tea.KeyUp))
+	if title, _ := h.panel(); title != "projects" {
+		t.Fatalf("the click closed the panel: %q", title)
+	}
+	if h.m.view.YOffset >= back {
+		t.Fatalf("a click on the room didn't give it the scroll keys: %d to %d", back, h.m.view.YOffset)
+	}
+}
+
+func chatText(t *testing.T, h *tuiHarness, text string) {
+	t.Helper()
+	for _, e := range h.room.state.Transcript() {
+		if e.Text == text {
+			return
+		}
+		if strings.Contains(e.Text, text) && strings.Contains(e.Text, "replying to") {
+			t.Fatalf("the chat was a reply: %q", e.Text)
+		}
+	}
+	t.Fatalf("the transcript has no %q", text)
 }
 
 // On a wide screen the panel sits beside the room's box; on a narrow one it takes its place
 // until x closes it.
-// On a narrow terminal the panel sits over the room, so a message sent before it opened stays
-// in sight. ↩ under that message does not start a reply while the panel is open.
+// On a narrow terminal the panel sits over the room, so the room's messages stay in sight: a
+// message typed while it's open shows under it, and a click on that message replies to it.
 func TestTUIOnANarrowScreenThePanelSitsOverTheRoom(t *testing.T) {
 	h := newTUIHarness(t)
 	h.goTo(t, "proj")
-	h.press(enter, enter)
+	h.press(enter, letter('a'))
+	h.waitPanel(t, "projects", "Projects in")
+	h.press(enter)
 	h.write("hello under the panel")
 	h.press(enter)
 	h.waitFor(t, "hello under the panel")
-	h.press(escape, letter('a'))
-	h.waitPanel(t, "projects", "Projects in")
 	lines := strings.Split(h.screen(), "\n")
 	_, room := h.find(t, "╭ proj ")
 	if column(lines[1], "╭ projects ─ x close") != h.m.listW() || room <= 1 || column(lines[room], "╭ proj ") != h.m.listW() {
@@ -302,12 +462,10 @@ func TestTUIOnANarrowScreenThePanelSitsOverTheRoom(t *testing.T) {
 	if _, y := h.find(t, "hello under the panel"); y <= room {
 		t.Errorf("the message shows at row %d, above the room's box at %d:\n%s", y, room, h.screen())
 	}
+	h.press(escape)
 	h.act(t, "hello under the panel", "reply")
-	if s := h.screen(); strings.Contains(s, "↩ "+h.ui.user+": hello under the panel") || h.m.input.Focused() {
-		t.Errorf("reply under the panel started writing:\n%s", s)
-	}
-	if got := h.notice(); got != "Press x to close the panel first." {
-		t.Errorf("reply under the panel said %q", got)
+	if s := h.screen(); !strings.Contains(s, "↩ "+h.ui.user+": hello under the panel") {
+		t.Errorf("reply under the message didn't reply to it:\n%s", s)
 	}
 	if title, _ := h.panel(); title != "projects" {
 		t.Errorf("the panel closed: %q", title)
@@ -650,4 +808,27 @@ func TestTUIAClickOnAListedPlanOpensIt(t *testing.T) {
 	waitFor(t, "the plans listed", func() bool { return strings.Contains(h.screen(), "#2 Export CSV") })
 	h.clickOn(t, "#2 Export CSV")
 	h.waitPanel(t, "plan #2", "Add a CSV button.")
+}
+
+func TestAClickOnAListRowWhileWritingKeepsTheDraft(t *testing.T) {
+	h := newTUIHarness(t)
+	h.returnIDs(t)
+	h.goTo(t, "proj")
+	h.m.Update(tea.WindowSizeMsg{Width: 160, Height: 40})
+	h.press(enter, letter('p'))
+	h.waitPanel(t, "plans · proj", "Plans in proj")
+	waitFor(t, "the list to take the keys", func() bool { return strings.Contains(h.screen(), "enter open") })
+	h.press(tea.KeyMsg{Type: tea.KeySpace})
+	h.write("hello")
+	if h.m.mode != typing {
+		t.Fatal("not writing")
+	}
+	h.clickOn(t, "#2 Export CSV")
+	if got := h.m.input.Value(); got != "hello" || h.m.input.Focused() || h.m.mode == typing {
+		t.Errorf("after the click the draft is %q, focused %v, mode %v", got, h.m.input.Focused(), h.m.mode)
+	}
+	h.press(letter('x'))
+	if got := h.m.input.Value(); got != "hello" {
+		t.Errorf("a key after the click changed the draft to %q", got)
+	}
 }

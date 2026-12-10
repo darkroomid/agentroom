@@ -75,7 +75,7 @@ func (sc scope) system(a *AgentConfig) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("prompt file: %w", err)
 	}
-	return string(role) + "\n\n" + sc.about, nil
+	return string(role) + "\n\n" + sc.about + memoryPrompt(sc.root, a.Name), nil
 }
 
 // runAgent runs an agent CLI for one turn in sc, with agentroom's environment for its tools.
@@ -85,7 +85,9 @@ func runAgent(ctx context.Context, cfg *Config, a *AgentConfig, sc scope, bin st
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = sc.dir
-	cmd.Env = append(append(os.Environ(), "AGENTROOM_AGENT="+a.Name), sc.env...)
+	cmd.Env = withoutEnv(os.Environ(), "AGENTROOM_AGENT", "AGENTROOM_WORKSPACE", "AGENTROOM_READONLY")
+	cmd.Env = append(cmd.Env, "AGENTROOM_AGENT="+a.Name, "AGENTROOM_WORKSPACE="+cfg.WorkspaceRoot)
+	cmd.Env = append(cmd.Env, sc.env...)
 	if self, err := os.Executable(); err == nil { // Product files items with "agentroom backlog new"
 		cmd.Env = append(cmd.Env, "PATH="+filepath.Dir(self)+string(os.PathListSeparator)+os.Getenv("PATH"))
 	}
@@ -99,4 +101,21 @@ func runAgent(ctx context.Context, cfg *Config, a *AgentConfig, sc scope, bin st
 	cmd.Stdout, cmd.Stderr = &out, &errOut
 	err = cmd.Run()
 	return out.Bytes(), errOut.Bytes(), ctx.Err(), err
+}
+
+// withoutEnv drops keys so a later value is the one the process sees. The first copy of a
+// variable wins, so appending alone would leave a parent value in place.
+func withoutEnv(env []string, keys ...string) []string {
+	drop := map[string]bool{}
+	for _, k := range keys {
+		drop[k] = true
+	}
+	var out []string
+	for _, e := range env {
+		k, _, _ := strings.Cut(e, "=")
+		if !drop[k] {
+			out = append(out, e)
+		}
+	}
+	return out
 }

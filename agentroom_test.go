@@ -45,6 +45,16 @@ type fakeTelegram struct {
 	parseModes []string            // parse_mode of each sent message ("" for plain text)
 	rejectHTML bool                // sendMessage refuses parse_mode=HTML as unparsable
 	docs       []fakeDoc           // each sendDocument; document N gets message ID 5000+N
+	files      map[string]fakeFile // file_id -> the bytes getFile and the file URL serve
+	gotFile    []string            // file_id of each getFile call
+	served     []string            // file_path of each file download
+}
+
+// fakeFile is one Telegram file. huge streams past the 20 MB cap without storing it.
+type fakeFile struct {
+	path string
+	body []byte
+	huge bool
 }
 
 type fakeDoc struct {
@@ -56,6 +66,10 @@ func (f *fakeTelegram) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if strings.HasSuffix(r.URL.Path, "/getUpdates") { // a long poll that finds nothing
 		time.Sleep(50 * time.Millisecond)
 		w.Write([]byte(`{"ok":true,"result":[]}`))
+		return
+	}
+	if strings.Contains(r.URL.Path, "/file/bot") {
+		f.serveFile(w, r)
 		return
 	}
 	_ = r.ParseMultipartForm(1 << 20)
@@ -116,12 +130,91 @@ func (f *fakeTelegram) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			f.cleared = append(f.cleared, r.FormValue("message_id"))
 		}
 		w.Write([]byte(`{"ok":true,"result":true}`))
+	case strings.HasSuffix(r.URL.Path, "/getFile"):
+		id := r.FormValue("file_id")
+		f.gotFile = append(f.gotFile, id)
+		file, ok := f.files[id]
+		if !ok {
+			w.WriteHeader(http.StatusBadRequest)
+			w.Write([]byte(`{"ok":false,"error_code":400,"description":"Bad Request: file not found"}`))
+			break
+		}
+		fmt.Fprintf(w, `{"ok":true,"result":{"file_id":%q,"file_path":%q}}`, id, file.path)
 	case strings.HasSuffix(r.URL.Path, "/setMyCommands"):
 		f.myCommands = append(f.myCommands, map[string]string{
 			"commands": r.FormValue("commands"), "scope": r.FormValue("scope")})
 		w.Write([]byte(`{"ok":true,"result":true}`))
 	default:
 		w.Write([]byte(`{"ok":true,"result":true}`))
+	}
+}
+
+// addFile makes getFile return path and serves body where FileDownloadLink fetches it.
+func (f *fakeTelegram) addFile(id, path string, body []byte) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.files == nil {
+		f.files = map[string]fakeFile{}
+	}
+	f.files[id] = fakeFile{path: path, body: body}
+}
+
+// addHugeFile is addFile whose download streams past the 20 MB cap, a chunk at a time.
+func (f *fakeTelegram) addHugeFile(id, path string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.files == nil {
+		f.files = map[string]fakeFile{}
+	}
+	f.files[id] = fakeFile{path: path, huge: true}
+}
+
+func (f *fakeTelegram) fileGets() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.gotFile...)
+}
+
+func (f *fakeTelegram) servedFiles() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.served...)
+}
+
+func (f *fakeTelegram) serveFile(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	var found fakeFile
+	var ok bool
+	for _, file := range f.files {
+		if strings.HasSuffix(r.URL.Path, "/"+file.path) {
+			found = file
+			ok = true
+			break
+		}
+	}
+	if ok {
+		f.served = append(f.served, found.path)
+	}
+	f.mu.Unlock()
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	if !found.huge {
+		w.Write(found.body)
+		return
+	}
+	buf := make([]byte, 32<<10)
+	left := int64(maxAttach) + 1
+	for left > 0 {
+		n := int64(len(buf))
+		if n > left {
+			n = left
+		}
+		if _, err := w.Write(buf[:n]); err != nil {
+			return
+		}
+		left -= n
 	}
 }
 
@@ -362,6 +455,28 @@ agents:
 	}
 }
 
+func TestNotifyIsOnForTheTerminalUnlessTurnedOff(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.yaml")
+	write := func(extra string) {
+		os.WriteFile(cfgPath, []byte("frontend: tui\nworkspace_root: "+dir+"\n"+extra+"agents:\n  product: {}\n"), 0o644)
+	}
+	write("")
+	cfg, err := LoadConfig(cfgPath)
+	if err != nil || !cfg.notifies() {
+		t.Fatalf("a terminal with no notify line: %v notifies %v", err, cfg)
+	}
+	write("notify: off\n")
+	cfg, err = LoadConfig(cfgPath)
+	if err != nil || cfg.notifies() {
+		t.Fatalf("notify off: %v notifies %v", err, cfg != nil && cfg.notifies())
+	}
+	write("notify: maybe\n")
+	if _, err := LoadConfig(cfgPath); err == nil || !strings.Contains(err.Error(), `notify "maybe"`) {
+		t.Fatalf("notify maybe: %v", err)
+	}
+}
+
 func TestConfigFindsPromptFilesNextToItself(t *testing.T) {
 	t.Setenv("TG_TEST_TOKEN", "1:x")
 	dir := t.TempDir()
@@ -524,6 +639,66 @@ func TestResetOnlyResetsTheNamedAgent(t *testing.T) {
 	msgs := h.tg.messages()
 	if last := msgs[len(msgs)-1]; !strings.Contains(last, "Usage: /reset") || !strings.Contains(last, "devops, ops, product") {
 		t.Errorf("unknown agent should get usage with the agent list, got %q", last)
+	}
+}
+
+func TestStopEndsTheRunningTurnAndKeepsTheSession(t *testing.T) {
+	h := newHarness(t)
+	h.room.cfg.AllowedUsers = []int64{7}
+	h.room.state.SetActive(h.project)
+	h.room.state.SetSession("product", h.project, "old-sess")
+	h.addAgent(&AgentConfig{Name: "engineer", ID: 200, Username: "eng_bot"})
+	h.setMode("wait")
+	say := func(text string) {
+		h.ui.onMessage(context.Background(), &models.Message{ID: 1, Chat: models.Chat{ID: 1},
+			From: &models.User{ID: 7, Username: "me"}, Text: text})
+	}
+	go h.room.runAgent(context.Background(), "product", Chat{Name: h.project}, 0, caller{})
+	waitFor(t, "product to start", func() bool {
+		raw, _ := os.ReadFile(filepath.Join(h.bin, "resumes"))
+		return strings.Contains(string(raw), "old-sess")
+	})
+	go h.room.runAgent(context.Background(), "engineer", Chat{Name: h.project}, 0, caller{})
+	waitFor(t, "the engineer to start", func() bool { return h.room.busy("engineer", h.project) })
+
+	say("/stop nobody")
+	if last := h.tg.messages()[len(h.tg.messages())-1]; !strings.Contains(last, "Usage: /stop") {
+		t.Errorf("an unknown agent: %q", last)
+	}
+	say("/stop product")
+	waitFor(t, "product's turn to end", func() bool { return !h.room.busy("product", h.project) })
+	if !h.room.busy("engineer", h.project) {
+		t.Error("stopping product stopped the engineer too")
+	}
+	if got := h.room.state.Session("product", h.project); got != "old-sess" {
+		t.Errorf("session after stop = %q, want it kept", got)
+	}
+	got := strings.Join(h.tg.messages(), "\n")
+	if !strings.Contains(got, "⏹ @me stopped product's turn.") || strings.Contains(got, "couldn't answer") {
+		t.Errorf("the room heard:\n%s", got)
+	}
+	say("/stop product")
+	if last := h.tg.messages()[len(h.tg.messages())-1]; !strings.Contains(last, "product isn't working on a turn.") {
+		t.Errorf("a second stop: %q", last)
+	}
+
+	if err := os.WriteFile(filepath.Join(h.bin, "go"), []byte("1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the engineer to answer", func() bool { return strings.Contains(strings.Join(h.tg.messages(), "\n"), "on it") })
+	if n := strings.Count(strings.Join(h.tg.messages(), "\n"), "on it"); n != 1 {
+		t.Errorf("answers after the stop: %q", h.tg.messages())
+	}
+}
+
+func TestStopWithNobodyRunningSaysSo(t *testing.T) {
+	h := newHarness(t)
+	h.room.cfg.AllowedUsers = []int64{7}
+	h.room.state.SetActive(h.project)
+	h.ui.onMessage(context.Background(), &models.Message{ID: 1, Chat: models.Chat{ID: 1},
+		From: &models.User{ID: 7, Username: "me"}, Text: "/stop"})
+	if last := h.tg.messages()[len(h.tg.messages())-1]; last != "Nobody is working on a turn here." {
+		t.Errorf("/stop with nobody working: %q", last)
 	}
 }
 
@@ -1372,6 +1547,10 @@ func TestStartupRegistersTheCommandMenu(t *testing.T) {
 		{Command: "prd", Description: "Confluence PRDs: /prd [add|sync|rm] [page]"},
 		{Command: "backlog", Description: "Where items come from (Jira): /backlog [pull|on|off]"},
 		{Command: "reset", Description: "Give an agent a fresh session: /reset <agent>"},
+		{Command: "stop", Description: "Stop an agent's running turn: /stop <agent>"},
+		{Command: "routines", Description: "List routines with the next run and the last result"},
+		{Command: "routine", Description: "Add, pause, resume, run or delete a routine: /routine …"},
+		{Command: "memory", Description: "Show an agent's memory: /memory [agent]"},
 		{Command: "eng", Description: "Ask the engineer agent"},
 		{Command: "pm", Description: "Ask the product agent"},
 		{Command: "qa", Description: "Ask the qa agent"},
@@ -1385,6 +1564,31 @@ func TestStartupRegistersTheCommandMenu(t *testing.T) {
 	}
 	if err := json.Unmarshal([]byte(call["scope"]), &scope); err != nil || scope.Type != "chat" || scope.ChatID != -100123 {
 		t.Errorf("scope = %q, want chat scope for -100123", call["scope"])
+	}
+}
+
+func TestAGroupDoesNotHandSomeoneElseToTheDefaultAgent(t *testing.T) {
+	h := newHarness(t)
+	h.room.cfg.DefaultAgent = "product"
+	h.addAgent(&AgentConfig{Name: "engineer", ID: 200, Username: "eng_bot", Command: "eng"})
+	h.addAgent(&AgentConfig{Name: "qa", ID: 300, Username: "qa_bot", Command: "qa"})
+	h.room.state.SetMembers("core", []string{"product", "engineer"})
+	group := Chat{Kind: GroupChat, Name: "core"}
+
+	if got := h.room.route("agreed", &Quote{From: "@bob", Text: "hi"}, group); got != "" {
+		t.Errorf("a reply to a person routed to %q", got)
+	}
+	if got := h.room.route("@qa_bot look", nil, group); got != "" {
+		t.Errorf("a mention of someone who is not a member routed to %q", got)
+	}
+	if got := h.room.route("/qa check", nil, group); got != "" {
+		t.Errorf("a command for someone who is not a member routed to %q", got)
+	}
+	if got := h.room.route("hello", nil, group); got != "product" {
+		t.Errorf("a plain message routed to %q, want the default member", got)
+	}
+	if got := h.room.route("@eng_bot look", nil, group); got != "engineer" {
+		t.Errorf("a mention of a member routed to %q", got)
 	}
 }
 
@@ -1584,7 +1788,7 @@ func TestMentionedAgentAnswersReadOnly(t *testing.T) {
 		t.Fatalf("want product's turn, then one engineer turn; got:\n%s", turns)
 	}
 	product, engineer := turns[0], turns[1]
-	if !strings.Contains(product, "\nsettings: unset\nallowed: Read,Edit(.agentroom/backlog/**),Write(.agentroom/backlog/**),Bash(noodle:*)\ndisallowed: \n") ||
+	if !strings.Contains(product, "\nsettings: unset\nallowed: Read,Edit(.agentroom/backlog/**),Write(.agentroom/backlog/**),Bash(noodle:*),"+memoryBash+"\ndisallowed: \n") ||
 		strings.Contains(product, "not a human") {
 		t.Errorf("a turn a human started must keep its configured tools and settings files:\n%s", product)
 	}
@@ -1735,15 +1939,18 @@ func TestRelayCapsHandoffsPerWindow(t *testing.T) {
 	var g relay
 	now := time.Date(2026, 1, 1, 9, 0, 0, 0, time.UTC)
 	for i := 0; i < relayLimit; i++ {
-		if !g.admit(1, "product", "engineer", fmt.Sprint("question ", i), now) {
+		if !g.admit("proj", 1, "product", "engineer", fmt.Sprint("question ", i), now) {
 			t.Fatalf("handoff %d refused under the limit", i+1)
 		}
 	}
-	if g.admit(1, "qa", "engineer", "one more", now.Add(relayWindow/2)) {
+	if g.admit("proj", 1, "qa", "engineer", "one more", now.Add(relayWindow/2)) {
 		t.Error("a handoff over the limit got through")
 	}
+	if !g.admit("other", 2, "qa", "engineer", "other room", now) {
+		t.Error("another room's handoff was refused because this room used the cap")
+	}
 	later := now.Add(relayWindow + time.Second)
-	if !g.admit(1, "qa", "engineer", "one more", later) || !g.admit(1, "product", "engineer", "question 0", later) {
+	if !g.admit("proj", 1, "qa", "engineer", "one more", later) || !g.admit("proj", 1, "product", "engineer", "question 0", later) {
 		t.Error("handoffs still refused after the window passed")
 	}
 }

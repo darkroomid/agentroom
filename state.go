@@ -169,18 +169,26 @@ func (s *State) Transcript() []Entry {
 	return slices.DeleteFunc(slices.Clone(s.Log), func(e Entry) bool { return e.Deleted })
 }
 
-// Delete marks deleted the newest entry author wrote in room whose text is, by match, the
-// message being deleted. The entry stays in place, so the positions agents have read up to
-// still count the same entries. It reports whether there was one.
-func (s *State) Delete(room, author string, match func(text string) bool) bool {
+// Delete marks deleted the entry author wrote in room whose text is, by match, the message
+// being deleted. later is how many newer matches to leave: 0 deletes the newest match.
+// The entry stays in place, so the positions agents have read up to still count the same
+// entries. It reports whether there was one.
+func (s *State) Delete(room, author string, match func(text string) bool, later int) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	skipped := 0
 	for i := len(s.Log) - 1; i >= 0; i-- {
-		if e := &s.Log[i]; e.Project == room && e.Author == author && !e.Deleted && match(e.Text) {
-			e.Deleted = true
-			s.save()
-			return true
+		e := &s.Log[i]
+		if e.Project != room || e.Author != author || e.Deleted || !match(e.Text) {
+			continue
 		}
+		if skipped < later {
+			skipped++
+			continue
+		}
+		e.Deleted = true
+		s.save()
+		return true
 	}
 	return false
 }

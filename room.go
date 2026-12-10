@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
@@ -22,12 +23,22 @@ type Room struct {
 	mu    sync.Mutex
 	locks map[string]*sync.Mutex // "agent@room" -> one Claude run at a time
 	turns map[string]int         // "agent@room" -> its turns running or waiting to, under mu
+	stops map[string]*running    // "agent@room" -> the turn inside the lock, the one /stop cancels
 	runs  sync.WaitGroup         // Claude runs in flight; shutdown waits for them
 	relay relay
 
 	plansMu sync.Mutex // one announcePlans at a time
 	pullMu  sync.Mutex // one pull from Jira at a time
 	pulled  lastPull   // the latest pull's outcome, under mu
+
+	// now is the clock routines use. Nil means time.Now. Tests set it and call tickRoutines.
+	now func() time.Time
+	// gh runs GitHub queries for routines. Nil runs the gh command in dir. Tests set it.
+	gh func(ctx context.Context, dir string, args ...string) (string, error)
+
+	routineMu      sync.Mutex
+	routineRunning map[string]bool // routine name -> a turn is in flight; not saved, so a crash can't stick
+	routineTold    string          // the file error already posted, so a tick doesn't repeat it
 }
 
 func NewRoom(cfg *Config, state *State, ui Frontend) *Room {
@@ -54,6 +65,11 @@ func (r *Room) Listen(ctx context.Context) {
 	go func() {
 		defer r.runs.Done()
 		r.pullOnSchedule(ctx) // items from Jira, when sources.yaml says how often
+	}()
+	r.runs.Add(1)
+	go func() {
+		defer r.runs.Done()
+		r.routinesOnSchedule(ctx) // routines.yaml: cron and polled events, once a minute
 	}()
 	r.ui.Run(ctx, r.onInbound)
 	r.runs.Wait()
@@ -82,21 +98,45 @@ func (r *Room) onInbound(ctx context.Context, in Inbound) {
 }
 
 func (r *Room) onMessage(ctx context.Context, in Inbound) {
-	text := in.Text
-	if r.command(ctx, text, in.Chat, in.Msg) {
+	chat := r.messageRoom(in)
+	r.noteFiles(chat, in) // before a command returns, so a caption that is a command still records them
+	if r.command(ctx, in.Text, in.Chat, in.Msg, in.From) {
 		return
 	}
+	r.routeMessage(ctx, in, chat)
+}
 
+// messageRoom is the room a message is about. A #tag on a project's message names another project
+// for that message only. A DM or a group keeps its own room.
+func (r *Room) messageRoom(in Inbound) Chat {
 	chat := in.Chat
-	if chat.Kind == ProjectChat { // a DM or a group works in its own project; a #tag doesn't move it
-		chat.Name = r.projectHere(in.Msg)
-		if mt := projectTag.FindStringSubmatch(text); mt != nil {
-			if _, err := r.cfg.ProjectDir(mt[1]); err == nil {
-				chat.Name = mt[1]
-			}
+	if chat.Kind != ProjectChat {
+		return chat
+	}
+	chat.Name = r.projectHere(in.Msg)
+	if mt := projectTag.FindStringSubmatch(in.Text); mt != nil {
+		if _, err := r.cfg.ProjectDir(mt[1]); err == nil {
+			chat.Name = mt[1]
 		}
 	}
+	return chat
+}
 
+// noteFiles records each saved attachment by its base name and its full path, so a later turn
+// can read the path from the transcript. The bytes stay on disk.
+func (r *Room) noteFiles(chat Chat, in Inbound) {
+	if chat.Name == "" {
+		return
+	}
+	for _, p := range in.Files {
+		r.state.Append(chat.Key(), in.From, filepath.Base(p)+" "+p)
+	}
+}
+
+// routeMessage runs the message after commands and attachment notes: it records the text and
+// starts the turn it addresses.
+func (r *Room) routeMessage(ctx context.Context, in Inbound, chat Chat) {
+	text := in.Text
 	entry := text
 	if q := in.Quote; q != nil {
 		quoted := []rune(q.Text)
@@ -105,7 +145,7 @@ func (r *Room) onMessage(ctx context.Context, in Inbound) {
 		}
 		entry = fmt.Sprintf("(replying to %s: %q) %s", q.From, string(quoted), text)
 	}
-	if chat.Name != "" {
+	if chat.Name != "" && strings.TrimSpace(entry) != "" {
 		r.state.Append(chat.Key(), in.From, entry)
 	}
 
@@ -139,13 +179,14 @@ const (
 
 // answerKinds are the commands that don't answer in the chat. One that changes a setting, or
 // starts or stops Noodle, answers with notices. One that shows the backlog, the plans, the
-// projects, a group's members, where the room works, the PRDs or the keys answers in a panel. The
+// projects, a group's members, where the room works, the PRDs, the routines, an agent's memory or the keys answers in a panel. The
 // terminal doesn't show their typed line either. Telegram answers every kind in the chat.
 var answerKinds = map[string]answerKind{
 	"/group": asNotice, "/invite": asNotice, "/remove": asNotice, "/rename": asNotice, "/ungroup": asNotice,
-	"/use": asNotice, "/reset": asNotice, "/new": asNotice, "/noodle": asNotice,
+	"/use": asNotice, "/reset": asNotice, "/stop": asNotice, "/new": asNotice, "/noodle": asNotice,
 	"/todos": inPanel, "/plans": inPanel, "/projects": inPanel, "/members": inPanel, "/where": inPanel,
-	"/menu": inPanel, "/start": inPanel, "/prd": inPanel,
+	"/menu": inPanel, "/start": inPanel, "/prd": inPanel, "/routines": inPanel, "/memory": inPanel,
+	"/routine": asNotice, "/attach": asNotice,
 }
 
 // kindOf is where the answers to text show: in the chat, unless it's a command listed above.
@@ -215,7 +256,7 @@ func (a answer) post(ctx context.Context, p Post) {
 // command runs text if it's a workspace command, answered by agentroom directly (no Claude
 // call), replying to replyTo: a message typed in chat, or the message whose button was tapped.
 // It reports whether text was one.
-func (r *Room) command(ctx context.Context, text string, chat Chat, replyTo int) bool {
+func (r *Room) command(ctx context.Context, text string, chat Chat, replyTo int, who string) bool {
 	cmd, arg := splitCommand(text)
 	ans := r.answerTo(text)
 	switch cmd {
@@ -230,11 +271,11 @@ func (r *Room) command(ctx context.Context, text string, chat Chat, replyTo int)
 	case "/use":
 		r.useProject(ctx, ans, arg, replyTo)
 	case "/where":
-		r.where(ctx, ans, replyTo)
+		r.where(ctx, ans, chat, replyTo)
 	case "/new":
 		r.newProject(ctx, ans, arg, replyTo)
 	case "/noodle":
-		r.noodleCmd(ctx, ans, arg, replyTo)
+		r.noodleCmd(ctx, ans, arg, text, replyTo)
 	case "/todos":
 		r.todosCmd(ctx, ans, arg, text, replyTo)
 	case "/plans":
@@ -247,6 +288,16 @@ func (r *Room) command(ctx context.Context, text string, chat Chat, replyTo int)
 		r.backlogCmd(ctx, arg, replyTo)
 	case "/reset":
 		r.resetCmd(ctx, ans, arg, text, chat, replyTo)
+	case "/stop":
+		r.stopCmd(ctx, ans, arg, chat, who, replyTo)
+	case "/routines":
+		r.routinesCmd(ctx, ans, replyTo)
+	case "/routine":
+		r.routineCmd(ctx, ans, arg, chat, replyTo)
+	case "/memory":
+		r.memoryCmd(ctx, ans, arg, chat, replyTo)
+	case "/attach":
+		r.attachCmd(ctx, ans, arg, chat, who, replyTo)
 	case "/menu", "/start":
 		r.ui.Menu(ctx, replyTo)
 	default:
@@ -288,6 +339,45 @@ func (r *Room) resetCmd(ctx context.Context, ans answer, arg, text string, chat 
 		return
 	}
 	ans.say(ctx, "🧹 Fresh session in "+label+" for "+strings.Join(reset, ", ")+".", replyTo)
+}
+
+// stopCmd answers /stop <agent>: that agent's running turn in this room ends. Its session stays,
+// and a turn it already handed off keeps running. A bare /stop in a DM is that DM's agent, and
+// in any room it is the one turn running there.
+func (r *Room) stopCmd(ctx context.Context, ans answer, arg string, chat Chat, who string, replyTo int) {
+	room := chat.Key()
+	if chat.Kind == ProjectChat {
+		room = r.projectHere(replyTo)
+		if room == "" {
+			ans.say(ctx, r.noProject(), replyTo)
+			return
+		}
+	}
+	name := strings.TrimSpace(arg)
+	if name == "" && chat.Kind == DMChat {
+		name = chat.Name
+	}
+	if name == "" {
+		if only, ok := r.oneRunning(room); ok {
+			name = only
+		}
+	}
+	if _, ok := r.cfg.Agents[name]; !ok {
+		if name == "" {
+			ans.say(ctx, "Nobody is working on a turn here.", replyTo)
+			return
+		}
+		ans.say(ctx, "Usage: /stop <agent> (agents: "+strings.Join(r.agentNames(), ", ")+")", replyTo)
+		return
+	}
+	if !r.stopTurn(name, room) {
+		ans.say(ctx, name+" isn't working on a turn.", replyTo)
+		return
+	}
+	if who == "" {
+		who = "Someone"
+	}
+	r.say(ctx, "⏹ "+who+" stopped "+name+"'s turn.", replyTo)
 }
 
 // agentNames are the configured agents, sorted.
@@ -345,7 +435,7 @@ func (r *Room) listProjects(ctx context.Context, ans answer, replyTo int) {
 
 // where answers /where: the project of the topic it was asked in, else the active project. In a
 // front end with rooms, the project of the room.
-func (r *Room) where(ctx context.Context, ans answer, msg int) {
+func (r *Room) where(ctx context.Context, ans answer, chat Chat, msg int) {
 	active := orNone(r.state.ActiveProject())
 	linked, linkable := r.ui.Place(msg)
 	here := r.projectHere(msg)
@@ -369,7 +459,7 @@ func (r *Room) where(ctx context.Context, ans answer, msg int) {
 	}
 	var buttons []Button
 	for _, name := range r.agentNames() {
-		if t, ok := tap("🧹 Reset "+name, here, "reset."+name); ok && here != "" {
+		if t, ok := tap("🧹 Reset "+name, here, "reset."+name); ok && here != "" && r.inChat(chat, name) {
 			buttons = append(buttons, t)
 		}
 	}
@@ -441,9 +531,19 @@ func (r *Room) newProject(ctx context.Context, ans answer, name string, replyTo 
 
 // noodleCmd answers /noodle [start|stop|status] [project]: starts or stops the project's Noodle
 // loop, or says whether it runs, with a button that starts or stops it.
-func (r *Room) noodleCmd(ctx context.Context, ans answer, arg string, replyTo int) {
+func (r *Room) noodleCmd(ctx context.Context, ans answer, arg, text string, replyTo int) {
 	action, name, _ := strings.Cut(arg, " ")
-	name = strings.TrimSpace(name)
+	action, name = strings.TrimSpace(action), strings.TrimSpace(name)
+	if mt := projectTag.FindStringSubmatch(text); mt != nil {
+		if _, err := r.cfg.ProjectDir(mt[1]); err != nil {
+			ans.say(ctx, "❌ "+err.Error(), replyTo)
+			return
+		}
+		name = mt[1]
+		if strings.HasPrefix(action, "#") {
+			action = ""
+		}
+	}
 	if name == "" {
 		name = r.projectHere(replyTo)
 	}
@@ -493,19 +593,33 @@ func (r *Room) route(text string, quote *Quote, chat Chat) string {
 		return chat.Name
 	}
 	cmd, _ := splitCommand(strings.ToLower(text))
-	names := r.agentNames()
-	for _, name := range names {
-		if a := r.cfg.Agents[name]; a.Command != "" && cmd == "/"+a.Command && r.inChat(chat, name) {
-			return name
+	named := false
+	for _, name := range r.agentNames() {
+		if a := r.cfg.Agents[name]; a.Command != "" && cmd == "/"+a.Command {
+			named = true
+			if r.inChat(chat, name) {
+				return name
+			}
 		}
 	}
-	for _, name := range names {
-		if mentions(text, r.cfg.Agents[name]) && r.inChat(chat, name) {
-			return name
+	for _, name := range r.agentNames() {
+		if mentions(text, r.cfg.Agents[name]) {
+			named = true
+			if r.inChat(chat, name) {
+				return name
+			}
 		}
 	}
-	if quote != nil && r.inChat(chat, quote.Agent) {
-		return quote.Agent
+	// A name that isn't in this chat addresses nobody. So does a reply to a person, or to an
+	// agent who isn't here. A plain message goes to the default agent when they are a member.
+	if named {
+		return ""
+	}
+	if quote != nil {
+		if quote.Agent != "" && r.inChat(chat, quote.Agent) {
+			return quote.Agent
+		}
+		return ""
 	}
 	if r.cfg.DefaultAgent != "" && r.inChat(chat, r.cfg.DefaultAgent) {
 		return r.cfg.DefaultAgent
@@ -551,13 +665,14 @@ func (r *Room) noProject() string {
 
 // runAgent runs agent's turn in chat: in its project for a project's room, and for a DM or a
 // group in the project /use picked for it, else in the workspace.
-func (r *Room) runAgent(ctx context.Context, agent string, chat Chat, replyTo int, by caller) {
-	room, project := chat.Key(), chat.Name
+// runAgent runs the turn and, for a routine, returns the line recorded as its last result.
+func (r *Room) runAgent(ctx context.Context, agent string, chat Chat, replyTo int, by caller) (string, error) {
+	room := chat.Key()
 	r.count(key(agent, room), 1)
 	defer r.count(key(agent, room), -1)
-	heading := "Project: " + project + "\nNew messages in the team chat about this project since your last turn:"
+	project := chat.Name
 	if chat.Kind != ProjectChat {
-		project, heading = r.state.RoomProject(room), "New messages in this chat since your last turn:"
+		project = r.state.RoomProject(room)
 	}
 	place := cmp(project, "workspace")
 	lock := r.lock(agent, room)
@@ -568,6 +683,20 @@ func (r *Room) runAgent(ctx context.Context, agent string, chat Chat, replyTo in
 		lock.Lock()
 	}
 	defer lock.Unlock()
+	// The project is read again under the lock. A /use while the previous turn ran has moved
+	// the room, and this turn follows it. The project captured before the wait is only for the
+	// "still working" line.
+	if chat.Kind != ProjectChat {
+		project = r.state.RoomProject(room)
+	}
+	place = cmp(project, "workspace")
+	// Only the turn inside the lock can be stopped. One waiting on it is the next request.
+	turnCtx, endTurn := r.track(ctx, agent, room)
+	defer endTurn()
+	heading := "Project: " + project + "\nNew messages in the team chat about this project since your last turn:"
+	if chat.Kind != ProjectChat {
+		heading = "New messages in this chat since your last turn:"
+	}
 
 	stopTyping := r.ui.Typing(ctx, agent, replyTo)
 	defer stopTyping()
@@ -609,16 +738,36 @@ func (r *Room) runAgent(ctx context.Context, agent string, chat Chat, replyTo in
 		prompt = fresh
 	}
 	readOnly := by.agent != ""
-	res, err := ask(ctx, r.cfg, Turn{Agent: a, Project: project, Session: session, Prompt: prompt, ReadOnly: readOnly})
+	beforeMem := readMemory(r.cfg.WorkspaceRoot, agent)
+	defer func() {
+		if readOnly {
+			return
+		}
+		if line := memoryChange(agent, beforeMem, readMemory(r.cfg.WorkspaceRoot, agent)); line != "" {
+			r.say(ctx, line, replyTo)
+		}
+	}()
+	res, err := ask(turnCtx, r.cfg, Turn{Agent: a, Project: project, Session: session, Prompt: prompt, ReadOnly: readOnly})
 	if errors.Is(err, errSessionGone) {
 		log.Printf("%s@%s: saved session is gone, starting a fresh one", agent, room)
 		r.state.SetSession(agent, room, "")
-		res, err = ask(ctx, r.cfg, Turn{Agent: a, Project: project, Prompt: fresh, ReadOnly: readOnly})
+		res, err = ask(turnCtx, r.cfg, Turn{Agent: a, Project: project, Prompt: fresh, ReadOnly: readOnly})
 	}
 	if err != nil {
+		// /stop cancelled this turn. Shutdown cancels ctx itself and still logs, so Listen
+		// can tell the turn ended. The session stays, and the stop line already said who.
+		if errors.Is(turnCtx.Err(), context.Canceled) && ctx.Err() == nil {
+			return "", nil
+		}
 		log.Printf("%s@%s: %v", agent, room, err)
+		if by.routine != "" {
+			// One line, and not the generic "I couldn't answer" line as well. The schedule stays.
+			line := "❌ routine " + by.routine + ": " + strings.Join(strings.Fields(err.Error()), " ")
+			r.ui.Post(ctx, Post{Project: room, Text: line, ReplyTo: replyTo})
+			return line, err
+		}
 		r.Send(ctx, agent, "⚠️ ["+place+"] I couldn't answer. "+tail(err.Error(), 1000), nil, replyTo)
-		return
+		return "", err
 	}
 	r.state.MarkSeen(agent, room, upto)
 	next := res.Session
@@ -626,8 +775,16 @@ func (r *Room) runAgent(ctx context.Context, agent string, chat Chat, replyTo in
 		next = ""
 		log.Printf("%s@%s: session %s reached %d tokens; the next turn starts fresh", agent, room, res.Session, res.Context)
 	}
-	r.state.SetSession(agent, room, savedSession(a.runsOn(), next))
-	post, err := r.Post(ctx, agent, room, res.Text, nil, replyTo)
+	// A /use during this turn cleared the session because it belongs to the old folder.
+	// Writing it back would resume that folder's session in the new one.
+	if chat.Kind == ProjectChat || r.state.RoomProject(room) == project {
+		r.state.SetSession(agent, room, savedSession(a.runsOn(), next))
+	}
+	posted := res.Text
+	if by.routine != "" {
+		posted = "🔁 " + by.routine + "\n" + strings.TrimSpace(res.Text)
+	}
+	post, err := r.Post(ctx, agent, room, posted, nil, replyTo)
 	if next == "" && err == nil {
 		r.Send(ctx, agent, fmt.Sprintf("🧹 [%s] My session reached %dk tokens, and every call re-reads it, so my next turn "+
 			"starts fresh, from the group's recent messages. (session_max_tokens)", place, res.Context/1000), nil, post)
@@ -641,6 +798,76 @@ func (r *Room) runAgent(ctx context.Context, agent string, chat Chat, replyTo in
 		r.handOff(ctx, agent, chat, res.Text, by, post)
 	}
 	r.announcePlans(ctx) // the run may have written a plan that needs approval
+	if by.routine == "" {
+		return "", nil
+	}
+	line, _, _ := strings.Cut(strings.TrimSpace(posted), "\n")
+	return line, nil
+}
+
+// running is one turn inside its lock. stop reports whether this call cancelled it.
+type running struct {
+	cancel context.CancelFunc
+	once   sync.Once
+}
+
+func (g *running) stop() bool {
+	first := false
+	g.once.Do(func() {
+		g.cancel()
+		first = true
+	})
+	return first
+}
+
+// track is the turn /stop can cancel: the one about to call the agent. The returned
+// function ends that registration. A newer turn for the same agent and room is left alone.
+func (r *Room) track(ctx context.Context, agent, room string) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(ctx)
+	live := &running{cancel: cancel}
+	k := key(agent, room)
+	r.mu.Lock()
+	if r.stops == nil {
+		r.stops = map[string]*running{}
+	}
+	r.stops[k] = live
+	r.mu.Unlock()
+	return ctx, func() {
+		cancel()
+		r.mu.Lock()
+		if r.stops[k] == live {
+			delete(r.stops, k)
+		}
+		r.mu.Unlock()
+	}
+}
+
+// stopTurn cancels agent's running turn in room. A second call, or none running, does nothing.
+func (r *Room) stopTurn(agent, room string) bool {
+	r.mu.Lock()
+	live := r.stops[key(agent, room)]
+	r.mu.Unlock()
+	if live == nil {
+		return false
+	}
+	return live.stop()
+}
+
+// oneRunning is the only agent with a running turn in room.
+func (r *Room) oneRunning(room string) (string, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	suffix := "@" + room
+	var name string
+	n := 0
+	for k, live := range r.stops {
+		agent, ok := strings.CutSuffix(k, suffix)
+		if !ok || live == nil {
+			continue
+		}
+		name, n = agent, n+1
+	}
+	return name, n == 1
 }
 
 func (r *Room) count(turn string, d int) {

@@ -117,12 +117,18 @@ func (b Backlog) setSourceOn(name string, on bool) error {
 }
 
 // PullReport is what a pull changed: items filed and items updated, and the issues it left out.
+// JustApproved is the updated items whose approval this pull turned on.
+// Recovered is backlog paths a previous pull left untracked, committed by this one.
 type PullReport struct {
 	Added, Updated []Item
 	Skipped        []string
+	JustApproved   map[int]bool
+	Recovered      []string
 }
 
-func (r PullReport) changed() bool { return len(r.Added)+len(r.Updated) > 0 }
+func (r PullReport) changed() bool {
+	return len(r.Added)+len(r.Updated)+len(r.Recovered) > 0
+}
 
 // pull files each pulled issue as an item, or updates the item that has its key: its title,
 // kind and projects follow the tracker, and an issue whose status approves it approves the
@@ -182,7 +188,14 @@ func (b Backlog) pull(ctx context.Context, src Source, isProject func(string) bo
 				continue
 			}
 			before := fmt.Sprint(it)
+			wasApproved := it.Approved
 			it.Title, it.Approved = title, it.Approved || r.Approved
+			if !wasApproved && it.Approved {
+				if rep.JustApproved == nil {
+					rep.JustApproved = map[int]bool{}
+				}
+				rep.JustApproved[it.ID] = true
+			}
 			if r.Kind != "" {
 				it.Kind = r.Kind
 			}
@@ -204,13 +217,30 @@ func (b Backlog) pull(ctx context.Context, src Source, isProject func(string) bo
 		}
 		return nil
 	})
-	if err != nil || dryRun || len(changedPaths) == 0 {
+	if err != nil || dryRun {
 		return rep, err
+	}
+	if len(changedPaths) == 0 {
+		if left := b.untracked(); len(left) > 0 {
+			rep.Recovered = left
+			// next-id moved when the item was created. A failed commit leaves that
+			// change staged on a tracked file, which untracked skips on purpose.
+			changedPaths = append(append([]string{}, left...), filepath.Join(b.Root, "next-id"))
+		}
+	} else {
+		changedPaths = append(changedPaths, b.untracked()...)
+	}
+	if len(changedPaths) == 0 {
+		return rep, nil
 	}
 	if len(rep.Added) > 0 {
 		changedPaths = append(changedPaths, filepath.Join(b.Root, "next-id"))
 	}
-	return rep, b.Commit(fmt.Sprintf("backlog: pull from jira: %d new, %d updated", len(rep.Added), len(rep.Updated)), changedPaths...)
+	msg := fmt.Sprintf("backlog: pull from jira: %d new, %d updated", len(rep.Added), len(rep.Updated))
+	if len(rep.Added)+len(rep.Updated) == 0 {
+		msg = "backlog: pull from jira: commit files left uncommitted"
+	}
+	return rep, b.Commit(msg, changedPaths...)
 }
 
 // reportDone tells the item's source that its build landed in project. A failure is returned

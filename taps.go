@@ -74,6 +74,8 @@ func tapCommand(project, token string) string {
 		return "/prd rm " + arg
 	case verb == "remove" && arg != "" && project == "-":
 		return "/remove " + arg
+	case (verb == "rpause" || verb == "rresume" || verb == "rrun" || verb == "rdel") && arg != "" && project == "-":
+		return "/routine " + map[string]string{"rpause": "pause", "rresume": "resume", "rrun": "run", "rdel": "delete"}[verb] + " " + arg
 	}
 	return ""
 }
@@ -85,6 +87,7 @@ var sure = map[string]struct{ question, yes string }{
 	"prdrm":  {"Stop tracking PRD %s? Its file in .prds goes.", "🗑 Yes, remove it"},
 	"reset":  {"Give %s a fresh session? It forgets this project's conversation.", "🧹 Yes, reset"},
 	"remove": {"Remove %s from this group?", "➖ Yes, remove"},
+	"rdel":   {"Delete routine %s?", "🗑 Yes, delete"},
 }
 
 // question is what a tap of data asks before it acts, and the button that answers yes: "" for
@@ -126,7 +129,7 @@ func (r *Room) onTap(ctx context.Context, in Inbound, project, token string) {
 	if confirmed {
 		in.Clear()
 	}
-	r.command(ctx, cmd, in.Chat, replyTo)
+	r.command(ctx, cmd, in.Chat, replyTo, in.From)
 }
 
 // sayWith is say with buttons under the message.

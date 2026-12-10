@@ -332,6 +332,37 @@ func (b Backlog) locked(f func() error) error {
 // Commit records paths (relative to the workspace, or absolute) in the workspace's git repo,
 // if it is one, with msg. Only those paths: anything else staged or changed stays as it is.
 // Another git command holding the index is waited for, a few times.
+// untracked is backlog paths a failed commit left behind: still untracked, or staged as a
+// new file. git add runs before commit, so a hook failure leaves the new item folders
+// staged rather than untracked. A modification of a tracked file stays out. That can be
+// a person's edit of plan.md.
+func (b Backlog) untracked() []string {
+	ws := filepath.Dir(b.Root)
+	if out, err := exec.Command("git", "-C", ws, "rev-parse", "--show-toplevel").Output(); err != nil ||
+		filepath.Clean(strings.TrimSpace(string(out))) != filepath.Clean(ws) {
+		return nil
+	}
+	out, err := exec.Command("git", "-C", ws, "status", "--porcelain", "--untracked-files=all", "--", b.Root).Output()
+	if err != nil {
+		return nil
+	}
+	var paths []string
+	for _, line := range strings.Split(strings.TrimRight(string(out), "\n"), "\n") {
+		// "?? path" is untracked. "A  path" (and "AM") is a new file already staged.
+		if len(line) < 4 || line[2] != ' ' {
+			continue
+		}
+		if line[0] != 'A' && !(line[0] == '?' && line[1] == '?') {
+			continue
+		}
+		p := strings.Trim(strings.TrimSpace(line[3:]), `"`)
+		if p != "" {
+			paths = append(paths, p)
+		}
+	}
+	return paths
+}
+
 func (b Backlog) Commit(msg string, paths ...string) error {
 	ws := filepath.Dir(b.Root)
 	if out, err := exec.Command("git", "-C", ws, "rev-parse", "--show-toplevel").Output(); err != nil ||

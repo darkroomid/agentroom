@@ -48,6 +48,7 @@ type Config struct {
 	ClaudeBin      string  `yaml:"claude_bin"`
 	GrokBin        string  `yaml:"grok_bin"`
 	TimeoutMin     int     `yaml:"timeout_minutes"`
+	Notify         string  `yaml:"notify"` // on or off; empty is on for the terminal UI
 	// An agent's chat session that has grown past this many tokens is dropped after the turn,
 	// so the next one starts fresh instead of re-reading it all on every call. -1: never.
 	SessionMaxTokens int      `yaml:"session_max_tokens"`
@@ -76,6 +77,11 @@ func LoadConfig(path string) (*Config, error) {
 	tg := cfg.Frontend == "telegram"
 	if !tg && cfg.Frontend != "tui" {
 		return nil, fmt.Errorf("frontend %q: use telegram or tui", cfg.Frontend)
+	}
+	switch cfg.Notify {
+	case "", "on", "off":
+	default:
+		return nil, fmt.Errorf("notify %q: use on or off", cfg.Notify)
 	}
 	if cfg.WorkspaceRoot == "" {
 		return nil, fmt.Errorf("workspace_root is required")
@@ -163,6 +169,12 @@ func LoadConfig(path string) (*Config, error) {
 		return nil, fmt.Errorf("default_agent %q is not an agent", cfg.DefaultAgent)
 	}
 	return cfg, nil
+}
+
+// notifies reports whether the terminal should ping when an agent needs the person.
+// Telegram notifies on its own. Off wins, and an empty value is on for the terminal UI.
+func (c *Config) notifies() bool {
+	return c.Frontend == "tui" && c.Notify != "off"
 }
 
 // ClaudeEnv is the environment that points Claude Code at the project's account, or nil

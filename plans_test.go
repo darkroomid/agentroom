@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -157,5 +158,63 @@ func TestPlansCommandShowsOnePlanByNumber(t *testing.T) {
 	}
 	if h.prompts() != "" {
 		t.Errorf("/plans called Claude:\n%s", h.prompts())
+	}
+}
+
+func TestAPlanWithNoStepsCannotBeApproved(t *testing.T) {
+	h := newHarness(t)
+	h.room.cfg.AllowedUsers = []int64{7}
+	h.room.state.SetActive(h.project)
+	seedItems(t, h.room.cfg.WorkspaceRoot,
+		seed{title: "From Jira", kind: "feature", plan: "# From Jira\n\nFrom Jira: [GJ-1](http://example)\n"},
+	)
+	h.room.announcePlans(context.Background())
+	if raw, _ := os.ReadFile(h.room.announcedPath()); strings.TrimSpace(string(raw)) != "" {
+		t.Errorf("an empty plan was announced: %q", raw)
+	}
+	h.ui.onMessage(context.Background(), &models.Message{ID: 1, Chat: models.Chat{ID: 1},
+		From: &models.User{ID: 7, Username: "me"}, Text: "/plans 1"})
+	msgs := h.tg.messages()
+	got, markup := msgs[len(msgs)-1], h.tg.markups[len(h.tg.markups)-1]
+	if !strings.Contains(got, "No plan yet") || strings.Contains(got, "Approve to let Noodle") || strings.Contains(markup, "plan-ok") {
+		t.Errorf("empty plan card:\n%s\n%s", got, markup)
+	}
+	if raw, _ := os.ReadFile(h.room.announcedPath()); strings.TrimSpace(string(raw)) != "" {
+		t.Errorf("opening the empty plan recorded it as announced: %q", raw)
+	}
+}
+
+func TestChangeHoldsAnApprovedPlan(t *testing.T) {
+	h := newHarness(t)
+	h.room.cfg.AllowedUsers = []int64{7}
+	h.room.state.SetActive(h.project)
+	ws := h.room.cfg.WorkspaceRoot
+	seedItems(t, ws,
+		seed{title: "Queued", kind: "feature", approved: true, plan: "# Queued\n\n## Plan\n1. Do it.\n"},
+		seed{title: "Shipped", kind: "feature", done: []string{"proj"}, plan: "# Shipped\n\n## Plan\n1. Ship it.\n"},
+	)
+	tap := func(data string) string {
+		h.ui.onButton(context.Background(), h.ui.bots["product"], &models.CallbackQuery{ID: "cb", From: models.User{ID: 7, Username: "me"}, Data: data})
+		msgs := h.tg.messages()
+		return msgs[len(msgs)-1]
+	}
+	if got := tap("plan-no:proj:1"); !strings.Contains(got, "wants changes to plan #1") {
+		t.Fatalf("Change said %q", got)
+	}
+	if it, _ := h.room.backlog().Find("1"); it.Approved {
+		t.Errorf("Change left #1 approved: %+v", it)
+	}
+	var syncOut strings.Builder
+	if err := writeSync(h.room.backlog(), "proj", "", &syncOut, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(syncOut.String(), `"id":"1"`) {
+		t.Errorf("Noodle still sees the held plan:\n%s", syncOut.String())
+	}
+	if got := tap("plan-no:proj:2"); !strings.Contains(got, "already done") {
+		t.Fatalf("Change on a done plan said %q", got)
+	}
+	if it, _ := h.room.backlog().Find("2"); !it.Approved {
+		t.Errorf("Change on a done plan cleared its approval: %+v", it)
 	}
 }

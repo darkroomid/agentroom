@@ -23,6 +23,10 @@ var workspaceCommands = []models.BotCommand{
 	{Command: "prd", Description: "Confluence PRDs: /prd [add|sync|rm] [page]"},
 	{Command: "backlog", Description: "Where items come from (Jira): /backlog [pull|on|off]"},
 	{Command: "reset", Description: "Give an agent a fresh session: /reset <agent>"},
+	{Command: "stop", Description: "Stop an agent's running turn: /stop <agent>"},
+	{Command: "routines", Description: "List routines with the next run and the last result"},
+	{Command: "routine", Description: "Add, pause, resume, run or delete a routine: /routine …"},
+	{Command: "memory", Description: "Show an agent's memory: /memory [agent]"},
 }
 
 // botCommands is the "/" menu: the workspace commands, then one entry per agent

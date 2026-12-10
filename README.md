@@ -30,7 +30,11 @@ to, an item's docs, Start/Stop, Write spec, Reset). Only `/new` and `/prd add` s
     /prd [add|sync|rm] [page]   mirror Confluence PRDs as Markdown in workspace_root/.prds/
     /pm /eng /qa <text>    talk to an agent about the active project (names set by `command:` in config.yaml)
     #name                  anywhere in a message: target that project for this message only
-    /reset <agent>         fresh Claude session for that agent in the active project
+    /reset <agent>         fresh Claude session for that agent in the active project. Its memory stays
+    /memory [agent]        that agent's memory. With no name, a private chat shows its agent, and any other room shows every agent
+    /routines              list routines, with the next run, the last result, and Pause, Run now, Delete
+    /routine …             add, pause, resume, run or delete a routine (GUIDE 11)
+    /attach <path> [text]  copy a local file into the room and send the text with it
 
 Each agent keeps a separate Claude session per project, so contexts never mix.
 
@@ -74,14 +78,15 @@ The screen starts in the room list, where single keys act on the rooms:
 | e, d | In a group: rename it, delete it |
 | r | Refresh |
 | ? | Show the keys |
-| q | Stop agentroom. Noodle loops keep running |
+| q | Close the screen. agentroom keeps running. Noodle loops keep running |
 
 In a room, single keys act in that room. Its box turns pink.
 
 | Key in a room | Does |
 |---|---|
 | Enter | Write in the room |
-| t, p, b, a, w, c | Send `/todos`, `/plans`, `/noodle`, `/projects`, `/where`, `/prd` |
+| t, p, b, a, w, c, r | Send `/todos`, `/plans`, `/noodle`, `/projects`, `/where`, `/prd`, `/routines`. t, p, a, w, c and r close that panel when it is already open |
+| s | Ask whether to stop the agent working in the room. y does it |
 | Tab | Choose a button: ← → pick one, ↑ ↓ pick another message's, Enter taps, Esc goes back |
 | o | Open the room's newest doc file |
 | i | In a group, invite agents. The list of agents opens at once |
@@ -89,7 +94,7 @@ In a room, single keys act in that room. Its box turns pink.
 | ↑ ↓, j k | Scroll the room |
 | Esc | Go back to the room list |
 | ? | Show the keys |
-| q | Stop agentroom |
+| q | Close the screen. agentroom keeps running |
 
 Esc goes back one step: from the input line or the buttons to the room, and from the room to
 the list. n, i and e ask on the input line behind a label that Backspace can't delete. Esc

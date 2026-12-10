@@ -9,11 +9,11 @@
 5. [x] [Agents hand questions to each other](features/5-agent-handoffs.md) #feature ~medium
 6. [x] [A turn another agent started is read-only](features/6-read-only-agent-turns.md) #feature ~small
 14. [x] [Each backlog item lands as one commit](features/14-one-commit-per-item.md) #feature ~large
-15. [ ] [Stop an agent's running turn](features/15-stop-a-running-turn.md) #feature ~small
-16. [ ] [The terminal UI notifies when an agent needs you](features/16-tui-notifications.md) #feature ~small
-17. [ ] [Routines: agent jobs on a schedule or an event](features/17-routines.md) #feature ~medium
-18. [ ] [Send images and files to an agent](features/18-attachments.md) #feature ~medium
-19. [ ] [Each agent keeps a memory that outlives its session](features/19-agent-memory.md) #feature ~medium
+15. [x] [Stop an agent's running turn](features/15-stop-a-running-turn.md) #feature ~small
+16. [x] [The terminal UI notifies when an agent needs you](features/16-tui-notifications.md) #feature ~small
+17. [x] [Routines: agent jobs on a schedule or an event](features/17-routines.md) #feature ~medium
+18. [x] [Send images and files to an agent](features/18-attachments.md) #feature ~medium
+19. [x] [Each agent keeps a memory that outlives its session](features/19-agent-memory.md) #feature ~medium
 20. [ ] [Approve an agent's action when it asks](features/20-action-approvals.md) #feature ~large
 21. [x] [Each agent names the provider it runs on](features/21-agent-providers.md) #feature ~large
 22. [x] [Each project's Noodle loop runs on the provider its .noodle.toml names](features/22-noodle-provider.md) #feature ~small
