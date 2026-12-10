@@ -428,17 +428,21 @@ func TestTUIShiftTabScrollsTheRoomBesideThePanel(t *testing.T) {
 	}
 }
 
+// The screen shows a typed line before the room records it: sayTo hands it to the room in the
+// background. So chatText waits for the transcript, not for the screen.
 func chatText(t *testing.T, h *tuiHarness, text string) {
 	t.Helper()
-	for _, e := range h.room.state.Transcript() {
-		if e.Text == text {
-			return
+	waitFor(t, fmt.Sprintf("the transcript has %q", text), func() bool {
+		for _, e := range h.room.state.Transcript() {
+			if e.Text == text {
+				return true
+			}
+			if strings.Contains(e.Text, text) && strings.Contains(e.Text, "replying to") {
+				t.Fatalf("the chat was a reply: %q", e.Text)
+			}
 		}
-		if strings.Contains(e.Text, text) && strings.Contains(e.Text, "replying to") {
-			t.Fatalf("the chat was a reply: %q", e.Text)
-		}
-	}
-	t.Fatalf("the transcript has no %q", text)
+		return false
+	})
 }
 
 // On a wide screen the panel sits beside the room's box; on a narrow one it takes its place
