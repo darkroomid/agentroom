@@ -86,7 +86,7 @@ func askClaude(ctx context.Context, cfg *Config, t Turn) (Reply, error) {
 	var readOnly []string // Claude Code skips the settings files, and the allow rules in them
 	if t.ReadOnly {
 		account := accountDir(cfg, project)
-		settings, accountSafe, err := readOnlySettings(account, dir, a.AddDirs)
+		settings, accountSafe, err := readOnlySettings(account, dir, slices.Concat(a.AddDirs, skillFolders(a.Skills)))
 		if err != nil {
 			return Reply{}, err
 		}
@@ -118,6 +118,9 @@ func askClaude(ctx context.Context, cfg *Config, t Turn) (Reply, error) {
 	args = append(args, readOnly...)
 	for _, d := range a.AddDirs {
 		args = append(args, "--add-dir", expandHome(d))
+	}
+	for _, d := range skillFolders(a.Skills) { // Claude reads only the folders it is given
+		args = append(args, "--add-dir", d)
 	}
 	if sessionID != "" {
 		args = append(args, "--resume", sessionID)

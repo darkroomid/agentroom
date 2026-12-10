@@ -741,9 +741,9 @@ What differs from Claude:
 - Grok finds skills on its own, as Claude Code does: in `.grok/`, `.agents/` and `.claude/`
   under the project, its parent folders and your home folder, and in the plugins installed in
   `~/.claude`. It reads `~/.claude` even when `claude_config_dir` sends your Claude agents to
-  another account, so add that account's `skills` folder to `[skills] paths` in
-  `~/.grok/config.toml` to give both the same skills. `grok inspect`, run in a project, lists
-  what a Grok agent there finds. A project's own skills load only once Grok trusts its folder.
+  another account, so what each provider finds on its own can differ. `grok inspect`, run in a
+  project, lists what a Grok agent there finds. A project's own skills load only once Grok
+  trusts its folder. To give an agent the same skills on both, list them (8.7).
 - Agentroom's own skills don't depend on the agent's provider. The tech-spec skill comes inside
   the engineer's task, so a Grok engineer follows it too. `execute`, `qa` and `schedule` are
   Noodle's stages (6.2), run by the provider in `.noodle.toml`.
@@ -755,6 +755,34 @@ What differs from Claude:
   next turn starts a new session from the room's recent messages.
 - Noodle builds stay on the provider in each project's `.noodle.toml`, which offers only
   `claude` and `codex`.
+
+### 8.7 An agent's skills
+
+List an agent's skills in `config.yaml`, and it gets exactly those, whichever provider runs its
+turns:
+
+```yaml
+skill_dirs:                    # where names are looked up, in order; the first match wins
+  - ~/.claude-work/skills
+agents:
+  engineer:
+    skills: [principle-prove-it-works, principle-laziness-protocol]
+```
+
+A name is a skill's folder: `<dir>/<name>/SKILL.md`. Each turn's system prompt lists the agent's
+skills, one line each, with the description from the skill's frontmatter and the path of its
+`SKILL.md`. The agent reads that file when a task matches, and follows it.
+
+- A name found in no `skill_dirs` folder, a `SKILL.md` without a `description`, or a
+  `skill_dirs` folder that doesn't exist stops agentroom at startup, naming the agent and the
+  skill.
+- Claude reads only the folders it is given, so each skill's folder goes to Claude as an
+  `--add-dir`. A read-only turn can read it, not write to it. Grok reads it as it is.
+- Each skill costs one line in every turn's prompt, about 40 to 80 tokens.
+- The skills each provider finds on its own (8.6) still load beside these. The listed ones are
+  the ones you can count on.
+- A skill edited while agentroom runs is read fresh at its next use. A skill added or renamed
+  needs a restart, as other config changes do.
 
 ---
 

@@ -21,6 +21,8 @@ type AgentConfig struct {
 	AllowedTools    string   `yaml:"allowed_tools"`    // passed to claude --allowedTools
 	DisallowedTools string   `yaml:"disallowed_tools"` // passed to claude --disallowedTools (deny wins)
 	AddDirs         []string `yaml:"add_dirs"`         // extra folders outside the project (claude --add-dir)
+	SkillNames      []string `yaml:"skills"`           // the skills it's given, by folder name (skill_dirs)
+	Skills          []Skill  `yaml:"-"`                // SkillNames, as config load found them
 	Token           string   `yaml:"-"`
 	ID              int64    `yaml:"-"` // the bot's user ID, the token's "<bot id>:" prefix
 }
@@ -62,6 +64,8 @@ type Config struct {
 	CodexHome        string                  `yaml:"codex_home"`
 	ProjectCodexHome map[string]string       `yaml:"project_codex_home"`
 	Agents           map[string]*AgentConfig `yaml:"agents"`
+	// Where an agent's skills are looked up by name, in order: <dir>/<name>/SKILL.md.
+	SkillDirs []string `yaml:"skill_dirs"`
 }
 
 func LoadConfig(path string) (*Config, error) {
@@ -117,6 +121,16 @@ func LoadConfig(path string) (*Config, error) {
 			}
 		}
 	}
+	for i, d := range cfg.SkillDirs {
+		d = expandHome(d)
+		if !filepath.IsAbs(d) { // the config's folder, as prompt_file
+			d = filepath.Join(filepath.Dir(path), d)
+		}
+		if fi, err := os.Stat(d); err != nil || !fi.IsDir() {
+			return nil, fmt.Errorf("skill_dirs: %s: no such folder", d)
+		}
+		cfg.SkillDirs[i] = d
+	}
 	// Routing matches commands and @mentions case-insensitively, so each must point to
 	// exactly one agent; otherwise which agent answers would depend on map order.
 	owner := map[string]string{} // "/ops" or "@team_ops_bot" -> agent
@@ -141,6 +155,9 @@ func LoadConfig(path string) (*Config, error) {
 			if _, err := os.Stat(a.PromptFile); err != nil {
 				return nil, fmt.Errorf("agent %s: prompt_file: %w", name, err)
 			}
+		}
+		if a.Skills, err = findSkills(cfg.SkillDirs, a.SkillNames); err != nil {
+			return nil, fmt.Errorf("agent %s: %w", name, err)
 		}
 		if tg {
 			a.Token = os.Getenv(a.TokenEnv)

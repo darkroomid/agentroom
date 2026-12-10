@@ -75,7 +75,7 @@ func (sc scope) system(a *AgentConfig) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("prompt file: %w", err)
 	}
-	return string(role) + "\n\n" + sc.about + memoryPrompt(sc.root, a.Name), nil
+	return string(role) + "\n\n" + sc.about + memoryPrompt(sc.root, a.Name) + skillIndex(a.Skills), nil
 }
 
 // runAgent runs an agent CLI for one turn in sc, with agentroom's environment for its tools.

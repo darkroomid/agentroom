@@ -231,9 +231,11 @@ func (f *fakeTelegram) messages() []string {
 // Claude Code does, and anything else logs the prompt, the --setting-sources value ("unset"
 // without the flag) and the tool flags, and answers with the agent's "reply.<agent>" file,
 // or "on it" when there is none. Each run leaves its folder in "cwd", its AGENTROOM_ variables
-// in "env", and adds the session it resumed ("" for none) to "resumes".
+// in "env", its arguments, one per line, in "claude.args", and adds the session it resumed
+// ("" for none) to "resumes".
 const fakeClaude = `#!/bin/sh
 dir=$(dirname "$0")
+printf '%s\n' "$@" > "$dir/claude.args"
 printf '%s' "${CLAUDE_CONFIG_DIR:-unset}" > "$dir/account"
 prompt=""; system=""; resume=""; allowed=""; disallowed=""; settings=unset
 while [ $# -gt 0 ]; do

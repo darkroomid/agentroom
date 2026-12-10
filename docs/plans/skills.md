@@ -96,13 +96,13 @@ Skills. When a task matches one, read its SKILL.md first and follow it:
 
 ## skill-index
 
-- [ ] Depends on nothing.
-- [ ] `skill_dirs` and each agent's `skills` load from `config.yaml`. `~` expands. A name is looked up in each `skill_dirs` entry in order: `<dir>/<name>/SKILL.md`. The first hit wins.
-- [ ] A name found nowhere, or a `SKILL.md` without a `description`, stops startup with `agent engineer: skill tdd: not in skill_dirs (…)`.
-- [ ] `scope.system` appends the index when the agent has skills, and nothing when it has none. The description is cut to its first line, at most 200 characters.
-- [ ] `askClaude` adds `--add-dir <skill folder>` for each skill, on normal and read-only turns.
-- [ ] Tests, through the fake `claude` and `grok` binaries the suite already uses: an agent with two skills gets the same index in Claude's `--append-system-prompt` and in Grok's `--rules`. Claude's args carry `--add-dir` for each skill folder. An agent with no `skills:` gets no index. A bad name fails config load with the agent and the skill in the message.
-- [ ] `GUIDE.md` 8.6 says the listed skills are the ones both providers share, and what stays provider-specific. `config.example.yaml` shows `skill_dirs` and one agent's `skills`.
+- [x] Depends on nothing.
+- [x] `skill_dirs` and each agent's `skills` load from `config.yaml`. `~` expands. A name is looked up in each `skill_dirs` entry in order: `<dir>/<name>/SKILL.md`. The first hit wins.
+- [x] A name found nowhere, or a `SKILL.md` without a `description`, stops startup with `agent engineer: skill tdd: not in skill_dirs (…)`.
+- [x] `scope.system` appends the index when the agent has skills, and nothing when it has none. The description is cut to its first line, at most 200 characters.
+- [x] `askClaude` adds `--add-dir <skill folder>` for each skill, on normal and read-only turns.
+- [x] Tests, through the fake `claude` and `grok` binaries the suite already uses: an agent with two skills gets the same index in Claude's `--append-system-prompt` and in Grok's `--rules`. Claude's args carry `--add-dir` for each skill folder. An agent with no `skills:` gets no index. A bad name fails config load with the agent and the skill in the message.
+- [x] `GUIDE.md` 8.6 says the listed skills are the ones both providers share, and what stays provider-specific. `config.example.yaml` shows `skill_dirs` and one agent's `skills`.
 - [ ] You see it: the engineer on Grok and the product agent on Claude, both with `principle-prove-it-works`. Ask each, in a room, which skills it was given, then give each a task that the skill governs. Both name the skill, and the transcript shows each reading its `SKILL.md`.
 
 ## plugin-skills
