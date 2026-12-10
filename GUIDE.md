@@ -747,7 +747,10 @@ What differs from Claude:
 - Agentroom's own skills don't depend on the agent's provider. The tech-spec skill comes inside
   the engineer's task, so a Grok engineer follows it too. `execute`, `qa` and `schedule` are
   Noodle's stages (6.2), run by the provider in `.noodle.toml`.
-- The project's `CLAUDE.md` files and the agent's `add_dirs` go into Grok's system prompt.
+- The Claude account's `CLAUDE.md` and `rules/` (the account `claude_config_dir` names), the
+  project's `CLAUDE.md` files and the agent's `add_dirs` go into Grok's system prompt, so a Grok
+  agent follows the instructions a Claude agent does. Grok reads `~/.claude`'s itself, so they
+  aren't sent twice.
 - Each agent keeps one session per room per provider. After you switch an agent's provider, its
   next turn starts a new session from the room's recent messages.
 - Noodle builds stay on the provider in each project's `.noodle.toml`, which offers only

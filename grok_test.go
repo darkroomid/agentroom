@@ -175,3 +175,48 @@ func TestConfigChecksTheProvider(t *testing.T) {
 		t.Errorf("provider nope: %v", err)
 	}
 }
+
+// A Grok turn reads the instructions a Claude turn reads: the CLAUDE.md and rules of the
+// account claude_config_dir names. Grok finds ~/.claude's on its own, not that account's.
+func TestGrokTurnGetsTheClaudeAccountsInstructions(t *testing.T) {
+	h := newHarness(t)
+	h.onGrok(t)
+	account := t.TempDir()
+	os.MkdirAll(filepath.Join(account, "rules"), 0o755)
+	os.WriteFile(filepath.Join(account, "CLAUDE.md"), []byte("account-wide note"), 0o644)
+	os.WriteFile(filepath.Join(account, "rules", "planning.md"), []byte("plan through poteto-mode"), 0o644)
+	os.WriteFile(filepath.Join(account, "rules", "go-only.md"), []byte("---\npaths: [\"**/*.go\"]\n---\nscoped rule"), 0o644)
+	h.room.cfg.ClaudeConfigDir = account
+
+	h.room.state.Append(h.project, "@me", "plan item 3")
+	h.room.runAgent(context.Background(), "product", Chat{Name: h.project}, 0, caller{})
+
+	rules := h.read("grok.rules")
+	for _, want := range []string{"account-wide note", "plan through poteto-mode"} {
+		if !strings.Contains(rules, want) {
+			t.Errorf("--rules lacks %q:\n%s", want, rules)
+		}
+	}
+	if strings.Contains(rules, "scoped rule") {
+		t.Errorf("--rules has a paths: rule, which Claude loads only for matching files:\n%s", rules)
+	}
+}
+
+// Grok reads ~/.claude's instructions itself, so a turn on that account doesn't get them twice.
+func TestGrokTurnLeavesTheDefaultAccountToGrok(t *testing.T) {
+	h := newHarness(t)
+	h.onGrok(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	os.MkdirAll(filepath.Join(home, ".claude", "rules"), 0o755)
+	os.WriteFile(filepath.Join(home, ".claude", "rules", "mine.md"), []byte("grok loads this itself"), 0o644)
+	h.room.cfg.ClaudeConfigDir = ""
+
+	h.room.state.Append(h.project, "@me", "hi")
+	h.room.runAgent(context.Background(), "product", Chat{Name: h.project}, 0, caller{})
+
+	if rules := h.read("grok.rules"); strings.Contains(rules, "grok loads this itself") {
+		t.Errorf("--rules repeats ~/.claude's rules, which Grok reads on its own:\n%s", rules)
+	}
+}

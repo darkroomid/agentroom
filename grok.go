@@ -48,7 +48,13 @@ func askGrok(ctx context.Context, cfg *Config, t Turn) (Reply, error) {
 	for _, d := range a.AddDirs {
 		system += "\nYou may also work in " + expandHome(d) + "."
 	}
-	system += claudeMdFiles("", sc.dir) // the project's rules, whichever files Grok reads itself
+	// The Claude account's instructions, then the project's, as a Claude turn reads them. Grok
+	// reads ~/.claude's itself, but not those of another account claude_config_dir names.
+	account := accountDir(cfg, t.Project)
+	if account == expandHome("~/.claude") {
+		account = ""
+	}
+	system += claudeMdFiles(account, sc.dir)
 	// Exit when the first turn ends. A background shell and the follow-up turn it
 	// starts otherwise hold the process, and the room posts nothing until it exits.
 	args := []string{"--no-auto-update", "--no-wait-for-background",

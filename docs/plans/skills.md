@@ -1,4 +1,4 @@
-# Plan: an agent has the same skills on any provider
+# Plan: an agent has the same skills and instructions on any provider
 
 ## What changes
 
@@ -20,10 +20,13 @@ A name that resolves nowhere stops agentroom at startup and names the agent and 
 
 `/skills [agent]` lists what each agent gets and where each skill was found.
 
+Each provider also reads the instructions of the Claude account in `claude_config_dir`: its `CLAUDE.md` and `rules/`. Today a Claude turn reads them and a Grok turn doesn't: Grok reads `~/.claude/rules` on its own, whatever `claude_config_dir` says. In `~/development` that leaves `~/.claude-work/rules/planning-poteto-mode.md` on Claude agents only.
+
 ## What it does not do
 
 - It does not turn off a provider's own skills. Grok still loads `~/.claude`, `~/.agents`, its bundled skills and Claude plugins. Claude still loads its account's. Those are extra, and they differ between providers. The listed skills are the guarantee. Grok can't be stripped of its own skills for one turn: `GROK_CONFIG` can't touch discovery, and `[compat.claude] skills = false` leaves plugins and bundled skills on (Grok docs, `08-skills.md`).
 - It does not change Noodle. `execute`, `qa` and `schedule` stay Noodle's stages, run by the provider in `.noodle.toml`.
+- It does not make answers match. Claude and Grok are different models, and the same skills and instructions don't make them answer alike. It removes the differences agentroom controls.
 - It does not move tech-spec. That skill's whole body goes into the engineer's task, which is a stronger guarantee than an index line. It stays as it is.
 
 ## Why this works (measured 2026-12-11)
@@ -37,12 +40,14 @@ A name that resolves nowhere stops agentroom at startup and names the agent and 
 ## Landing order and dependencies
 
 ```
+account-rules   (independent, land first)
 skill-index ──► plugin-skills
             └─► skills-command
 ```
 
 | PR | Touches | Effort | Review-gated |
 | --- | --- | --- | --- |
+| account-rules | `grok.go`, `grok_test.go`, `GUIDE.md` | ~1 hour | no |
 | skill-index | `config.go`, `provider.go`, `claude.go`, tests, `GUIDE.md`, `config.example.yaml` | ~1 day | yes, new config keys |
 | plugin-skills | `config.go`, tests, `GUIDE.md` | ~2 hours | yes, reads Claude's plugin file |
 | skills-command | `room.go`, `commands.go`, tests, `GUIDE.md` | ~2 hours | no |
@@ -81,6 +86,14 @@ Skills. When a task matches one, read its SKILL.md first and follow it:
 - principle-prove-it-works: Apply after completing a task, before declaring done. … (/home/…/SKILL.md)
 ```
 
+## account-rules
+
+- [x] Depends on nothing.
+- [x] `askGrok` appends `claudeMdFiles(accountDir(cfg, project), sc.dir)`, not `claudeMdFiles("", sc.dir)` (`grok.go:51`): the account's `CLAUDE.md` and `rules/`, as a Claude turn reads them, then the project's.
+- [x] On the default account, `~/.claude`, nothing is added: Grok reads it on its own. On another account, the rules Grok also finds in `~/.claude/rules` can arrive twice. In this setup those are `my-models.md` and `pstack-models.md`, which configure the operator's tools, not the agents.
+- [x] Tests: with `claude_config_dir` pointing at a fake account holding `rules/x.md`, the fake grok's `--rules` contains `x.md`'s text.
+- [ ] You see it: in `~/development`, ask the Grok product agent to plan an item. Its turn has `planning-poteto-mode.md` in its rules, and it plans through poteto-mode as the Claude agent does.
+
 ## skill-index
 
 - [ ] Depends on nothing.
@@ -108,6 +121,8 @@ Skills. When a task matches one, read its SKILL.md first and follow it:
 - [ ] Tests: the command's text for an agent with skills and one without. The command is in the `/` menu.
 
 ## Open questions
+
+- **Plugin startup hooks.** pstack's plugin runs a session-start hook on Claude turns that steers the agent toward poteto-mode for multi-file work, design choices and bugs. Grok runs only the hooks in `~/.claude/settings.json`, not plugin hooks (`grok inspect`, 2026-12-11). So a Claude agent is nudged into pstack playbooks and a Grok agent isn't. Either let a skill or rule carry that nudge to both, or decide the chat agents shouldn't get it at all. The engineer prompt already says not to load a skill to explain code.
 
 - **Turn off native skills per agent.** On Claude, `--disable-slash-commands` turns off the account's skills for a turn. Grok has no per-turn switch. A `native_skills: false` would give exact parity on Claude only. Leave it out until a duplicate or a stray native skill causes a real problem.
 - **Prompt size.** Each skill costs one index line, about 40 to 80 tokens. Ten skills cost under 1k tokens a turn. A list of 50 starts to matter. The plan adds no limit, and `/skills` makes a long list visible.
