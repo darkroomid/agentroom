@@ -764,20 +764,27 @@ turns:
 ```yaml
 skill_dirs:                    # where names are looked up, in order; the first match wins
   - ~/.claude-work/skills
+  - plugin:pstack@cursor-plugins # a Claude plugin's skills, whatever version is installed
 agents:
   engineer:
     skills: [principle-prove-it-works, principle-laziness-protocol]
 ```
 
-A name is a skill's folder: `<dir>/<name>/SKILL.md`. Each turn's system prompt lists the agent's
+A name is a skill's folder: `<dir>/<name>/SKILL.md`. A `plugin:<name>` entry is that plugin's
+`skills` folder, as `claude_config_dir`'s Claude Code installed it for the user
+(`plugins/installed_plugins.json`), so a plugin update needs no config change. When two
+installed plugins share a name, as pstack from two marketplaces does, write
+`plugin:<name>@<marketplace>`; startup names the choices. Each turn's system prompt lists the agent's
 skills, one line each, with the description from the skill's frontmatter and the path of its
 `SKILL.md`. The agent reads that file when a task matches, and follows it.
 
 - A name found in no `skill_dirs` folder, a `SKILL.md` without a `description`, or a
   `skill_dirs` folder that doesn't exist stops agentroom at startup, naming the agent and the
   skill.
-- Claude reads only the folders it is given, so each skill's folder goes to Claude as an
-  `--add-dir`. A read-only turn can read it, not write to it. Grok reads it as it is.
+- Claude reads only the folders it is given, so it gets each skill's root as an `--add-dir`:
+  the `skill_dirs` folder the skill was found in, or the plugin's own folder. A skill can then
+  read its siblings and its plugin's files, as pstack's do. A read-only turn can read them, not
+  write to them. Grok reads them as they are.
 - Each skill costs one line in every turn's prompt, about 40 to 80 tokens.
 - The skills each provider finds on its own (8.6) still load beside these. The listed ones are
   the ones you can count on.

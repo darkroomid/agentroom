@@ -7,7 +7,7 @@ You list an agent's skills in `config.yaml`, and the agent gets exactly those, w
 ```yaml
 skill_dirs:                          # where skill names are looked up, first match wins
   - ~/.claude-personal/skills
-  - plugin:pstack                    # a Claude plugin's skills, by name
+  - plugin:pstack@cursor-plugins     # a Claude plugin's skills, by name
 agents:
   engineer:
     provider: grok
@@ -107,11 +107,13 @@ Skills. When a task matches one, read its SKILL.md first and follow it:
 
 ## plugin-skills
 
-- [ ] Depends on `skill-index`.
-- [ ] A `skill_dirs` entry `plugin:<name>` reads `<account>/plugins/installed_plugins.json`, the account being `claude_config_dir` (else `~/.claude`). It takes the entry for that plugin whose scope is `user`. Its folder is `<installPath>/skills`.
-- [ ] A plugin that isn't installed, or has no user-scope entry, fails startup and names the plugin.
-- [ ] After a plugin update, a restart picks up the new `installPath`. Nothing in `config.yaml` names a version.
-- [ ] Tests: a fake account folder with an `installed_plugins.json` resolves `plugin:pstack` to its `skills` folder. A missing plugin fails config load.
+- [x] Depends on `skill-index`.
+- [x] A `skill_dirs` entry `plugin:<name>` reads `<account>/plugins/installed_plugins.json`, the account being `claude_config_dir` (else `CLAUDE_CONFIG_DIR`, else `~/.claude`). It takes that plugin's entry with `user` scope. Its folder is `<installPath>/skills`.
+- [x] Two installed plugins can share a name: `~/.claude-work` has `pstack@cursor-plugins` and `pstack@pstack-claude`. Then `plugin:pstack` fails startup and names both, and `plugin:pstack@cursor-plugins` picks one.
+- [x] A plugin that isn't installed, or is installed only for a project, fails startup and names the plugin.
+- [x] A skill's `Root`, the folder Claude gets as `--add-dir`, is the plugin's own folder for a plugin and the `skill_dirs` folder otherwise. pstack's `poteto-mode` reads `../<name>/SKILL.md` and `../../docs/harness/claude-code.md`, which its own folder alone wouldn't allow on Claude.
+- [x] After a plugin update, a restart picks up the new `installPath`. Nothing in `config.yaml` names a version.
+- [x] Tests: a fake account resolves `plugin:eng` to its user-scope `skills` folder with the plugin as root, and `plugin:pstack@pstack-claude` to one of two. An ambiguous name, a missing plugin and a project-only plugin each fail config load with their message.
 
 ## skills-command
 

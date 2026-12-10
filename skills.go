@@ -1,11 +1,13 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -20,16 +22,21 @@ type Skill struct {
 	Name        string // its folder's name, as the agent's skills: lists it
 	Description string // the first line of its frontmatter description: the index line
 	Path        string // its SKILL.md, absolute
+	// Root is what a provider that reads only the folders it is given gets: the skill_dirs
+	// folder it was found in, or a plugin's own folder, since a skill may point at its
+	// siblings and at its plugin's files (pstack's ../<name>/SKILL.md, ../../docs).
+	Root string
 }
 
 // skillDescriptionMax caps an index line's description, so a long one doesn't swell every turn.
 const skillDescriptionMax = 200
 
 // findSkills looks each name up in dirs, in order: <dir>/<name>/SKILL.md. The first hit wins.
-func findSkills(dirs, names []string) ([]Skill, error) {
+// roots gives a dir's root when it isn't the dir itself (a plugin's skills folder).
+func findSkills(dirs []string, roots map[string]string, names []string) ([]Skill, error) {
 	var out []Skill
 	for _, name := range names {
-		s, err := findSkill(dirs, name)
+		s, err := findSkill(dirs, roots, name)
 		if err != nil {
 			return nil, fmt.Errorf("skill %s: %w", name, err)
 		}
@@ -38,7 +45,7 @@ func findSkills(dirs, names []string) ([]Skill, error) {
 	return out, nil
 }
 
-func findSkill(dirs []string, name string) (Skill, error) {
+func findSkill(dirs []string, roots map[string]string, name string) (Skill, error) {
 	if name == "" || filepath.Base(name) != name || name == "." || name == ".." {
 		return Skill{}, errors.New("not a skill name: give its folder's name")
 	}
@@ -55,7 +62,7 @@ func findSkill(dirs []string, name string) (Skill, error) {
 		if desc == "" {
 			return Skill{}, fmt.Errorf("%s has no description in its frontmatter", p)
 		}
-		return Skill{Name: name, Description: desc, Path: p}, nil
+		return Skill{Name: name, Description: desc, Path: p, Root: cmp(roots[d], d)}, nil
 	}
 	return Skill{}, fmt.Errorf("not in skill_dirs (%s)", cmp(strings.Join(dirs, ", "), "none set"))
 }
@@ -94,12 +101,53 @@ func skillIndex(skills []Skill) string {
 	return b.String()
 }
 
-// skillFolders are the folders holding the agent's skills, for a provider that reads only the
-// folders it is given.
+// skillFolders are the roots of the agent's skills, each once, for a provider that reads only
+// the folders it is given.
 func skillFolders(skills []Skill) []string {
 	var out []string
 	for _, s := range skills {
-		out = append(out, filepath.Dir(s.Path))
+		if !slices.Contains(out, s.Root) {
+			out = append(out, s.Root)
+		}
 	}
 	return out
+}
+
+// pluginSkills is the skills folder of the plugin a skill_dirs entry "plugin:<name>" names, as
+// account's Claude Code installed it for the user. <name>@<marketplace> picks one of several
+// plugins with the same name. The folder follows the plugin's updates: nothing names a version.
+func pluginSkills(account, entry string) (string, error) {
+	ref := strings.TrimPrefix(entry, "plugin:")
+	raw, err := os.ReadFile(filepath.Join(account, "plugins", "installed_plugins.json"))
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", entry, err)
+	}
+	var installed struct {
+		Plugins map[string][]struct {
+			Scope       string `json:"scope"`
+			InstallPath string `json:"installPath"`
+		} `json:"plugins"`
+	}
+	if err := json.Unmarshal(raw, &installed); err != nil {
+		return "", fmt.Errorf("%s: %s: %w", entry, filepath.Join(account, "plugins", "installed_plugins.json"), err)
+	}
+	var keys []string
+	for k := range installed.Plugins {
+		if name, _, _ := strings.Cut(k, "@"); k == ref || name == ref {
+			keys = append(keys, k)
+		}
+	}
+	slices.Sort(keys)
+	switch {
+	case len(keys) == 0:
+		return "", fmt.Errorf("%s: not installed in %s", entry, account)
+	case len(keys) > 1:
+		return "", fmt.Errorf("%s: more than one plugin is named %s: write plugin:%s", entry, ref, strings.Join(keys, " or plugin:"))
+	}
+	for _, in := range installed.Plugins[keys[0]] {
+		if in.Scope == "user" {
+			return filepath.Join(in.InstallPath, "skills"), nil
+		}
+	}
+	return "", fmt.Errorf("%s: %s is installed only for a project, not for the user", entry, keys[0])
 }

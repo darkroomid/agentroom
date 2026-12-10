@@ -64,8 +64,10 @@ type Config struct {
 	CodexHome        string                  `yaml:"codex_home"`
 	ProjectCodexHome map[string]string       `yaml:"project_codex_home"`
 	Agents           map[string]*AgentConfig `yaml:"agents"`
-	// Where an agent's skills are looked up by name, in order: <dir>/<name>/SKILL.md.
-	SkillDirs []string `yaml:"skill_dirs"`
+	// Where an agent's skills are looked up by name, in order: <dir>/<name>/SKILL.md. An entry
+	// plugin:<name> is that Claude plugin's skills folder.
+	SkillDirs  []string          `yaml:"skill_dirs"`
+	skillRoots map[string]string // a skill_dirs folder's root when it isn't the folder: a plugin's own folder
 }
 
 func LoadConfig(path string) (*Config, error) {
@@ -122,9 +124,19 @@ func LoadConfig(path string) (*Config, error) {
 		}
 	}
 	for i, d := range cfg.SkillDirs {
-		d = expandHome(d)
-		if !filepath.IsAbs(d) { // the config's folder, as prompt_file
+		switch {
+		case strings.HasPrefix(d, "plugin:"):
+			if d, err = pluginSkills(accountDir(cfg, ""), d); err != nil {
+				return nil, fmt.Errorf("skill_dirs: %w", err)
+			}
+			if cfg.skillRoots == nil {
+				cfg.skillRoots = map[string]string{}
+			}
+			cfg.skillRoots[d] = filepath.Dir(d)
+		case !filepath.IsAbs(expandHome(d)): // the config's folder, as prompt_file
 			d = filepath.Join(filepath.Dir(path), d)
+		default:
+			d = expandHome(d)
 		}
 		if fi, err := os.Stat(d); err != nil || !fi.IsDir() {
 			return nil, fmt.Errorf("skill_dirs: %s: no such folder", d)
@@ -156,7 +168,7 @@ func LoadConfig(path string) (*Config, error) {
 				return nil, fmt.Errorf("agent %s: prompt_file: %w", name, err)
 			}
 		}
-		if a.Skills, err = findSkills(cfg.SkillDirs, a.SkillNames); err != nil {
+		if a.Skills, err = findSkills(cfg.SkillDirs, cfg.skillRoots, a.SkillNames); err != nil {
 			return nil, fmt.Errorf("agent %s: %w", name, err)
 		}
 		if tg {
