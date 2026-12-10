@@ -263,7 +263,26 @@ func arrow(t tea.KeyType) tea.KeyMsg { return tea.KeyMsg{Type: t} }
 func TestTUITabThenRightThenEnterTapsTheSecondButton(t *testing.T) {
 	h := newTUIHarness(t)
 	h.typeLine("/projects")
-	h.waitFor(t, "[▶ other] [▶ proj]")
+	waitFor(t, "the project buttons", func() bool {
+		s := h.screen()
+		return strings.Contains(s, "[▶ other]") && strings.Contains(s, "[▶ proj]")
+	})
+	want := []string{"📁 Projects in ", "  other", "[▶ other]", "  proj", "[▶ proj]", "Tap one"}
+	for _, w := range []int{160, 140} {
+		h.m.Update(tea.WindowSizeMsg{Width: w, Height: 40})
+		s := h.screen()
+		at := make([]int, len(want))
+		ok := true
+		for i, label := range want {
+			at[i] = strings.Index(s, label)
+			if at[i] < 0 || (i > 0 && at[i] <= at[i-1]) {
+				ok = false
+			}
+		}
+		if !ok {
+			t.Errorf("width %d: places %v for %q:\n%s", w, at, want, s)
+		}
+	}
 	h.press(escape, letter('1'), letter('2'))
 	h.press(tab, arrow(tea.KeyRight), enter)
 	h.waitFor(t, "This chat works in proj now")
@@ -1882,7 +1901,7 @@ func TestTUIKeyBarDropsTheLeastUsefulKeysWhenNarrow(t *testing.T) {
 	shown := func(all []string, dropped ...string) string {
 		return strings.Join(slices.DeleteFunc(slices.Clone(all), func(k string) bool { return slices.Contains(dropped, k) }), " • ")
 	}
-	list := []string{"↑↓ move", "enter room", "n new group", "r refresh", "pgup/pgdn scroll", "? help", "q close"}
+	list := []string{"↑↓ move", "enter room", "n new group", "r refresh", "pgup/pgdn scroll", "? help", "q close", "f find"}
 	for _, w := range []int{160, 100} {
 		if got := bar(w); got != shown(list) {
 			t.Errorf("the room list's key bar at %d columns:\n got %q\nwant %q", w, got, shown(list))

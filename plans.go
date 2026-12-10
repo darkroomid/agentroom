@@ -120,9 +120,10 @@ func planDecides(p itemPlan) bool {
 
 // planFooters ends a plan card by stage. Only a plan awaiting approval gets buttons.
 var planFooters = map[backlogStage]string{
-	stageAwaiting: "Approve to let Noodle build it.",
-	stageQueued:   "✅ Approved: Noodle builds it on its next cycle.",
-	stageDone:     "✔️ Done: built and committed.",
+	stageAwaiting:  "Approve to let Noodle build it.",
+	stageQueued:    "✅ Approved: Noodle builds it on its next cycle.",
+	stageDone:      "✔️ Done: built and committed.",
+	stageCancelled: "🚫 Cancelled: Noodle won't build it.",
 }
 
 // postPlan posts p's card in the chat. A plan awaiting approval is recorded as announced.
@@ -197,9 +198,10 @@ func planButtons(project string, p itemPlan) [][]Button {
 }
 
 var stageNames = map[backlogStage]string{
-	stageAwaiting: "waiting for approval",
-	stageQueued:   "approved",
-	stageDone:     "done",
+	stageAwaiting:  "waiting for approval",
+	stageQueued:    "approved",
+	stageDone:      "done",
+	stageCancelled: "cancelled",
 }
 
 // A tapped section is posted in pieces of at most detailPiece bytes, so the "[project] " tag and
@@ -350,6 +352,59 @@ func (r *Room) approvePlan(id string) (bool, error) {
 		log.Printf("approve #%d: %v", it.ID, err) // approved all the same: item.yaml says so
 	}
 	return true, nil
+}
+
+// cancelCmd answers /cancel <id> and, with cancel false, /uncancel <id>. A cancelled item leaves
+// the todos without approval, and Noodle stops seeing it; uncancelled, it is back where it was:
+// awaiting approval, or queued if it was approved. Words after the item are ignored.
+func (r *Room) cancelCmd(ctx context.Context, arg string, cancel bool, replyTo int) {
+	verb := map[bool]string{true: "cancel", false: "uncancel"}[cancel]
+	first, _, _ := strings.Cut(arg, " ")
+	if !commandItem.MatchString(first) {
+		r.say(ctx, "Usage: /"+verb+" <id>, e.g. /"+verb+" 3", replyTo)
+		return
+	}
+	it, ok := r.backlog().Find(first)
+	if !ok {
+		r.say(ctx, "📋 No item "+first+" in the backlog. /todos lists it.", replyTo)
+		return
+	}
+	it, changed, err := r.setCancelled(it.ID, cancel)
+	switch {
+	case err != nil:
+		r.say(ctx, fmt.Sprintf("❌ Couldn't %s #%d: %v", verb, it.ID, err), replyTo)
+	case !changed:
+		r.say(ctx, fmt.Sprintf("#%d %s is %s: nothing to %s.", it.ID, it.Title, stageNames[it.Stage("")], verb), replyTo)
+	case cancel:
+		r.say(ctx, fmt.Sprintf("🚫 Cancelled #%d %s. Noodle won't build it. /uncancel %d brings it back.", it.ID, it.Title, it.ID), replyTo)
+	default:
+		r.say(ctx, fmt.Sprintf("↩️ #%d %s is back, %s.", it.ID, it.Title, stageNames[it.Stage("")]), replyTo)
+	}
+}
+
+// setCancelled cancels item id, or uncancels it, and commits that in the workspace repo. It
+// reports whether it changed anything: only an open item cancels, only a cancelled one comes back.
+func (r *Room) setCancelled(id int, cancel bool) (Item, bool, error) {
+	changed := false
+	it, err := r.backlog().Update(id, func(it *Item) error {
+		if cancel {
+			changed = it.Stage("").open()
+		} else {
+			changed = it.Stage("") == stageCancelled
+		}
+		if changed {
+			it.Cancelled = cancel
+		}
+		return nil
+	})
+	if err != nil || !changed {
+		return it, false, err
+	}
+	verb := map[bool]string{true: "cancel", false: "uncancel"}[cancel]
+	if err := r.backlog().Commit(fmt.Sprintf("backlog: %s #%d %s", verb, it.ID, it.Title), it.Dir); err != nil {
+		log.Printf("%s #%d: %v", verb, it.ID, err) // changed all the same: item.yaml says so
+	}
+	return it, true, nil
 }
 
 func readLines(path string) map[string]bool {

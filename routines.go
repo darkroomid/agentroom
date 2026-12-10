@@ -1005,38 +1005,42 @@ func (r *Room) routinesCmd(ctx context.Context, ans answer, replyTo int) {
 	st := r.loadState()
 	r.routineMu.Unlock()
 	now := r.clock()
-	var b strings.Builder
+	var texts []string
+	var parts []PanelPart
 	var rows [][]Button
 	for _, rt := range doc.list {
 		s := st.Routine[rt.Name]
-		fmt.Fprintf(&b, "%s · %s · %s · %s\nnext %s", rt.Name, rt.Agent, rt.Room, rt.triggerText(), rt.nextText(s, now, doc.loc))
+		text := fmt.Sprintf("%s · %s · %s · %s\nnext %s", rt.Name, rt.Agent, rt.Room, rt.triggerText(), rt.nextText(s, now, doc.loc))
 		if rt.Paused {
-			b.WriteString(" · paused")
+			text += " · paused"
 		}
 		last := s.Result
 		if last == "" {
 			last = "none"
 		}
-		fmt.Fprintf(&b, "\nlast: %s\n\n", last)
+		text += "\nlast: " + last
 		var row []Button
-		if rt.Paused {
-			if btn, ok := tap("▶️ Resume", "-", "rresume."+rt.Name); ok {
+		named := func(label, token string) {
+			if btn, ok := tap(rt.Name+" · "+label, "-", token+"."+rt.Name); ok {
 				row = append(row, btn)
 			}
-		} else if btn, ok := tap("⏸ Pause", "-", "rpause."+rt.Name); ok {
-			row = append(row, btn)
 		}
-		if btn, ok := tap("🔁 Run now", "-", "rrun."+rt.Name); ok {
-			row = append(row, btn)
+		if rt.Paused {
+			named("▶️ Resume", "rresume")
+		} else {
+			named("⏸ Pause", "rpause")
 		}
-		if btn, ok := tap("🗑 Delete", "-", "rdel."+rt.Name); ok {
-			row = append(row, btn)
-		}
+		named("🔁 Run now", "rrun")
+		named("🗑 Delete", "rdel")
+		texts = append(texts, text)
+		parts = append(parts, PanelPart{Text: text, Buttons: row})
 		if len(row) > 0 {
 			rows = append(rows, row)
 		}
 	}
-	ans.about("routines", false).sayWith(ctx, strings.TrimRight(b.String(), "\n"), rows, replyTo)
+	ans.about("routines", false).post(ctx, Post{
+		Text: strings.Join(texts, "\n\n"), Buttons: rows, Parts: parts, ReplyTo: replyTo,
+	})
 }
 
 func (rt routine) triggerText() string {

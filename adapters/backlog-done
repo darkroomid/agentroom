@@ -1,6 +1,7 @@
 #!/bin/sh
 # Noodle backlog adapter: done <id>. Noodle runs it from the project root when order <id> has
-# finished, after its build was merged. It marks item <id> built in this project, in the
+# finished, after its build was merged (or approved unmerged, with [review] keep_branches).
+# It marks item <id> built in this project, in the
 # workspace backlog, and commits that in the workspace's git repo. With no build commit for
 # <id> on this project's branch, the item stays open and the chat is told. It always exits 0: a failing
 # done command makes Noodle's order completion fail. agentroom backlog done does the work.

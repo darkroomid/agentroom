@@ -315,6 +315,9 @@ default = "process"            # see section 12
 [server]
 enabled = false                # Approve/Reject work from Telegram; no web UI needed
 
+[review]
+keep_branches = true           # Approve merges nothing: the work stays on the order's branch
+
 [adapters.backlog]
 skill = "backlog"
 
@@ -324,6 +327,14 @@ done = "/home/you/workspace/.shared-adapters/backlog-done"
 add = "/home/you/workspace/.shared-adapters/backlog-add"     # required by Noodle, never called
 edit = "/home/you/workspace/.shared-adapters/backlog-edit"   # required by Noodle, never called
 ```
+
+`keep_branches` changes what review means. Each stage starts from the previous stage's branch,
+so QA tests the build itself, and Noodle holds only the order's last stage, QA. Its review card
+is QA's report with the branch and worktree that hold the work. Approve marks the item done
+and records that branch as `kept:` in `item.yaml`; nothing is merged, so merge it yourself
+before building anything that needs it. Reject deletes every stage's branch and worktree.
+Without the line, Noodle holds each stage that changed code, its card shows the commits and
+diff, and Approve merges it into the checked-out branch.
 
 To keep the web UI instead, drop `[server]` or give each project a fixed `port` (4800, 4801, …):
 every loop takes the first free port from 3000 to 3009 in start order, and your frontend dev
@@ -726,9 +737,16 @@ What differs from Claude:
   rules only for `Bash`, `Edit`, `Write`, `Read`, `Grep` and `WebFetch`, so the other tools in
   the list are left out. `Bash(git log:*)` becomes `Bash(git log*)`.
 - A turn another agent started gets only Grok's `read_file`, `grep` and `list_dir`, so it can't
-  run commands, read-only ones included.
-- The skills in `skills/` load only in Claude Code, so a Grok agent can't follow the tech-spec,
-  qa or execute workflows. Keep those roles on Claude.
+  run commands, read-only ones included, or load a skill. On Claude, such a turn keeps its skills.
+- Grok finds skills on its own, as Claude Code does: in `.grok/`, `.agents/` and `.claude/`
+  under the project, its parent folders and your home folder, and in the plugins installed in
+  `~/.claude`. It reads `~/.claude` even when `claude_config_dir` sends your Claude agents to
+  another account, so add that account's `skills` folder to `[skills] paths` in
+  `~/.grok/config.toml` to give both the same skills. `grok inspect`, run in a project, lists
+  what a Grok agent there finds. A project's own skills load only once Grok trusts its folder.
+- Agentroom's own skills don't depend on the agent's provider. The tech-spec skill comes inside
+  the engineer's task, so a Grok engineer follows it too. `execute`, `qa` and `schedule` are
+  Noodle's stages (6.2), run by the provider in `.noodle.toml`.
 - The project's `CLAUDE.md` files and the agent's `add_dirs` go into Grok's system prompt.
 - Each agent keeps one session per room per provider. After you switch an agent's provider, its
   next turn starts a new session from the room's recent messages.
@@ -868,7 +886,7 @@ In the group: `/projects` (no Claude call) → then `/pm hello` (Claude call).
 ### 10.2 As a service (survives logout/reboot)
 
 ```sh
-cd ~/agentroom && go build -o agentroom .
+cd ~/agentroom && scripts/build.sh   # agentroom --version: the tag, or v0.0.0-<branch>.<sha>
 mkdir -p ~/.config/agentroom ~/.config/systemd/user
 cat > ~/.config/agentroom/env <<'EOF'
 TG_PRODUCT_TOKEN=…
@@ -1145,9 +1163,9 @@ another panel, such as a plan's Docs, replaces the panel instead.
 |---|---|
 | `/todos` | Lists the items by stage; an item opens `/plans 3` |
 | `/plans` | Lists every plan, the ones waiting for approval first; an approved or done one says so on its line. One opens `/plans 3` |
-| `/plans 3`, `/plans detail 3` | Lists the documents to open in your editor. `✅ Approve plan` and `✏️ Change` decide, with their line in the room. `📄 Docs` shows the plan, TRD and TSD whole in the panel (Esc comes back to the plan, then to the list), `📐 Write spec` asks the engineer for them (a message in the room) |
-| `/projects` | `▶ kebun` sends `/use kebun`, which answers on the status line. The panel then marks where the room works |
-| `/prd` | `🔄 Sync all` syncs every PRD and `🗑 Checkout v2` asks `Stop tracking PRD 111? … y/n` on the status line. Their outcome shows on the status line, and the panel then lists the PRDs as they stand |
+| `/plans 3`, `/plans detail 3` | Lists the documents to open in your editor. `✅ Approve plan` and `✏️ Change` decide, with their line in the room. `📄 Docs` shows the plan, TRD and TSD whole in the panel (Esc comes back to the plan, then to the list), `📐 Write spec` asks the engineer for them (a message in the room), `🚫 Cancel` drops the item after asking, `↩️ Uncancel` brings it back |
+| `/projects` | `▶ kebun` sits under that project and sends `/use kebun`, which answers on the status line. The panel then marks where the room works |
+| `/prd` | `🔄 Checkout v2` sits under that page and syncs it. `🗑 Checkout v2` sits under that page and asks `Stop tracking PRD 111? … y/n` on the status line. Their outcome shows on the status line, and the panel then lists the PRDs as they stand |
 | `/members` | `➖ @engineer` asks `Remove engineer from this group? y/n` on the status line. y removes the member, a notice, and the panel lists who is left |
 | `/where` | `🧹 Reset product` asks y/n on the status line. y gives the agent a fresh session in the room |
 
@@ -1211,6 +1229,7 @@ box is pink.
 |---|---|
 | ↑ ↓, j k | Show the room above or below |
 | Enter | Go into the open room |
+| f | Find a room. The input line asks `find room ›`. The list keeps the rooms whose names contain what you type. ↑ ↓ or j k move the mark. Enter opens that room. Esc clears the filter |
 | n | Make a group. The input line asks `new group ›` for its name, then its agents |
 | e | In a group, rename it. The input line asks `rename <group> ›` for the new name |
 | d | In a group, delete it. y confirms, and any other key keeps the group |
@@ -1225,6 +1244,7 @@ the input says `Press Enter to go into the room first.`
 | Key in a room | Does |
 |---|---|
 | Enter | Write in the room |
+| f | Find text in this room. The input line asks `find ›`. Enter lists the matches in the panel, newest first, one per message. Enter on a match scrolls that message into view. Esc closes the list and leaves the room where it was. A word in no message says so, and opens no panel |
 | t, p, a, w, c, r | Show `/todos`, `/plans`, `/projects`, `/where`, `/prd` or `/routines` in the panel. The same key again closes it |
 | b | Ask whether to start or stop Noodle for the room's project. y does it |
 | s | Ask whether to stop the agent working in the room. y does it. `/stop <agent>` stops that agent |
@@ -1247,6 +1267,9 @@ In a room, a key of the room list, such as n or d, does nothing. The line above 
 n, i and e open the input line with a label, such as `invite to core ›`. Backspace can't delete
 the label, and the line holds only what you type. Enter sends the command with your line, and
 Esc cancels it. Either way, you go back to where you pressed the key.
+
+f opens a labeled line too. On the room list it filters the rooms. In a room it searches that
+room. Enter does not send what you typed as a message.
 
 In the invite prompt, the list of agents opens at once and leaves out the group's members.
 Type the start of an agent's handle or name, with or without `@`, to narrow it. Tab and Shift+Tab
@@ -1332,11 +1355,13 @@ There, `/use` picks a private chat's or a group's project instead of the active 
 | `/where` | Show the active project in Telegram and the room's project in the terminal UI's panel |
 | `/new <name>` | Create folder + `git init`, switch to it |
 | `/noodle start` · `/noodle stop [name]` | Run/stop the Noodle loop for a project |
-| `/todos [name]` | The workspace backlog, or one project's, grouped as awaiting approval, queued and done |
+| `/todos [name]` | The workspace backlog, or one project's, grouped as awaiting approval, queued, done and cancelled |
 | `/plans [name]` | The plans waiting for approval, in the workspace or one project, each with Plan, Docs and Write spec buttons |
 | `/plans <id>` | Show plan `<id>` at any stage; Approve/Change buttons only while it waits for approval. `<id>` is the workspace number, or an old one like `s3gate#12` |
 | `/plans detail <id>` | Item `<id>`'s plan, TRD and TSD, each as an HTML file with a button per section that posts just that section; the Confluence PRDs they cite; Approve/Change while it waits |
 | `/spec <id>` | The engineer writes, or redoes, item `<id>`'s TRD and TSD; a card already posted is posted again with them |
+| `/cancel <id>` | Drop item `<id>`, awaiting approval or queued, without approving it: `cancelled: true` in its `item.yaml`, committed. It moves to Cancelled in `/todos` and Noodle stops seeing it. A plan card's `🚫 Cancel` does the same after asking. A project already built stays done |
+| `/uncancel <id>` | Bring cancelled item `<id>` back where it was: awaiting approval, or queued if it was approved, which Noodle builds again. A cancelled plan's card has `↩️ Uncancel` |
 | `/backlog [pull\|on\|off]` | The Jira source (6.6): its state with Pull now and Turn on/off buttons, or that action |
 | `/pm …` · `/eng …` · `/qa …` | Talk to an agent about the active project (each agent's `command:` in `config.yaml`) |
 | `#name` anywhere in a message | Target that project for this message only |
@@ -1358,8 +1383,9 @@ GitHub check fails. You keep the list in `<workspace>/.agentroom/routines.yaml`.
 keeps the last run in `.agentroom/routines-state.json` next to that file. Pause lives in the
 yaml, so you can pause a routine by editing `paused`.
 
-`/routines` opens the list in the panel. Each line shows the next run and the last result.
-Pause or Resume, Run now and Delete sit under it. Delete asks first. Typing
+`/routines` opens the list in the panel. Each routine shows its next run and its last result,
+and its Pause or Resume, Run now, and Delete sit under that routine. Each of those buttons
+names its routine. Delete asks first. Typing
 `/routine delete <name>` deletes it without asking.
 
 Add one in the room you are in. `#room` names a project instead.
@@ -1438,7 +1464,7 @@ topic you're in (else the active one). The answers then carry buttons for what y
 | Projects | `▶️ <name>` per project: switch to it, or in a topic link the topic |
 | Noodle | `▶️ Start` or `⏹ Stop` |
 | Where | `🧹 Reset <agent>` per agent |
-| PRDs | `🔄 Sync all`, `🗑 <page>` per page |
+| PRDs | `🔄 <page>`, `🗑 <page>` per page |
 
 A button runs exactly the typed command (its data is `run:<project>:<token>`, such as
 `run:s3gate:detail.12` for `/plans detail 12 s3gate`), so typing still works the same. Stop,

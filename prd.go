@@ -245,18 +245,37 @@ func (r *Room) prdCmd(ctx context.Context, ans answer, arg string, replyTo int) 
 	var reply string
 	switch sub {
 	case "":
+		files, err := readPRDs(dir)
+		if err != nil {
+			ans.about("PRDs", false).say(ctx, "❌ "+err.Error(), replyTo)
+			return
+		}
+		if len(files) == 0 {
+			ans.about("PRDs", false).say(ctx, "📄 No PRDs yet. Add one: /prd add <Confluence page url>", replyTo)
+			return
+		}
+		heading := "📄 PRDs in " + dir
+		lines := []string{heading}
+		parts := []PanelPart{{Text: heading}}
 		var buttons []Button
-		files, _ := readPRDs(dir)
-		if len(files) > 0 {
-			b, _ := tap("🔄 Sync all", "-", "prdsync")
-			buttons = append(buttons, b)
-		}
 		for _, f := range files {
-			if b, ok := tap("🗑 "+sectionLabel(f.Title), "-", "prdrm."+f.ID); ok {
-				buttons = append(buttons, b)
+			day, _, _ := strings.Cut(f.Synced, "T")
+			line := fmt.Sprintf("%s %s (v%d, synced %s)", f.ID, f.Title, f.Version, day)
+			label := sectionLabel(f.Title)
+			var row []Button
+			if b, ok := tap("🔄 "+label, "-", "prdsync."+f.ID); ok {
+				row = append(row, b)
 			}
+			if b, ok := tap("🗑 "+label, "-", "prdrm."+f.ID); ok {
+				row = append(row, b)
+			}
+			buttons = append(buttons, row...)
+			lines = append(lines, line)
+			parts = append(parts, PanelPart{Text: line, Buttons: row})
 		}
-		ans.about("PRDs", false).sayWith(ctx, listPRDs(dir), tapRows(2, buttons...), replyTo)
+		ans.about("PRDs", false).post(ctx, Post{
+			Text: strings.Join(lines, "\n"), Buttons: tapRows(2, buttons...), Parts: parts, ReplyTo: replyTo,
+		})
 		return
 	case "add":
 		reply = r.addPRD(ctx, dir, rest)
@@ -268,23 +287,6 @@ func (r *Room) prdCmd(ctx context.Context, ans answer, arg string, replyTo int) 
 		reply = "Usage: /prd · /prd add <page url or id> · /prd sync [page] · /prd rm <page>"
 	}
 	ans.say(ctx, reply, replyTo)
-}
-
-func listPRDs(dir string) string {
-	files, err := readPRDs(dir)
-	if err != nil {
-		return "❌ " + err.Error()
-	}
-	if len(files) == 0 {
-		return "📄 No PRDs yet. Add one: /prd add <Confluence page url>"
-	}
-	var b strings.Builder
-	b.WriteString("📄 PRDs in " + dir)
-	for _, f := range files {
-		day, _, _ := strings.Cut(f.Synced, "T")
-		fmt.Fprintf(&b, "\n%s %s (v%d, synced %s)", f.ID, f.Title, f.Version, day)
-	}
-	return b.String()
 }
 
 func (r *Room) addPRD(ctx context.Context, dir, arg string) string {

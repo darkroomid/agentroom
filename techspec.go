@@ -67,7 +67,7 @@ func (r *Room) requestSpec(ctx context.Context, project string, p itemPlan, then
 
 // specLine is the plan card's line about p's tech spec, "" when there's no engineer to write one.
 func (r *Room) specLine(p itemPlan) string {
-	if _, ok := r.cfg.Agents[specAgent]; !ok || p.Doc == "" || p.Stage == stageDone {
+	if _, ok := r.cfg.Agents[specAgent]; !ok || p.Doc == "" || !p.Stage.open() {
 		return ""
 	}
 	mark := map[bool]string{true: "✓", false: "✗"}
@@ -97,6 +97,9 @@ func (r *Room) specCmd(ctx context.Context, arg string, replyTo int) {
 		return
 	case p.Stage == stageDone:
 		r.say(ctx, "Item #"+p.ID+" is already built. Its plan, TRD and TSD are in "+r.rel(filepath.Dir(p.Doc))+".", replyTo)
+		return
+	case p.Stage == stageCancelled:
+		r.say(ctx, "Item #"+p.ID+" is cancelled: it won't be built.", replyTo)
 		return
 	}
 	name := p.postProject()

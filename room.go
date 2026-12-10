@@ -284,6 +284,8 @@ func (r *Room) command(ctx context.Context, text string, chat Chat, replyTo int,
 		r.prdCmd(ctx, ans, arg, replyTo)
 	case "/spec":
 		r.specCmd(ctx, arg, replyTo)
+	case "/cancel", "/uncancel":
+		r.cancelCmd(ctx, arg, cmd == "/cancel", replyTo)
 	case "/backlog":
 		r.backlogCmd(ctx, arg, replyTo)
 	case "/reset":
@@ -406,8 +408,11 @@ func (r *Room) listProjects(ctx context.Context, ans answer, replyTo int) {
 	if !r.hasActive() {
 		current = r.projectHere(replyTo)
 	}
-	var b strings.Builder
-	b.WriteString("📁 Projects in " + r.cfg.WorkspaceRoot + ":\n")
+	heading := "📁 Projects in " + r.cfg.WorkspaceRoot + ":"
+	hint := "Tap one, or /use <name>, to switch · #name in a message to target one project once"
+	lines := []string{heading}
+	parts := []PanelPart{{Text: heading}}
+	var buttons []Button
 	for _, p := range r.cfg.Projects() {
 		dir, _ := r.cfg.ProjectDir(p)
 		mark := "  "
@@ -421,16 +426,20 @@ func (r *Room) listProjects(ctx context.Context, ans answer, replyTo int) {
 		if r.loops.Running(p) {
 			flags += " · noodle running"
 		}
-		b.WriteString(mark + p + flags + "\n")
-	}
-	b.WriteString("\nTap one, or /use <name>, to switch · #name in a message to target one project once")
-	var buttons []Button
-	for _, p := range r.cfg.Projects() {
-		if t, ok := tap("▶️ "+p, p, "use"); ok {
-			buttons = append(buttons, t)
+		line := mark + p + flags
+		var row []Button
+		if b, ok := tap("▶️ "+p, p, "use"); ok {
+			row = []Button{b}
+			buttons = append(buttons, b)
 		}
+		lines = append(lines, line)
+		parts = append(parts, PanelPart{Text: line, Buttons: row})
 	}
-	ans.sayWith(ctx, b.String(), tapRows(2, buttons...), replyTo)
+	lines = append(lines, hint)
+	parts = append(parts, PanelPart{Text: hint})
+	ans.post(ctx, Post{
+		Text: strings.Join(lines, "\n"), Buttons: tapRows(2, buttons...), Parts: parts, ReplyTo: replyTo,
+	})
 }
 
 // where answers /where: the project of the topic it was asked in, else the active project. In a

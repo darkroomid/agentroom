@@ -89,9 +89,10 @@ type tuiMsg struct {
 	list    []Button // what a panel lists to pick from (Post.List)
 	md      bool
 	buttons [][]Button
-	tapped  bool   // the person tapped one of its buttons
-	file    string // a page File wrote, to open
-	quote   string // "who: first line" of the message it replies to, "" for none
+	parts   []PanelPart // Post.Parts; each stretch's buttons are drawn under it, not in the footer
+	tapped  bool        // the person tapped one of its buttons
+	file    string      // a page File wrote, to open
+	quote   string      // "who: first line" of the message it replies to, "" for none
 	at      time.Time
 }
 
@@ -197,14 +198,30 @@ func (t *tui) add(m *tuiMsg) int {
 // stay as they are.
 func tidy(m *tuiMsg) {
 	m.text = oneCell.Replace(m.text)
-	kb := make([][]Button, len(m.buttons))
-	for r, row := range m.buttons {
-		kb[r] = make([]Button, len(row))
-		for i, b := range row {
-			kb[r][i] = Button{Label: oneCell.Replace(b.Label), Data: b.Data}
-		}
+	m.buttons = tidyRows(m.buttons)
+	for i, part := range m.parts {
+		part.Text = oneCell.Replace(part.Text)
+		part.Buttons = tidyRow(part.Buttons)
+		m.parts[i] = part
 	}
-	m.buttons = kb
+}
+
+// tidyRows is kb with U+FE0F taken out of each label.
+func tidyRows(kb [][]Button) [][]Button {
+	out := make([][]Button, len(kb))
+	for r, row := range kb {
+		out[r] = tidyRow(row)
+	}
+	return out
+}
+
+// tidyRow is row with U+FE0F taken out of each label.
+func tidyRow(row []Button) []Button {
+	out := make([]Button, len(row))
+	for i, b := range row {
+		out[i] = Button{Label: oneCell.Replace(b.Label), Data: b.Data}
+	}
+	return out
 }
 
 // file gives m an ID without showing it, so the room can still ask where it was written.
@@ -237,7 +254,7 @@ func (t *tui) message(p Post) *tuiMsg {
 		pane = t.open
 	}
 	t.mu.Unlock()
-	m := &tuiMsg{pane: pane, from: p.As, text: strings.TrimSpace(p.Text), md: p.Markdown, buttons: p.Buttons, list: p.List}
+	m := &tuiMsg{pane: pane, from: p.As, text: strings.TrimSpace(p.Text), md: p.Markdown, buttons: p.Buttons, parts: p.Parts, list: p.List}
 	if m.from == "" {
 		m.from = "agentroom"
 	}
@@ -478,10 +495,12 @@ func (t *tui) Menu(ctx context.Context, replyTo int) {
 	t.Show(ctx, view{title: "keys", cmd: "/menu", Post: Post{Text: "⌨️ Keys in the room list:\n" +
 		"↑ ↓ or j k   move between rooms\n" +
 		"Enter        go into the room\n" +
+		"f            find a room\n" +
 		"n            new group · e rename it · d delete it\n" +
 		"r            refresh · ? these keys · q close\n\n" +
 		"Keys in a room:\n" +
 		"Enter        write · Esc comes back\n" +
+		"f            find text in this room\n" +
 		"Tab          choose a button: ← → pick · Enter taps\n" +
 		"             ↑ ↓ another message · Esc back\n" +
 		"o            open the newest file\n" +
@@ -805,6 +824,34 @@ type tuiPrompt struct {
 	group            string // a group whose members the list leaves out
 }
 
+// findKind is a find the input line is in, or the hit list that find opened.
+// findNone is plain writing and every other prompt.
+type findKind int
+
+const (
+	findNone findKind = iota
+	findRooms
+	findText
+	findHits
+)
+
+// findPanelID is the hit list's panel. It is not a message the room filed, so it is never 0,
+// which is an empty panel, and never an id the room hands out.
+const findPanelID = -1
+
+// roomFilter is the room list's find. An empty query is the full list and has no mark.
+// mark is the room Enter opens. The open room stays where it is until then.
+type roomFilter struct {
+	query, mark string
+}
+
+// textHit is one message the open room's find matched. id is that message.
+// label is its author and a short slice around the match.
+type textHit struct {
+	id    int
+	label string
+}
+
 // tuiModel is the screen. It starts in the room list, where single keys act on its rooms. Enter
 // goes into the open room, where single keys act in it: Enter moves to the input line and Tab to
 // the room's buttons. Esc goes back one step.
@@ -834,10 +881,14 @@ type tuiModel struct {
 	pick      int            // the highlighted agent in the @ list
 	hushed    string         // the line when Esc closed the @ list; it opens again once the line changes
 	prompt    tuiPrompt      // the command the input line finishes, while typing
+	filter    roomFilter     // the room list's find, while finding a room
+	finding   findKind       // which find is underway, if one is
+	hits      []textHit      // the open room's matches, newest first, while their list is open
+	hitPanel  tuiMsg         // that list, drawn as a panel the room did not file
 	back      tuiMode        // where Esc goes from the input line
 	view      viewport.Model
 	side      viewport.Model // the panel's answer
-	sideOf    [3]int         // the panel answer side holds, its width, and its entry chosen (-1 for none)
+	sideOf    [4]int         // the panel answer side holds: its id, its width, the entry chosen (-1 for none), how its buttons look
 	sideTitle string         // the title of the panel side holds
 	over      int            // the panel's height over the room's box on a narrow terminal; 0 beside it or with none
 	sideAt    []int          // the line in side of each entry the panel lists to pick from
@@ -926,6 +977,9 @@ func (m *tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	var cmd tea.Cmd
 	m.input, cmd = m.input.Update(msg)
+	if m.finding == findRooms {
+		m.syncRoomFilter()
+	}
 	return m, cmd
 }
 
@@ -951,6 +1005,9 @@ func (m *tuiModel) key(k tea.KeyMsg) (tea.Cmd, bool) {
 			if m.mode == typing { // the rest is written
 				var cmd tea.Cmd
 				m.input, cmd = m.input.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: k.Runes[i:]})
+				if m.finding == findRooms {
+					m.syncRoomFilter()
+				}
 				return tea.Batch(append(cmds, cmd)...), true
 			}
 			cmds = append(cmds, m.act(string(r)))
@@ -959,6 +1016,9 @@ func (m *tuiModel) key(k tea.KeyMsg) (tea.Cmd, bool) {
 	}
 	if m.mode != typing {
 		return m.act(s), true
+	}
+	if cmd, done := m.findKey(s); done {
+		return cmd, true
 	}
 	if at, handles, _ := m.mention(); len(handles) > 0 {
 		switch s {
@@ -1159,7 +1219,7 @@ func (m *tuiModel) click(x, y int) tea.Cmd {
 				m.roomKeys = false
 				m.mode, m.button = choosing, tuiButton{p.id, i}
 				return m.press(m.button)
-			} else if i := buttonAt(line, slices.Concat(p.buttons...), left, x); i >= 0 {
+			} else if i := buttonAt(line, slices.Concat(panelButtonRows(p)...), left, x); i >= 0 {
 				m.roomKeys = false
 				return m.press(tuiButton{p.id, picks(p) + i})
 			}
@@ -1284,8 +1344,15 @@ func (m *tuiModel) byID(id int) (tuiMsg, bool) {
 // stopWriting leaves the input line for where it was opened from. A prompt's line goes with it;
 // a message's stays for next time.
 func (m *tuiModel) stopWriting() {
-	if m.prompt.cmd != "" {
+	if m.prompt.cmd != "" || m.finding == findRooms || m.finding == findText {
 		m.input.Reset()
+	}
+	if m.finding == findRooms {
+		m.filter = roomFilter{}
+		m.core.hush()
+	}
+	if m.finding == findRooms || m.finding == findText {
+		m.finding = findNone
 	}
 	m.mode, m.prompt = m.back, tuiPrompt{}
 	m.input.Blur()
@@ -1299,6 +1366,14 @@ func (m *tuiModel) act(s string) tea.Cmd {
 		if s == "y" {
 			c.do()
 		}
+		return nil
+	}
+	if s == "x" && m.finding == findHits {
+		m.clearHits()
+		if m.mode == choosing {
+			m.mode = inRoom
+		}
+		m.refresh()
 		return nil
 	}
 	if s == "x" && m.snap.panel.id != 0 {
@@ -1342,6 +1417,8 @@ func (m *tuiModel) navKey(s string) tea.Cmd {
 	case "r":
 		m.refresh()
 		return tea.ClearScreen
+	case "f":
+		return m.findRooms()
 	case "n":
 		return m.ask(tuiPrompt{label: "new group", cmd: "/group", hint: "name, then @agents", agents: 1})
 	case "?":
@@ -1377,6 +1454,8 @@ func (m *tuiModel) roomKey(s string) tea.Cmd {
 		m.scroller().ScrollDown(1)
 	case "enter":
 		return m.write("")
+	case "f":
+		return m.findInRoom()
 	case "/":
 		return m.write("/")
 	case "y":
@@ -1384,6 +1463,11 @@ func (m *tuiModel) roomKey(s string) tea.Cmd {
 	case "esc":
 		if m.sel.on {
 			m.sel = tuiSel{}
+			return nil
+		}
+		if m.finding == findHits {
+			m.clearHits()
+			m.refresh()
 			return nil
 		}
 		if !m.roomKeys && m.goBack() {
@@ -1501,6 +1585,9 @@ func menuCmd(s string) string {
 // come first, the rest after them. In a prompt the list is its own, all first; once the line
 // names an agent, it opens again only as the next word starts.
 func (m *tuiModel) mention() (at int, handles []string, first int) {
+	if m.finding != findNone {
+		return 0, nil, 0
+	}
 	line, pos := m.cursorLine()
 	at = pos
 	for at > 0 && !unicode.IsSpace(line[at-1]) {
@@ -1587,6 +1674,265 @@ func (m *tuiModel) ask(p tuiPrompt) tea.Cmd {
 	m.prompt, m.pick = p, 0
 	m.input.Reset()
 	return m.write("")
+}
+
+// findKey handles a key while a find prompt is open. done is false for a key the line takes.
+func (m *tuiModel) findKey(s string) (tea.Cmd, bool) {
+	switch m.finding {
+	case findRooms:
+		return m.roomFindKey(s)
+	case findText:
+		return m.textFindKey(s)
+	}
+	return nil, false
+}
+
+// roomFindKey moves the mark, opens it, or clears the filter. Other keys type the query.
+func (m *tuiModel) roomFindKey(s string) (tea.Cmd, bool) {
+	switch s {
+	case "up", "k", "down", "j":
+		m.moveMark(map[string]int{"up": -1, "k": -1, "down": 1, "j": 1}[s])
+		return nil, true
+	case "esc":
+		m.stopWriting()
+		return nil, true
+	case "enter":
+		if strings.TrimSpace(m.input.Value()) == "" {
+			m.stopWriting()
+			return nil, true
+		}
+		if m.filter.mark == "" {
+			return nil, true
+		}
+		mark := m.filter.mark
+		m.stopWriting()
+		m.core.show(mark)
+		m.refresh()
+		m.mode = inRoom
+		m.core.hush()
+		return nil, true
+	}
+	return nil, false
+}
+
+// textFindKey searches on Enter and cancels on Esc. Other keys type the query.
+func (m *tuiModel) textFindKey(s string) (tea.Cmd, bool) {
+	switch s {
+	case "esc":
+		m.stopWriting()
+		return nil, true
+	case "enter":
+		q := strings.TrimSpace(m.input.Value())
+		m.stopWriting()
+		if q != "" {
+			m.showHits(q)
+		}
+		return nil, true
+	}
+	return nil, false
+}
+
+// findRooms opens the room list's find. The list narrows as the line changes.
+func (m *tuiModel) findRooms() tea.Cmd {
+	m.filter = roomFilter{}
+	m.finding = findRooms
+	m.prompt = tuiPrompt{label: "find room", hint: "a room's name", agents: -1}
+	m.input.Reset()
+	return m.write("")
+}
+
+// findInRoom opens the open room's find. Enter lists the matches.
+func (m *tuiModel) findInRoom() tea.Cmd {
+	m.clearHits()
+	m.finding = findText
+	m.prompt = tuiPrompt{label: "find", hint: "text in this room", agents: -1}
+	m.input.Reset()
+	return m.write("")
+}
+
+// syncRoomFilter keeps the filter on the line. The mark stays on a visible room, and moves
+// to the open room when that room still matches, else to the first visible room.
+func (m *tuiModel) syncRoomFilter() {
+	q := strings.TrimSpace(m.input.Value())
+	if q == "" {
+		m.filter = roomFilter{}
+		m.core.hush()
+		return
+	}
+	m.filter.query = q
+	visible := m.visibleRooms()
+	switch {
+	case len(visible) == 0:
+		m.filter.mark = ""
+		m.core.answer("No room matches.")
+	case slices.Contains(visible, m.filter.mark):
+		m.core.hush()
+	case slices.Contains(visible, m.pane):
+		m.filter.mark = m.pane
+		m.core.hush()
+	default:
+		m.filter.mark = visible[0]
+		m.core.hush()
+	}
+}
+
+// moveMark moves the mark d rooms through the rooms the filter leaves visible.
+func (m *tuiModel) moveMark(d int) {
+	visible := m.visibleRooms()
+	if len(visible) == 0 {
+		return
+	}
+	i := slices.Index(visible, m.filter.mark)
+	if i < 0 {
+		i = 0
+	} else {
+		i += d
+		if i < 0 {
+			i = 0
+		}
+		if i >= len(visible) {
+			i = len(visible) - 1
+		}
+	}
+	m.filter.mark = visible[i]
+}
+
+// visibleRooms are the rooms the filter leaves on screen, in list order.
+func (m *tuiModel) visibleRooms() []string {
+	var keys []string
+	for _, section := range m.rows() {
+		for _, r := range section {
+			keys = append(keys, r.key)
+		}
+	}
+	return keys
+}
+
+// showHits lists query's matches in the open room, or says there are none.
+func (m *tuiModel) showHits(query string) {
+	m.refresh()
+	hits := m.textHits(query)
+	if len(hits) == 0 {
+		m.core.answer("No message matches.")
+		return
+	}
+	if m.snap.panel.id != 0 {
+		m.core.closePanel()
+	}
+	m.core.hush()
+	m.hits = hits
+	m.hitPanel = hitsPanel(hits)
+	m.finding = findHits
+	m.roomKeys = false
+	m.mode, m.button = choosing, tuiButton{findPanelID, 0}
+	m.refresh()
+}
+
+// clearHits closes the hit list. The room's viewport stays where it is.
+func (m *tuiModel) clearHits() {
+	m.finding = findNone
+	m.hits = nil
+	m.hitPanel = tuiMsg{}
+}
+
+// jumpToHit closes the hit list and puts that message's first drawn line in view.
+func (m *tuiModel) jumpToHit(i int) {
+	if i < 0 || i >= len(m.hits) {
+		return
+	}
+	id := m.hits[i].id
+	m.clearHits()
+	m.mode = inRoom
+	m.refresh()
+	if span, ok := m.spans[id]; ok {
+		m.view.SetYOffset(span[0])
+	}
+}
+
+// textHits are the open room's matches for query, one per message, newest first.
+// Only the newest paneKeep messages count, the ones the room can scroll to.
+func (m *tuiModel) textHits(query string) []textHit {
+	q := strings.TrimSpace(query)
+	if q == "" {
+		return nil
+	}
+	var shown []tuiMsg
+	for _, msg := range m.snap.msgs {
+		if msg.pane == m.pane {
+			shown = append(shown, msg)
+		}
+	}
+	if hidden := len(shown) - paneKeep; hidden > 0 {
+		shown = shown[hidden:]
+	}
+	var hits []textHit
+	for i := len(shown) - 1; i >= 0; i-- {
+		label, ok := hitLabel(shown[i], q)
+		if ok {
+			hits = append(hits, textHit{shown[i].id, label})
+		}
+	}
+	return hits
+}
+
+// hitWindow is how many runes of a match's message sit either side of the match in its label.
+const hitWindow = 24
+
+// hitLabel is msg's author and a short slice around query. ok is false when the text has none.
+func hitLabel(msg tuiMsg, query string) (string, bool) {
+	text := []rune(msg.text)
+	needle := []rune(strings.ToLower(query))
+	at := runeIndex([]rune(strings.ToLower(msg.text)), needle)
+	if at < 0 {
+		return "", false
+	}
+	from := max(0, at-hitWindow)
+	to := min(len(text), at+len(needle)+hitWindow)
+	slice := strings.ReplaceAll(string(text[from:to]), "\n", " ")
+	if from > 0 {
+		slice = "…" + slice
+	}
+	if to < len(text) {
+		slice += "…"
+	}
+	return msg.from + ": " + slice, true
+}
+
+// runeIndex is the first place needle sits in text, or -1.
+func runeIndex(text, needle []rune) int {
+	if len(needle) == 0 || len(needle) > len(text) {
+		return -1
+	}
+	for i := 0; i+len(needle) <= len(text); i++ {
+		if slices.Equal(text[i:i+len(needle)], needle) {
+			return i
+		}
+	}
+	return -1
+}
+
+// hitsPanel is the list the hit panel draws. Each entry is one hit.
+func hitsPanel(hits []textHit) tuiMsg {
+	p := tuiMsg{id: findPanelID}
+	for _, h := range hits {
+		p.list = append(p.list, Button{Label: h.label, Data: "hit"})
+	}
+	return p
+}
+
+// overlayHits draws the hit list in place of an empty panel. A panel the room opened
+// takes the screen back, and the hit list goes.
+func (m *tuiModel) overlayHits() {
+	if m.finding != findHits {
+		return
+	}
+	if m.snap.panel.id != 0 {
+		m.clearHits()
+		return
+	}
+	m.snap.panel = m.hitPanel
+	m.snap.title = "matches"
+	m.snap.cmd = ""
 }
 
 // inGroup reports whether the open room is a group. Elsewhere it says what the key is for.
@@ -1742,6 +2088,11 @@ func (m *tuiModel) buttonKey(s string) tea.Cmd {
 	case " ", "space":
 		cmd = m.write("")
 	case "esc":
+		if m.finding == findHits {
+			m.clearHits()
+			m.mode = inRoom
+			break
+		}
 		if m.button.msg != m.snap.panel.id || !m.goBack() {
 			m.mode = inRoom
 		}
@@ -1767,6 +2118,10 @@ func (m *tuiModel) goBack() bool {
 // press taps button b, or for a tap that can't be undone asks first, in the status line. An
 // entry the panel lists opens its file in the editor, or what it shows in the panel's place.
 func (m *tuiModel) press(b tuiButton) tea.Cmd {
+	if m.finding == findHits && b.msg == findPanelID {
+		m.jumpToHit(b.i)
+		return nil
+	}
 	buttons := m.buttons(b.msg)
 	if b.i >= len(buttons) {
 		return nil
@@ -1925,7 +2280,7 @@ func (m *tuiModel) inputRows() int { return 3 + m.input.Height() }
 // a key came, so a line added while it was a row shorter would hide the first one.
 func (m *tuiModel) sizeInput(w int) {
 	prompt, hint := "› ", placeholders[m.mode]
-	if m.prompt.cmd != "" {
+	if m.prompt.label != "" {
 		prompt, hint = m.prompt.label+" › ", m.prompt.hint
 	}
 	m.input.Placeholder = hint
@@ -1968,8 +2323,8 @@ func (m *tuiModel) panelWidth() int {
 
 // layout sizes the room's messages and the panel's answer to the screen. Beside the room's box
 // the panel is as tall as the screen's boxes. Over it, on a narrow terminal, the panel is as tall
-// as its answer, up to half the box's height, and the room keeps the rest. The panel's buttons
-// and the rule over them stay in sight below its answer.
+// as its answer, up to half the box's height, and the room keeps the rest. Buttons under the
+// answer stay in sight, under a rule, unless each part of the answer carries its own.
 func (m *tuiModel) layout() {
 	if m.w <= 0 || m.h <= 0 {
 		return
@@ -1982,9 +2337,12 @@ func (m *tuiModel) layout() {
 		w = m.w - m.listW()
 	}
 	m.side.Width = max(1, w-4)
-	rows := len(panelButtons(m.snap.panel.buttons, plainButtons, m.side.Width))
-	if rows > 0 {
-		rows++
+	rows := 0
+	if len(m.snap.panel.parts) == 0 {
+		rows = len(panelButtons(m.snap.panel.buttons, plainButtons, m.side.Width))
+		if rows > 0 {
+			rows++
+		}
 	}
 	m.over = 0
 	if m.snap.panel.id != 0 && pw == 0 {
@@ -2010,10 +2368,10 @@ func (m *tuiModel) roomTop() int { return 2 + m.over + chatHead }
 // the active project, then the first room.
 func (m *tuiModel) refresh() {
 	m.snap = m.core.snapshot()
+	m.overlayHits()
 	m.sections = m.snap.rooms
 	m.followPanel()
 	m.layout()
-	m.showPanel()
 	all := slices.Concat(m.sections[:]...)
 	was := m.pane
 	switch {
@@ -2039,6 +2397,7 @@ func (m *tuiModel) refresh() {
 		}
 		m.button.i = min(m.button.i, n-1)
 	}
+	m.showPanel()
 	if c := m.content(); c != m.shown {
 		if m.sel.on && !strings.HasPrefix(ansi.Strip(c), ansi.Strip(m.shown)) {
 			m.sel = tuiSel{} // the text it took in moved or changed; what's added after it doesn't
@@ -2164,8 +2523,23 @@ func picks(p tuiMsg) int {
 	return n
 }
 
+// panelButtonRows are the button rows drawn for p. Parts draw each row under that part.
+// Anything else draws the footer rows. The two are not both drawn.
+func panelButtonRows(p tuiMsg) [][]Button {
+	if len(p.parts) == 0 {
+		return p.buttons
+	}
+	var rows [][]Button
+	for _, part := range p.parts {
+		if len(part.Buttons) > 0 {
+			rows = append(rows, part.Buttons)
+		}
+	}
+	return rows
+}
+
 // panelRows are panel p's buttons by rows: each entry it lists, a row of its own, then its
-// buttons.
+// button rows.
 func panelRows(p tuiMsg) [][]Button {
 	var rows [][]Button
 	for _, e := range p.list {
@@ -2173,7 +2547,7 @@ func panelRows(p tuiMsg) [][]Button {
 			rows = append(rows, []Button{e})
 		}
 	}
-	return append(rows, p.buttons...)
+	return append(rows, panelButtonRows(p)...)
 }
 
 // listLines draws what panel p lists, w wide: headings bold, entries indented, the entry at sel
@@ -2197,18 +2571,29 @@ func listLines(p tuiMsg, w, sel int) (lines []string, at []int) {
 }
 
 // showPanel puts the panel's answer in side, drawn as a room draws a message's text. A new
-// panel starts at its top; the same one shown again keeps its place.
+// panel starts at its top; the same one shown again keeps its place. Parts draw each stretch
+// and then its buttons. The cache includes how those buttons look, so a highlight move redraws.
 func (m *tuiModel) showPanel() {
 	p := m.snap.panel
 	sel := -1
 	if m.mode == choosing && m.button.msg == p.id && m.button.i < picks(p) {
 		sel = m.button.i
 	}
-	if p.id == 0 || m.sideOf == [3]int{p.id, m.side.Width, sel} {
+	look := plainButtons
+	if len(p.parts) > 0 && m.mode == choosing && m.button.msg == p.id && m.button.i >= picks(p) {
+		look = m.button.i - picks(p)
+	}
+	if p.id == 0 || m.sideOf == [4]int{p.id, m.side.Width, sel, look} {
 		return
 	}
-	m.sideOf = [3]int{p.id, m.side.Width, sel}
-	lines := m.body(p, m.side.Width)
+	m.sideOf = [4]int{p.id, m.side.Width, sel, look}
+	var lines []string
+	focus := -1
+	if len(p.parts) > 0 {
+		lines, focus = m.partLines(p, m.side.Width, look)
+	} else {
+		lines = m.body(p, m.side.Width)
+	}
 	list, at := listLines(p, m.side.Width, sel)
 	m.sideAt = m.sideAt[:0]
 	for _, l := range at {
@@ -2222,14 +2607,53 @@ func (m *tuiModel) showPanel() {
 		m.sideTitle = m.snap.title
 		m.side.GotoTop()
 	}
-	if sel >= 0 { // the chosen entry stays in sight
-		switch l := m.sideAt[sel]; {
-		case l < m.side.YOffset:
-			m.side.SetYOffset(l)
-		case l >= m.side.YOffset+m.side.Height:
-			m.side.SetYOffset(l - m.side.Height + 1)
+	line := focus
+	if sel >= 0 && sel < len(m.sideAt) {
+		line = m.sideAt[sel]
+	}
+	if line >= 0 { // the chosen entry, or the highlighted button, stays in sight
+		switch {
+		case line < m.side.YOffset:
+			m.side.SetYOffset(line)
+		case line >= m.side.YOffset+m.side.Height:
+			m.side.SetYOffset(line - m.side.Height + 1)
 		}
 	}
+}
+
+// partLines draws each stretch of p and the buttons under it, then a blank line before the
+// next stretch. focus is the line of the highlighted button, -1 when none is. look is that
+// button's index across the stretches, or plainButtons.
+func (m *tuiModel) partLines(p tuiMsg, w, look int) (lines []string, focus int) {
+	focus = -1
+	at := 0
+	for i, part := range p.parts {
+		piece := p
+		piece.text = part.Text
+		lines = append(lines, m.body(piece, w)...)
+		if n := len(part.Buttons); n > 0 {
+			rowLook := plainButtons
+			if look >= at && look < at+n {
+				rowLook = look - at
+			}
+			drawn := panelButtons([][]Button{part.Buttons}, rowLook, w)
+			if rowLook >= 0 {
+				label := "[" + part.Buttons[rowLook].Label + "]"
+				for j, l := range drawn {
+					if strings.Contains(ansi.Strip(l), label) {
+						focus = len(lines) + j
+						break
+					}
+				}
+			}
+			lines = append(lines, drawn...)
+			at += n
+		}
+		if i+1 < len(p.parts) {
+			lines = append(lines, "")
+		}
+	}
+	return lines, focus
 }
 
 var (
@@ -2564,11 +2988,15 @@ func (m *tuiModel) sidebar(rows [3][]tuiRow, h int) []string {
 	m.roomAt = []string{""} // the title bar
 	for i, title := range []string{"BOTS", "GROUPS", "PROJECTS"} {
 		var lines []string
-		if i == 1 && len(rows[i]) == 0 {
+		if i == 1 && len(m.sections[1]) == 0 {
 			lines = append(lines, dim.Render(" n: new group"))
 		}
 		shown, from := heights[i]-2, 0
-		if sel := slices.IndexFunc(rows[i], func(r tuiRow) bool { return r.key == m.pane }); sel >= shown {
+		want := m.pane
+		if m.filter.query != "" && m.filter.mark != "" {
+			want = m.filter.mark
+		}
+		if sel := slices.IndexFunc(rows[i], func(r tuiRow) bool { return r.key == want }); sel >= shown {
 			from = min(sel-shown+1, len(rows[i])-shown)
 		}
 		at := make([]string, heights[i]) // under the box's top border, a row a line
@@ -2577,7 +3005,10 @@ func (m *tuiModel) sidebar(rows [3][]tuiRow, h int) []string {
 				at[1+len(lines)] = r.key
 			}
 			look := rowPlain
-			if r.key == m.pane {
+			switch {
+			case m.filter.query != "" && r.key == m.filter.mark:
+				look = rowSelected
+			case r.key == m.pane:
 				look = rowOpen
 				if m.mode == navigating {
 					look = rowSelected
@@ -2674,12 +3105,18 @@ type tuiRow struct {
 	noodle    bool      // a Noodle loop runs in the project
 }
 
-// rows are the room list's rows, section by section.
+// rows are the room list's rows, section by section. A find keeps the rooms whose names
+// contain the query, and leaves a section with no match empty of rooms.
 func (m *tuiModel) rows() [3][]tuiRow {
+	q := strings.ToLower(m.filter.query)
 	var out [3][]tuiRow
 	for i, keys := range m.sections {
 		for _, key := range keys {
-			out[i] = append(out[i], m.row(key))
+			r := m.row(key)
+			if q != "" && !strings.Contains(strings.ToLower(r.name), q) {
+				continue
+			}
+			out[i] = append(out[i], r)
 		}
 	}
 	return out
@@ -2829,6 +3266,10 @@ func (m *tuiModel) keys() []tuiKey {
 	switch {
 	case m.confirm.do != nil:
 		return []tuiKey{{"y", m.confirm.yes, 0}, {"any other key", "cancels", 0}}
+	case m.mode == typing && m.finding == findRooms:
+		return []tuiKey{{"↑↓", "choose", 0}, {"enter", "open", 0}, {"esc", "cancel", 0}}
+	case m.mode == typing && m.finding == findText:
+		return []tuiKey{{"enter", "find", 0}, {"esc", "cancel", 0}}
 	case m.mode == typing && len(handles) > 0 && m.prompt.cmd != "":
 		return []tuiKey{{"enter", "pick", 0}, {"tab/shift+tab", "choose", 0}, {"esc", "cancel", 0}}
 	case m.mode == typing && len(handles) > 0:
@@ -2876,7 +3317,7 @@ func (m *tuiModel) keys() []tuiKey {
 		}
 		keys = append(keys, tuiKey{"s", "stop", 1})
 		return append(keys, tuiKey{"↑↓", "scroll", 3}, tuiKey{"pgup/pgdn", "scroll", 4},
-			tuiKey{"?", "help", 2}, tuiKey{"q", "close", 3})
+			tuiKey{"?", "help", 2}, tuiKey{"q", "close", 3}, tuiKey{"f", "find", 6})
 	}
 	keys := []tuiKey{{"↑↓", "move", 0}, {"enter", "room", 0}}
 	if panel.id != 0 {
@@ -2886,7 +3327,7 @@ func (m *tuiModel) keys() []tuiKey {
 	if parseChat(m.pane).Kind == GroupChat {
 		keys = append(keys, tuiKey{"e", "rename", 3}, tuiKey{"d", "delete", 3})
 	}
-	return append(keys, tuiKey{"r", "refresh", 5}, tuiKey{"pgup/pgdn", "scroll", 4}, tuiKey{"?", "help", 1}, tuiKey{"q", "close", 1})
+	return append(keys, tuiKey{"r", "refresh", 5}, tuiKey{"pgup/pgdn", "scroll", 4}, tuiKey{"?", "help", 1}, tuiKey{"q", "close", 1}, tuiKey{"f", "find", 6})
 }
 
 // keyBar draws keys as claude-monitor's help line, "key does • key does", in w cells. While it
@@ -2916,7 +3357,8 @@ func keyBar(keys []tuiKey, w int) string {
 }
 
 // panelBox draws the panel w wide and h tall: its title and how to close it in the top border,
-// its answer, and under a rule its buttons. Its border is pink while it has the keys.
+// its answer, and under a rule its footer buttons. Parts carry their buttons in the answer,
+// so they take no footer and no rule. Its border is pink while it has the keys.
 func (m *tuiModel) panelBox(w, h int) []string {
 	p := m.snap.panel
 	edge, look := border, plainButtons
@@ -2931,7 +3373,10 @@ func (m *tuiModel) panelBox(w, h int) []string {
 		lines = append(lines, " "+l)
 	}
 	rule := len(lines) + 1
-	buttons := panelButtons(p.buttons, look, m.side.Width)
+	var buttons []string
+	if len(p.parts) == 0 {
+		buttons = panelButtons(p.buttons, look, m.side.Width)
+	}
 	if len(buttons) > 0 {
 		lines = append(lines, "")
 		for _, l := range buttons {

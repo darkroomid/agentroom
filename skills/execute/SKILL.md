@@ -51,7 +51,8 @@ doesn't.
 
 ## Where you work
 
-Noodle gives each order its own git worktree under `.worktrees/` and merges it after review.
+Noodle gives each stage its own git worktree under `.worktrees/`. After review it merges the
+work, or, when the project keeps branches, leaves it on the order's branch.
 If your working directory is inside `.worktrees/`, work and commit there. Otherwise create one
 with `noodle worktree create <order-id>-<short-name>` and use absolute paths into it; never
 `cd` into a worktree. Never edit files on the main checkout.

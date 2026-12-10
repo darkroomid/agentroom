@@ -32,17 +32,18 @@ import (
 
 // Item is one backlog item, as item.yaml holds it.
 type Item struct {
-	ID       int           `yaml:"id"`
-	Title    string        `yaml:"title"`
-	Kind     string        `yaml:"kind,omitempty"` // feature | bug | chore
-	Size     string        `yaml:"size,omitempty"` // small | medium | large
-	Approved bool          `yaml:"approved"`       // its plan is approved: Noodle may build it
-	Projects []ItemProject `yaml:"projects"`
-	PRD      string        `yaml:"prd,omitempty"`  // Confluence page ID
-	Jira     string        `yaml:"jira,omitempty"` // issue key
-	Tags     []string      `yaml:"tags,omitempty"` // more #tags, e.g. risky
-	Legacy   []string      `yaml:"legacy,omitempty"`
-	Dir      string        `yaml:"-"` // its folder
+	ID        int           `yaml:"id"`
+	Title     string        `yaml:"title"`
+	Kind      string        `yaml:"kind,omitempty"`      // feature | bug | chore
+	Size      string        `yaml:"size,omitempty"`      // small | medium | large
+	Approved  bool          `yaml:"approved"`            // its plan is approved: Noodle may build it
+	Cancelled bool          `yaml:"cancelled,omitempty"` // dropped: no approval needed, never built
+	Projects  []ItemProject `yaml:"projects"`
+	PRD       string        `yaml:"prd,omitempty"`  // Confluence page ID
+	Jira      string        `yaml:"jira,omitempty"` // issue key
+	Tags      []string      `yaml:"tags,omitempty"` // more #tags, e.g. risky
+	Legacy    []string      `yaml:"legacy,omitempty"`
+	Dir       string        `yaml:"-"` // its folder
 }
 
 // ItemProject is one project an item is built in. Each project's build lands on its own.
@@ -51,6 +52,7 @@ type ItemProject struct {
 	Done   bool   `yaml:"done"`
 	Commit string `yaml:"commit,omitempty"` // the build's commit, once done
 	Branch string `yaml:"branch,omitempty"` // the branch it must be built on, "" for any
+	Kept   string `yaml:"kept,omitempty"`   // the branch holding the build, when it was approved unmerged
 }
 
 // waits reports whether this build is held from Noodle: it needs a branch other than on, the
@@ -104,8 +106,8 @@ func (it Item) In(project string) bool {
 	return false
 }
 
-// Stage is where the item stands: done once every project's build landed. project, if not
-// "", narrows it to that project's build.
+// Stage is where the item stands: done once every project's build landed, else cancelled if
+// it was dropped. project, if not "", narrows it to that project's build.
 func (it Item) Stage(project string) backlogStage {
 	done := len(it.Projects) > 0
 	for _, p := range it.Projects {
@@ -116,6 +118,8 @@ func (it Item) Stage(project string) backlogStage {
 	switch {
 	case done:
 		return stageDone
+	case it.Cancelled:
+		return stageCancelled
 	case it.Approved:
 		return stageQueued
 	}

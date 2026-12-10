@@ -1514,6 +1514,39 @@ func TestStagesWaitingForReviewAreAnnouncedOnce(t *testing.T) {
 	}
 }
 
+// A project that keeps branches holds only its QA stage, so the card is QA's report and where
+// the work is, not a diff: approving merges nothing.
+func TestAKeptOrdersReviewCardIsTheQAReport(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	dir, _ := h.room.cfg.ProjectDir(h.project)
+	os.WriteFile(filepath.Join(dir, ".noodle.toml"), []byte("[review]\nkeep_branches = true\n"), 0o644)
+	os.MkdirAll(filepath.Join(dir, ".noodle", "qa"), 0o755)
+	os.WriteFile(filepath.Join(dir, ".noodle", "pending-review.json"), []byte(`{"items":[{"order_id":"7","stage_index":1,
+		"task_key":"qa","worktree_name":"7-1-qa","worktree_path":"/w/proj/.worktrees/7-1-qa","session_id":"s1"}]}`), 0o644)
+	os.WriteFile(filepath.Join(dir, ".noodle", "qa", "7.md"), []byte("PASS · Export CSV (order 7)\nCriteria: 4/4 passed\n"), 0o644)
+
+	h.room.announceReviews(ctx, h.project)
+	var card string
+	for _, m := range h.tg.messages() {
+		if strings.Contains(m, "🔎 Order 7") {
+			card = m
+		}
+	}
+	for _, want := range []string{"PASS · Export CSV", "Criteria: 4/4 passed", "Branch: 7-1-qa",
+		"Worktree: /w/proj/.worktrees/7-1-qa", "nothing is merged"} {
+		if !strings.Contains(card, want) {
+			t.Errorf("card lacks %q:\n%s", want, card)
+		}
+	}
+	h.tg.mu.Lock()
+	markup := h.tg.markups[len(h.tg.markups)-1]
+	h.tg.mu.Unlock()
+	if !strings.Contains(markup, `"approve:proj:7"`) || !strings.Contains(markup, `"reject:proj:7"`) {
+		t.Errorf("review buttons = %s", markup)
+	}
+}
+
 func TestStartupRegistersTheCommandMenu(t *testing.T) {
 	h := newHarness(t)
 	h.room.cfg.ChatID = -100123
@@ -1544,6 +1577,8 @@ func TestStartupRegistersTheCommandMenu(t *testing.T) {
 		{Command: "todos", Description: "Show the backlog: /todos [project]"},
 		{Command: "plans", Description: "Plans waiting for approval, or one: /plans [project] or /plans [detail] <id>"},
 		{Command: "spec", Description: "Engineer writes an item's TRD and TSD: /spec <id>"},
+		{Command: "cancel", Description: "Drop an item from the todos, without approval: /cancel <id>"},
+		{Command: "uncancel", Description: "Bring a cancelled item back: /uncancel <id>"},
 		{Command: "prd", Description: "Confluence PRDs: /prd [add|sync|rm] [page]"},
 		{Command: "backlog", Description: "Where items come from (Jira): /backlog [pull|on|off]"},
 		{Command: "reset", Description: "Give an agent a fresh session: /reset <agent>"},

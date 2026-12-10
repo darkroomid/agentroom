@@ -107,7 +107,10 @@ func TestAnswersCarryTheButtonsForWhatYoudTypeNext(t *testing.T) {
 	has("/where", lastMarkup(), `"text":"🧹 Reset product","callback_data":"run:proj:reset.product"`)
 
 	h.typeText("/prd")
-	has("/prd", lastMarkup(), `"text":"🔄 Sync all","callback_data":"run:-:prdsync"`, `"text":"🗑 Onboarding","callback_data":"run:-:prdrm.111"`)
+	has("/prd", lastMarkup(), `"text":"🔄 Onboarding","callback_data":"run:-:prdsync.111"`, `"text":"🗑 Onboarding","callback_data":"run:-:prdrm.111"`)
+	if strings.Contains(lastMarkup(), "Sync all") || strings.Contains(lastMarkup(), `run:-:prdsync"`) {
+		t.Errorf("/prd still offers Sync all: %s", lastMarkup())
+	}
 
 	// The plan card: Approve and Change, then its Docs, and Write spec while it has none.
 	h.room.cfg.Agents[specAgent] = &AgentConfig{Name: specAgent}

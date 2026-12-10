@@ -80,7 +80,7 @@ if [ -x "$repo/agentroom" ]; then
 		echo "  + $ws/.shared-adapters/agentroom -> $repo/agentroom"
 	fi
 elif ! command -v agentroom >/dev/null 2>&1; then
-	echo "  ! no agentroom binary: build it (go build -o agentroom .) and rerun, or put agentroom on PATH" >&2
+	echo "  ! no agentroom binary: build it (scripts/build.sh) and rerun, or put agentroom on PATH" >&2
 fi
 
 # The workspace backlog: every project's items, plans, TRDs and TSDs (agentroom backlog).

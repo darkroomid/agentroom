@@ -79,26 +79,27 @@ func (op tuiOp) local(s *tuiSnapshot) bool {
 
 // wireMsg is a tuiMsg in JSON.
 type wireMsg struct {
-	ID      int        `json:"id"`
-	Pane    string     `json:"pane"`
-	From    string     `json:"from"`
-	Tag     string     `json:"tag,omitempty"`
-	Text    string     `json:"text"`
-	List    []Button   `json:"list,omitempty"`
-	MD      bool       `json:"md,omitempty"`
-	Buttons [][]Button `json:"buttons,omitempty"`
-	Tapped  bool       `json:"tapped,omitempty"`
-	File    string     `json:"file,omitempty"`
-	Quote   string     `json:"quote,omitempty"`
-	At      time.Time  `json:"at"`
+	ID      int         `json:"id"`
+	Pane    string      `json:"pane"`
+	From    string      `json:"from"`
+	Tag     string      `json:"tag,omitempty"`
+	Text    string      `json:"text"`
+	List    []Button    `json:"list,omitempty"`
+	MD      bool        `json:"md,omitempty"`
+	Buttons [][]Button  `json:"buttons,omitempty"`
+	Parts   []PanelPart `json:"parts,omitempty"`
+	Tapped  bool        `json:"tapped,omitempty"`
+	File    string      `json:"file,omitempty"`
+	Quote   string      `json:"quote,omitempty"`
+	At      time.Time   `json:"at"`
 }
 
 func toWireMsg(m tuiMsg) wireMsg {
-	return wireMsg{m.id, m.pane, m.from, m.tag, m.text, m.list, m.md, m.buttons, m.tapped, m.file, m.quote, m.at}
+	return wireMsg{m.id, m.pane, m.from, m.tag, m.text, m.list, m.md, m.buttons, m.parts, m.tapped, m.file, m.quote, m.at}
 }
 
 func (w wireMsg) msg() tuiMsg {
-	return tuiMsg{w.ID, w.Pane, w.From, w.Tag, w.Text, w.List, w.MD, w.Buttons, w.Tapped, w.File, w.Quote, w.At}
+	return tuiMsg{w.ID, w.Pane, w.From, w.Tag, w.Text, w.List, w.MD, w.Buttons, w.Parts, w.Tapped, w.File, w.Quote, w.At}
 }
 
 // wireSnap is a tuiSnapshot in JSON, with the last op it took in from the screen it goes to.

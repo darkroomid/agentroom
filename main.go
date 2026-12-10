@@ -13,7 +13,32 @@ import (
 	"syscall"
 )
 
+const usage = `agentroom runs the team chat: product, engineer and qa agents in Telegram or the
+terminal, wired to Claude Code, with Noodle building the work.
+
+Usage:
+  agentroom [config]            run the room (default config: config.yaml); with the terminal
+                                front end, attach to the one in the background, starting it
+  agentroom serve [config]      run the room in the foreground, as a service does
+  agentroom stop [config]       stop the terminal front end's background room
+  agentroom restart [config]    restart it
+  agentroom backlog <command>   the workspace backlog: new, sync, done, bundle, pull, migrate
+  agentroom memory <command>    an agent's memory: add, forget, replace
+  agentroom --version           print the version
+  agentroom --help              print this help
+
+See GUIDE.md for setup and every chat command.
+`
+
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "--version" {
+		fmt.Println("agentroom", versionString())
+		return
+	}
+	if len(os.Args) > 1 && (os.Args[1] == "--help" || os.Args[1] == "-h" || os.Args[1] == "help") {
+		fmt.Print(usage)
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "backlog" {
 		os.Exit(backlogCLI(os.Args[2:], os.Stdout, os.Stderr))
 	}

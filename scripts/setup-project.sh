@@ -136,6 +136,9 @@ default = "process"
 [server]
 enabled = false                # Approve/Reject work from Telegram; no web UI needed
 
+[review]
+keep_branches = true           # Approve merges nothing: the work stays on the order's branch
+
 $adapters_block
 TOML
 else

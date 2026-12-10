@@ -213,7 +213,7 @@ type syncItem struct {
 var kindSections = map[string]string{"feature": "Features", "bug": "Bugs", "chore": "Chores"}
 
 // writeSync prints project's items for Noodle, one JSON object per line. Items whose plan
-// isn't approved are left out, so Noodle can't schedule them, and so are items that must be
+// isn't approved, and cancelled ones, are left out, so Noodle can't schedule them, and so are items that must be
 // built on a branch other than on, the project's checked-out one: held says why.
 func writeSync(b Backlog, project, on string, w, held io.Writer) error {
 	items, err := b.ListFor(project)
@@ -224,7 +224,7 @@ func writeSync(b Backlog, project, on string, w, held io.Writer) error {
 	enc.SetEscapeHTML(false)
 	for _, it := range items {
 		stage := it.Stage(project)
-		if stage == stageAwaiting {
+		if stage == stageAwaiting || stage == stageCancelled {
 			continue
 		}
 		if p := it.entry(project); p.waits(on) {
@@ -253,12 +253,38 @@ func writeSync(b Backlog, project, on string, w, held io.Writer) error {
 // buildCommit is the newest commit reachable from checkout's HEAD that builds item id: one with
 // bundle's "Agentroom-Item: <id>" trailer, or a "feat(<id>): " (fix, chore) subject. "" for none.
 func buildCommit(checkout string, id int) string {
+	return findBuild(checkout, id, "HEAD")
+}
+
+// keptBuild is item id's build when Noodle kept it on the order's branches instead of merging
+// it ([review] keep_branches): the newest build commit on any local branch, and the branch
+// of the order's last stage that holds it ("<id>-<stage>-<task>"), or else the first that does.
+func keptBuild(checkout string, id int) (commit, branch string) {
+	commit = findBuild(checkout, id, "--branches")
+	if commit == "" {
+		return "", ""
+	}
+	out, _ := exec.Command("git", "-C", checkout, "branch", "--format=%(refname:short)", "--contains", commit).Output()
+	names := strings.Fields(string(out))
+	if len(names) == 0 {
+		return commit, ""
+	}
+	branch = names[0]
+	for _, name := range names { // sorted by name, so the last match is the latest stage
+		if strings.HasPrefix(name, strconv.Itoa(id)+"-") {
+			branch = name
+		}
+	}
+	return commit, branch
+}
+
+func findBuild(checkout string, id int, rev string) string {
 	if checkout == "" {
 		return ""
 	}
 	n := strconv.Itoa(id)
 	out, err := exec.Command("git", "-C", checkout, "log", "-1", "--format=%h", "-E",
-		"--grep=^Agentroom-Item: "+n+"$", "--grep=^(feat|fix|chore)\\("+n+"\\): ", "HEAD").Output()
+		"--grep=^Agentroom-Item: "+n+"$", "--grep=^(feat|fix|chore)\\("+n+"\\): ", rev).Output()
 	if err != nil {
 		return ""
 	}
@@ -269,7 +295,10 @@ func buildCommit(checkout string, id int) string {
 // commits it in the workspace repo. Run again, it changes nothing. An order that finished with
 // no build commit on checkout's branch leaves the item open, and the chat hears why.
 func markDone(b Backlog, id int, project, checkout string) error {
-	head := buildCommit(checkout, id)
+	head, kept := buildCommit(checkout, id), ""
+	if head == "" && keepsBranches(checkout) {
+		head, kept = keptBuild(checkout, id)
+	}
 	if head == "" {
 		if it, ok := b.Find(strconv.Itoa(id)); ok && it.Stage(project) != stageDone {
 			postOutbox("engineer", fmt.Sprintf("⚠️ Noodle finished #%d %s in %s, but no commit for it is on %s, so it stays open. "+
@@ -282,7 +311,7 @@ func markDone(b Backlog, id int, project, checkout string) error {
 	it, err := b.Update(id, func(it *Item) error {
 		for i := range it.Projects {
 			if p := &it.Projects[i]; p.Name == project && !p.Done {
-				p.Done, p.Commit, changed = true, head, true
+				p.Done, p.Commit, p.Kept, changed = true, head, kept, true
 				return nil
 			} else if p.Name == project {
 				return nil

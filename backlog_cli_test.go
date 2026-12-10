@@ -324,3 +324,30 @@ func TestTheNoodleAdaptersRunAgentroom(t *testing.T) {
 		t.Errorf("backlog-done left item 1 at %v", it.Stage("proj"))
 	}
 }
+
+// A project that keeps branches approves its build unmerged: done finds the build on the
+// order's branches and records the last stage's branch. Without keep_branches the same build
+// stays open, since only a merged one counts.
+func TestBacklogDoneFindsAKeptBuild(t *testing.T) {
+	_, repo, b := cliWorkspace(t, false)
+	wt := filepath.Join(repo, ".worktrees", "1-0-execute")
+	gitIn(t, repo, "worktree", "add", "-q", wt, "-b", "1-0-execute", "main")
+	commitStep(t, wt, "feat: presign", map[string]string{"p.txt": "p\n"})
+	if _, err := bundle(b, 1, wt); err != nil {
+		t.Fatalf("bundle: %v", err)
+	}
+	gitIn(t, repo, "branch", "1-1-qa", "1-0-execute") // the qa stage starts from the build's branch
+
+	if err := markDone(b, 1, "proj", repo); err == nil {
+		t.Fatal("merge mode: an unmerged build was marked done")
+	}
+	writeFiles(t, repo, map[string]string{".noodle.toml": "[review]\nkeep_branches = true\n"})
+	if err := markDone(b, 1, "proj", repo); err != nil {
+		t.Fatalf("markDone: %v", err)
+	}
+	it, _ := b.Find("1")
+	p := it.Projects[0]
+	if it.Stage("proj") != stageDone || p.Kept != "1-1-qa" || p.Commit != gitIn(t, repo, "rev-parse", "--short", "1-1-qa") {
+		t.Fatalf("item 1 = %+v, stage %v; want done, kept on 1-1-qa at its tip", p, it.Stage("proj"))
+	}
+}

@@ -12,12 +12,16 @@ import (
 type backlogStage int
 
 const (
-	stageAwaiting backlogStage = iota // plan not approved yet
-	stageQueued                       // approved: Noodle may build it
-	stageDone                         // built in every project
+	stageAwaiting  backlogStage = iota // plan not approved yet
+	stageQueued                        // approved: Noodle may build it
+	stageDone                          // built in every project
+	stageCancelled                     // dropped before it was built: Noodle never builds it
 )
 
-var stageHeadings = [...]string{"Awaiting approval", "Queued", "Done"}
+var stageHeadings = [...]string{"Awaiting approval", "Queued", "Done", "Cancelled"}
+
+// open reports whether the item still waits for something: approval or its build.
+func (s backlogStage) open() bool { return s == stageAwaiting || s == stageQueued }
 
 // backlog is the workspace backlog every project shares.
 func (r *Room) backlog() Backlog { return workspaceBacklog(r.cfg.WorkspaceRoot) }
@@ -138,7 +142,7 @@ func (r *Room) todosCmd(ctx context.Context, ans answer, arg, text string, reply
 	var buttons []Button
 	for _, it := range items {
 		id := strconv.Itoa(it.ID)
-		if t, ok := tap("📄 #"+id, firstProject(it), "detail."+id); ok && it.Stage(name) != stageDone && len(buttons) < 16 {
+		if t, ok := tap("📄 #"+id, firstProject(it), "detail."+id); ok && it.Stage(name).open() && len(buttons) < 16 {
 			buttons = append(buttons, t)
 		}
 	}

@@ -23,7 +23,7 @@ for platform in "${platforms[@]}"; do
 	root="$stage/$os-$arch/agentroom"
 	mkdir -p "$root"
 	git ls-files -z | xargs -0 cp --parents -t "$root"
-	CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath -ldflags "-s -w" -o "$root/agentroom" .
+	CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath -ldflags "-s -w -X main.version=$version" -o "$root/agentroom" .
 	tar -czf "dist/agentroom-$version-$os-$arch.tar.gz" -C "$stage/$os-$arch" agentroom
 	echo "built dist/agentroom-$version-$os-$arch.tar.gz"
 done

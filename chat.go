@@ -53,6 +53,12 @@ func parseChat(key string) Chat {
 	return Chat{ProjectChat, key}
 }
 
+// PanelPart is one stretch of a panel answer and the buttons drawn under it.
+type PanelPart struct {
+	Text    string
+	Buttons []Button
+}
+
 // Post is a message to show.
 type Post struct {
 	As       string // the agent it comes from, "" for agentroom itself (Telegram's listener bot sends it)
@@ -60,6 +66,9 @@ type Post struct {
 	Text     string
 	Markdown bool // Text is Markdown, shown formatted; else plain
 	Buttons  [][]Button
+	// Parts, when set, is the answer in stretches. A panel draws each stretch's buttons under
+	// its text and not in the footer. Buttons stays filled for a front end without a panel.
+	Parts []PanelPart
 	// List is what a panel lists to pick from, under Text and over Buttons: an entry with Data
 	// is picked as a button is tapped, one without is a heading. Only a panel's answer has one.
 	List    []Button

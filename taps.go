@@ -54,7 +54,8 @@ func tapRows(n int, buttons ...Button) [][]Button {
 func tapCommand(project, token string) string {
 	verb, arg, _ := strings.Cut(token, ".")
 	withArg := map[string]string{"plan": "/plans %s %s", "detail": "/plans detail %s %s", "spec": "/spec %s %s",
-		"reset": "/reset %s #%s"}
+		"reset": "/reset %s #%s", "cancel": "/cancel %s %s",
+		"uncancel": "/uncancel %s %s"}
 	plain := map[string]string{"todos": "/todos %s", "plans": "/plans %s", "use": "/use %s",
 		"noodle": "/noodle status %s", "start": "/noodle start %s", "stop": "/noodle stop %s"}
 	switch {
@@ -70,6 +71,8 @@ func tapCommand(project, token string) string {
 		return "/backlog " + arg
 	case verb == "prdsync" && arg == "":
 		return "/prd sync"
+	case verb == "prdsync" && arg != "":
+		return "/prd sync " + arg
 	case verb == "prdrm" && arg != "":
 		return "/prd rm " + arg
 	case verb == "remove" && arg != "" && project == "-":
@@ -88,6 +91,7 @@ var sure = map[string]struct{ question, yes string }{
 	"reset":  {"Give %s a fresh session? It forgets this project's conversation.", "🧹 Yes, reset"},
 	"remove": {"Remove %s from this group?", "➖ Yes, remove"},
 	"rdel":   {"Delete routine %s?", "🗑 Yes, delete"},
+	"cancel": {"Cancel #%s? It leaves the todos, and Noodle won't build it.", "🚫 Yes, cancel"},
 }
 
 // question is what a tap of data asks before it acts, and the button that answers yes: "" for
@@ -137,8 +141,8 @@ func (r *Room) sayWith(ctx context.Context, text string, buttons [][]Button, rep
 	r.ui.Post(ctx, Post{Text: text, Buttons: buttons, ReplyTo: replyTo})
 }
 
-// planTaps are a plan's buttons beyond Approve / Change: its docs, and asking the engineer for
-// its spec while it waits and the spec is missing.
+// planTaps are a plan's buttons beyond Approve / Change: its docs, asking the engineer for its
+// spec while it waits and the spec is missing, Cancel until it's built, and Uncancel once cancelled.
 func (r *Room) planTaps(project string, p itemPlan) [][]Button {
 	var row []Button
 	if b, ok := tap("📄 Docs", project, "detail."+p.ID); ok && p.Doc != "" {
@@ -150,6 +154,12 @@ func (r *Room) planTaps(project string, p itemPlan) [][]Button {
 				row = append(row, b)
 			}
 		}
+	}
+	if b, ok := tap("🚫 Cancel", project, "cancel."+p.ID); ok && p.Stage.open() {
+		row = append(row, b)
+	}
+	if b, ok := tap("↩️ Uncancel", project, "uncancel."+p.ID); ok && p.Stage == stageCancelled {
+		row = append(row, b)
 	}
 	if len(row) == 0 {
 		return nil

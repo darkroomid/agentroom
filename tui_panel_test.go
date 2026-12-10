@@ -215,7 +215,7 @@ func TestTUIApprovingAPlanInThePanel(t *testing.T) {
 	h.press(enter)
 	h.waitIn(t, "proj", "product: ✅ Plan #1 approved by "+h.ui.user+". Noodle picks it up on its next cycle.")
 	h.waitPanel(t, "plan #1", "✅ Approved: Noodle builds it on its next cycle.")
-	if got := h.panelButtons(); len(got) != 1 || got[0] != "📄 Docs" {
+	if got := h.panelButtons(); len(got) != 2 || got[0] != "📄 Docs" || got[1] != "🚫 Cancel" {
 		t.Errorf("the approved plan's buttons: %q", got)
 	}
 	if e := h.room.state.Transcript(); len(e) != 1 || !strings.HasPrefix(e[0].Text, "✅ Plan #1 approved") {
@@ -641,9 +641,11 @@ func TestTUIAnnouncesAPlanAsALineWithoutButtons(t *testing.T) {
 	}
 }
 
-// c lists the PRDs in the panel. Its 🗑 asks y/n, the status line says what it removed, and the
-// panel shows the list as it then stands. /prd's add, sync and rm, typed, answer on the status
-// line too, an error included, and leave the room as it was.
+// c lists the PRDs in the panel. 🔄 sits under its page, then 🗑, so l moves from sync to the
+// trash. The 🗑 asks y/n, the status line says what it removed, and the panel shows the list as it
+// then stands. /prd's add, sync and rm, typed, answer on the status line too, an error included,
+// and leave the room as it was. With two pages, each button stays under its own line at 160 and
+// 140 columns, and Sync all is absent.
 func TestTUIPRDPanelRemovesAPageAfterYes(t *testing.T) {
 	h := newTUIHarness(t)
 	if _, err := writePRD(prdDir(h.room.cfg), prdPage{ID: "111", Title: "Checkout v2", Version: 3, Body: "Pay."}, time.Now()); err != nil {
@@ -652,7 +654,11 @@ func TestTUIPRDPanelRemovesAPageAfterYes(t *testing.T) {
 	h.goTo(t, "proj")
 	h.press(enter, letter('c'))
 	h.waitPanel(t, "PRDs", "111 Checkout v2 (v3")
-	h.waitFor(t, "[🔄 Sync all] [🗑 Checkout v2]")
+	sync, trash := "[🔄 Checkout v2]", "[🗑 Checkout v2]"
+	waitFor(t, "sync and the trash", func() bool {
+		s := h.screen()
+		return strings.Contains(s, sync) && strings.Contains(s, trash) && !strings.Contains(s, "🔄 Sync all")
+	})
 	h.press(tab, letter('l'), enter)
 	if got := h.status(); got != "Stop tracking PRD 111? Its file in .prds goes. y/n" {
 		t.Fatalf("🗑 asks %q:\n%s", got, h.screen())
@@ -667,6 +673,42 @@ func TestTUIPRDPanelRemovesAPageAfterYes(t *testing.T) {
 	h.sayAndNotice(t, "proj", "/prd add 222", "❌ set CONFLUENCE_URL")
 	if said := h.said("proj"); said != "" {
 		t.Errorf("proj holds:\n%s", said)
+	}
+
+	if _, err := writePRD(prdDir(h.room.cfg), prdPage{ID: "111", Title: "Checkout v2", Version: 3, Body: "Pay."}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writePRD(prdDir(h.room.cfg), prdPage{ID: "222", Title: "Refunds", Version: 1, Body: "Back."}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	h.ui.say("proj", "/prd")
+	h.waitPanel(t, "PRDs", "222 Refunds (v1")
+	want := []string{
+		"📄 PRDs in ",
+		"111 Checkout v2 (v3, synced ",
+		sync,
+		trash,
+		"222 Refunds (v1, synced ",
+		"[🔄 Refunds]",
+		"[🗑 Refunds]",
+	}
+	for _, w := range []int{160, 140} {
+		h.m.Update(tea.WindowSizeMsg{Width: w, Height: 40})
+		s := h.screen()
+		at := make([]int, len(want))
+		ok := true
+		for i, label := range want {
+			at[i] = strings.Index(s, label)
+			if at[i] < 0 || (i > 0 && at[i] <= at[i-1]) {
+				ok = false
+			}
+		}
+		if strings.Contains(s, "🔄 Sync all") {
+			t.Errorf("width %d still shows Sync all:\n%s", w, s)
+		}
+		if !ok {
+			t.Errorf("width %d: places %v for %q:\n%s", w, at, want, s)
+		}
 	}
 }
 
@@ -831,4 +873,88 @@ func TestAClickOnAListRowWhileWritingKeepsTheDraft(t *testing.T) {
 	if got := h.m.input.Value(); got != "hello" {
 		t.Errorf("a key after the click changed the draft to %q", got)
 	}
+}
+
+// Each routine's buttons name that routine, so two rows of Pause, Run now and Delete
+// are not interchangeable. Clicking morning's Pause pauses morning.
+func TestRoutinePanelButtonsNameTheirRoutine(t *testing.T) {
+	h := newTUIHarness(t)
+	h.goTo(t, "proj")
+	h.sayAndNotice(t, "proj", `/routine add morning product 0 9 * * 1-5 -- what's waiting`, "Added morning.")
+	h.sayAndNotice(t, "proj", `/routine add standup product noodle finished -- status`, "Added standup.")
+	h.sayAndNotice(t, "proj", "/routine pause standup", "Paused standup.")
+	h.ui.say("proj", "/routines")
+	h.waitPanel(t, "routines", "morning")
+
+	pause := oneCell.Replace("morning · ⏸ Pause")
+	resume := oneCell.Replace("standup · ▶️ Resume")
+	for _, w := range []int{160, 140} {
+		h.m.Update(tea.WindowSizeMsg{Width: w, Height: 40})
+		labels := h.panelButtons()
+		if len(labels) != 6 {
+			t.Fatalf("width %d: %d buttons %q, want 6", w, len(labels), labels)
+		}
+		for _, label := range labels {
+			owner := ""
+			for _, name := range []string{"morning", "standup"} {
+				if strings.Contains(label, name) {
+					if owner != "" {
+						t.Errorf("width %d: %q names two routines", w, label)
+					}
+					owner = name
+				}
+			}
+			if owner == "" {
+				t.Errorf("width %d: %q names no routine", w, label)
+			}
+			if !strings.Contains(label, "Pause") && !strings.Contains(label, "Resume") &&
+				!strings.Contains(label, "Run now") && !strings.Contains(label, "Delete") {
+				t.Errorf("width %d: %q names no action", w, label)
+			}
+		}
+		s := h.screen()
+		if !strings.Contains(s, pause) || !strings.Contains(s, resume) {
+			t.Errorf("width %d: the panel does not show %q and %q:\n%s", w, pause, resume, s)
+		}
+		morningLast := strings.Index(s, "last:")
+		pauseAt := strings.Index(s, pause)
+		standupAt := strings.Index(s, "standup ·")
+		resumeAt := strings.Index(s, resume)
+		standupLast := -1
+		if standupAt >= 0 {
+			standupLast = strings.Index(s[standupAt:], "last:")
+		}
+		if morningLast < 0 || pauseAt < morningLast || standupAt < 0 || pauseAt > standupAt ||
+			standupLast < 0 || resumeAt < standupAt+standupLast {
+			t.Errorf("width %d: Pause %d, morning last %d, standup %d, its last %d, Resume %d:\n%s",
+				w, pauseAt, morningLast, standupAt, standupAt+standupLast, resumeAt, s)
+		}
+	}
+
+	h.m.Update(tea.WindowSizeMsg{Width: 160, Height: 40})
+	h.clickOn(t, pause)
+	waitFor(t, "Paused morning.", func() bool { return strings.Contains(h.notice(), "Paused morning.") })
+	raw, err := os.ReadFile(h.room.routinesPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"morning", "standup"} {
+		if !strings.Contains(routineBlock(string(raw), name), "paused: true") {
+			t.Errorf("after morning's Pause, %s is not paused:\n%s", name, raw)
+		}
+	}
+}
+
+// routineBlock is the yaml for the routine named name, through the start of the next one.
+func routineBlock(file, name string) string {
+	const key = "- name: "
+	i := strings.Index(file, key+name+"\n")
+	if i < 0 {
+		return ""
+	}
+	rest := file[i:]
+	if j := strings.Index(rest[len(key):], "\n"+key); j >= 0 {
+		rest = rest[:len(key)+j]
+	}
+	return rest
 }

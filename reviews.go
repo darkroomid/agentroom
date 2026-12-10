@@ -9,6 +9,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/BurntSushi/toml"
 )
 
 // pendingReview is one entry of Noodle's .noodle/pending-review.json: a finished stage whose
@@ -18,6 +20,7 @@ type pendingReview struct {
 	OrderID      string   `json:"order_id"`
 	TaskKey      string   `json:"task_key"`
 	WorktreeName string   `json:"worktree_name"` // also the stage's branch name
+	WorktreePath string   `json:"worktree_path"`
 	SessionID    string   `json:"session_id"`    // unique per attempt
 	Plan         []string `json:"plan"`
 }
@@ -81,7 +84,30 @@ func (r *Room) announceReviews(ctx context.Context, project string) {
 	}
 }
 
+// qaReportPath is where the qa skill leaves its report on order id, for the review card.
+func qaReportPath(dir, id string) string {
+	return filepath.Join(dir, ".noodle", "qa", id+".md")
+}
+
+// keepsBranches reports whether the project's Noodle approves without merging
+// (.noodle.toml's [review] keep_branches): then only an order's last stage, its QA, is held.
+func keepsBranches(dir string) bool {
+	var c struct {
+		Review struct {
+			KeepBranches bool `toml:"keep_branches"`
+		} `toml:"review"`
+	}
+	_, err := toml.DecodeFile(filepath.Join(dir, ".noodle.toml"), &c)
+	return err == nil && c.Review.KeepBranches
+}
+
+// maxReport keeps the card under Telegram's 4096-character message limit.
+const maxReport = 3000
+
 func reviewMessage(dir string, p pendingReview) string {
+	if keepsBranches(dir) {
+		return keptReviewMessage(dir, p)
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "🔎 Order %s: the %s stage is done and waiting for your review.", p.OrderID, p.TaskKey)
 	if len(p.Plan) > 0 {
@@ -99,6 +125,28 @@ func reviewMessage(dir string, p pendingReview) string {
 		b.WriteString("\n\n⚠️ The main checkout has uncommitted changes, so Noodle will refuse to merge. Commit or stash them first.")
 	}
 	b.WriteString("\n\nApprove merges it into the main checkout. Reject drops it.")
+	return b.String()
+}
+
+// keptReviewMessage is the card for a project that keeps branches: QA's report, and where the
+// work is, since approving leaves it there.
+func keptReviewMessage(dir string, p pendingReview) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "🔎 Order %s is built and tested, waiting for your review.\n\n", p.OrderID)
+	report, err := os.ReadFile(qaReportPath(dir, p.OrderID))
+	switch r := strings.TrimSpace(string(report)); {
+	case err != nil || r == "":
+		b.WriteString("⚠️ QA left no report for this order.")
+	case len(r) > maxReport:
+		b.WriteString(strings.ToValidUTF8(r[:maxReport], "") + "…\n(full report: " + qaReportPath(dir, p.OrderID) + ")")
+	default:
+		b.WriteString(r)
+	}
+	if p.WorktreeName != "" {
+		wt := cmp(p.WorktreePath, filepath.Join(dir, ".worktrees", p.WorktreeName))
+		fmt.Fprintf(&b, "\n\nBranch: %s\nWorktree: %s", p.WorktreeName, wt)
+	}
+	b.WriteString("\n\nApprove marks it done and keeps the branch: nothing is merged. Reject deletes the branch and its worktree.")
 	return b.String()
 }
 

@@ -125,7 +125,7 @@ func TestPlansCommandShowsOnePlanByNumber(t *testing.T) {
 		t.Errorf("a two-project plan:\n%s", got)
 	}
 
-	// Approved and built plans are shown as they stand, with only their Docs button.
+	// Approved and built plans are shown as they stand: Docs, and Cancel until it's built.
 	for id, want := range map[string]string{
 		"2": "[proj] 📋 Plan for #2 Approved one (.backlog/items/0002-approved-one/plan.md)\n\n1. Do a.\n\n✅ Approved: Noodle builds it on its next cycle.",
 		"1": "[proj] 📋 Plan for #1 Built one (.backlog/items/0001-built-one/plan.md)\n\n1. Build it.\n\n✔️ Done: built and committed.",
@@ -134,7 +134,11 @@ func TestPlansCommandShowsOnePlanByNumber(t *testing.T) {
 		if got != want {
 			t.Errorf("plan %s:\n%s\nwant\n%s", id, got, want)
 		}
-		if markup != `{"inline_keyboard":[[{"text":"📄 Docs","callback_data":"run:proj:detail.`+id+`"}]]}` {
+		buttons := `{"text":"📄 Docs","callback_data":"run:proj:detail.` + id + `"}`
+		if id == "2" {
+			buttons += `,{"text":"🚫 Cancel","callback_data":"run:proj:cancel.2"}`
+		}
+		if markup != `{"inline_keyboard":[[`+buttons+`]]}` {
 			t.Errorf("plan %s has buttons: %s", id, markup)
 		}
 	}
@@ -216,5 +220,74 @@ func TestChangeHoldsAnApprovedPlan(t *testing.T) {
 	}
 	if it, _ := h.room.backlog().Find("2"); !it.Approved {
 		t.Errorf("Change on a done plan cleared its approval: %+v", it)
+	}
+}
+
+func TestCancelDropsAnItemFromTheTodosWithoutApproval(t *testing.T) {
+	h := newHarness(t)
+	h.room.cfg.AllowedUsers = []int64{7}
+	h.room.state.SetActive(h.project)
+	seedItems(t, h.room.cfg.WorkspaceRoot,
+		seed{title: "Waiting", kind: "feature", plan: "# Waiting\n\n## Plan\n1. Do it.\n"},
+		seed{title: "Queued", kind: "feature", approved: true, plan: "# Queued\n\n## Plan\n1. Do it.\n"},
+		seed{title: "Shipped", kind: "feature", done: []string{"proj"}, plan: "# Shipped\n\n## Plan\n1. Ship it.\n"},
+	)
+	last := func() string { msgs := h.tg.messages(); return msgs[len(msgs)-1] }
+
+	h.typeText("/cancel 1")
+	if !strings.Contains(last(), "🚫 Cancelled #1 Waiting") {
+		t.Fatalf("/cancel 1 said %q", last())
+	}
+	if p, _ := h.room.findPlan("1"); p.Stage != stageCancelled || len(h.room.pendingPlans("")) != 0 {
+		t.Errorf("#1 still waits for approval: %v", p.Stage)
+	}
+
+	h.typeText("/plans 2")
+	if !strings.Contains(h.tg.markups[len(h.tg.markups)-1], `"callback_data":"run:proj:cancel.2"`) {
+		t.Fatalf("a queued plan has no Cancel button: %s", h.tg.markups[len(h.tg.markups)-1])
+	}
+	h.tapOn("run:proj:cancel.2", 1)
+	if p, _ := h.room.findPlan("2"); !strings.Contains(last(), "Cancel #2?") || p.Stage != stageQueued {
+		t.Fatalf("Cancel did not ask first: %q, stage %v", last(), p.Stage)
+	}
+	h.tapOn("run:proj:cancel.2.yes", 1)
+	var sync strings.Builder
+	if err := writeSync(h.room.backlog(), "proj", "", &sync, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(sync.String(), `"id":"2"`) || !strings.Contains(sync.String(), `"id":"3"`) {
+		t.Errorf("Noodle's sync after cancelling #2:\n%s", sync.String())
+	}
+
+	h.typeText("/cancel 3")
+	if p, _ := h.room.findPlan("3"); !strings.Contains(last(), "is done: nothing to cancel.") || p.Stage != stageDone {
+		t.Errorf("/cancel on a built item said %q, stage %v", last(), p.Stage)
+	}
+
+	h.typeText("/todos")
+	if got := last(); !strings.Contains(got, "Cancelled\n1. Waiting #feature · proj\n2. Queued #feature · proj") || strings.Contains(got, "Awaiting approval") {
+		t.Errorf("/todos:\n%s", got)
+	}
+
+	h.typeText("/plans 2")
+	if !strings.Contains(h.tg.markups[len(h.tg.markups)-1], `"callback_data":"run:proj:uncancel.2"`) {
+		t.Fatalf("a cancelled plan has no Uncancel button: %s", h.tg.markups[len(h.tg.markups)-1])
+	}
+	h.tapOn("run:proj:uncancel.2", 1)
+	if !strings.Contains(last(), "↩️ #2 Queued is back, approved.") {
+		t.Fatalf("Uncancel said %q", last())
+	}
+	sync.Reset()
+	writeSync(h.room.backlog(), "proj", "", &sync, io.Discard)
+	if !strings.Contains(sync.String(), `"id":"2"`) {
+		t.Errorf("Noodle doesn't see #2 after uncancelling it:\n%s", sync.String())
+	}
+	h.typeText("/uncancel 1")
+	if p, _ := h.room.findPlan("1"); p.Stage != stageAwaiting || len(h.room.pendingPlans("")) != 1 {
+		t.Errorf("/uncancel 1 said %q, stage %v", last(), p.Stage)
+	}
+	h.typeText("/uncancel 1")
+	if !strings.Contains(last(), "is waiting for approval: nothing to uncancel.") {
+		t.Errorf("/uncancel on an open item said %q", last())
 	}
 }
