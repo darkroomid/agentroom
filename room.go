@@ -758,7 +758,7 @@ func (r *Room) runAgent(ctx context.Context, agent string, chat Chat, replyTo in
 	}()
 	res, err := ask(turnCtx, r.cfg, Turn{Agent: a, Project: project, Session: session, Prompt: prompt, ReadOnly: readOnly})
 	if errors.Is(err, errSessionGone) {
-		log.Printf("%s@%s: saved session is gone, starting a fresh one", agent, room)
+		log.Printf("%s@%s: %v; starting a fresh one", agent, room, err)
 		r.state.SetSession(agent, room, "")
 		res, err = ask(turnCtx, r.cfg, Turn{Agent: a, Project: project, Prompt: fresh, ReadOnly: readOnly})
 	}

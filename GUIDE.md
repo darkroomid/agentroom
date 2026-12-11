@@ -1403,7 +1403,7 @@ There, `/use` picks a private chat's or a group's project instead of the active 
 | `/backlog [pull\|on\|off]` | The Jira source (6.6): its state with Pull now and Turn on/off buttons, or that action |
 | `/pm …` · `/eng …` · `/qa …` | Talk to an agent about the active project (each agent's `command:` in `config.yaml`) |
 | `#name` anywhere in a message | Target that project for this message only |
-| `/reset <agent> …` | Fresh Claude session for those agents (exact names) in the active project. The memory file stays. agentroom also does this itself once a session passes `session_max_tokens` (150k); a fresh session starts from the group's last 20 messages |
+| `/reset <agent> …` | Fresh session for those agents (exact names) in the active project. The memory file stays. agentroom also does this itself once a session passes `session_max_tokens` (150k), and when the agent's system prompt changed (its prompt file, `skills:`, `add_dirs`; not its memory), since a resumed session, Claude's or Grok's, keeps the prompt it started with. A fresh session starts from the group's last 20 messages |
 | `/routines` | Each routine, with its next run and its last result, and Pause or Resume, Run now and Delete |
 | `/memory [agent]` | That agent's memory. With no name, a private chat shows its agent, and any other room shows every agent |
 | `/routine add <name> <agent> [#room] <trigger> -- <prompt>` | Add a routine in this room, or in `#room`. It does not run at the minute you add it. See Routines below |

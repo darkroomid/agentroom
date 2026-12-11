@@ -55,6 +55,11 @@ func askGrok(ctx context.Context, cfg *Config, t Turn) (Reply, error) {
 		account = ""
 	}
 	system += claudeMdFiles(account, sc.dir)
+	stamp := sc.promptStamp(a, system)
+	session, err := resumable(t.Session, stamp)
+	if err != nil {
+		return Reply{}, err
+	}
 	// Exit when the first turn ends. A background shell and the follow-up turn it
 	// starts otherwise hold the process, and the room posts nothing until it exits.
 	args := []string{"--no-auto-update", "--no-wait-for-background",
@@ -76,8 +81,8 @@ func askGrok(ctx context.Context, cfg *Config, t Turn) (Reply, error) {
 	for _, r := range grokRules(a.DisallowedTools) {
 		args = append(args, "--deny", r)
 	}
-	if t.Session != "" {
-		args = append(args, "--resume", t.Session)
+	if session != "" {
+		args = append(args, "--resume", session)
 	}
 
 	var turnEnv []string
@@ -103,7 +108,7 @@ func askGrok(ctx context.Context, cfg *Config, t Turn) (Reply, error) {
 		if reason == "" {
 			reason = cliError(string(stderr))
 		}
-		if t.Session != "" && grokNoSession.MatchString(reason) {
+		if session != "" && grokNoSession.MatchString(reason) {
 			return Reply{}, errSessionGone
 		}
 		return Reply{}, fmt.Errorf("Grok failed: %s", reason)
@@ -114,7 +119,7 @@ func askGrok(ctx context.Context, cfg *Config, t Turn) (Reply, error) {
 	u := res.Usage
 	// The usage adds up every call of the turn, so its average call stands in for the last one.
 	size := (u.Input + u.CacheRead + u.CacheCreation) / max(res.NumTurns, 1)
-	return Reply{Text: res.Text, Session: res.SessionID, Context: size}, nil
+	return Reply{Text: res.Text, Session: res.SessionID + "@" + stamp, Context: size}, nil
 }
 
 // grokNoSession is how the CLI says the session to --resume doesn't exist.

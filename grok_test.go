@@ -59,8 +59,8 @@ func TestGrokAgentAnswersAndKeepsItsSession(t *testing.T) {
 	if got := h.read("grok.resumes"); got != "\ng-1\n" {
 		t.Errorf("resumed %q, want a new session, then g-1", got)
 	}
-	if got := h.room.state.Session("product", h.project); got != "grok:g-1" {
-		t.Errorf("saved session %q, want grok:g-1", got)
+	if got := h.room.state.Session("product", h.project); !strings.HasPrefix(got, "grok:g-1@") {
+		t.Errorf("saved session %q, want grok:g-1 with its prompt's stamp", got)
 	}
 	proj := filepath.Join(h.room.cfg.WorkspaceRoot, "proj")
 	if got := strings.TrimSpace(h.read("grok.cwd")); got != proj {
@@ -93,7 +93,7 @@ func TestAnotherProvidersSessionIsNotResumed(t *testing.T) {
 	if got := h.read("resumes"); got != "\n" {
 		t.Errorf("Claude resumed %q, want a new session", got)
 	}
-	if got := h.room.state.Session("product", h.project); got != "fresh-1" {
+	if got := h.room.state.Session("product", h.project); !strings.HasPrefix(got, "fresh-1@") {
 		t.Errorf("saved session %q, want Claude's fresh-1", got)
 	}
 }
@@ -141,13 +141,17 @@ func TestGrokErrorIsShown(t *testing.T) {
 func TestGrokMissingSessionStartsFresh(t *testing.T) {
 	h := newHarness(t)
 	h.onGrok(t)
-	h.room.state.SetSession("product", h.project, "grok:dead")
+	h.room.state.Append(h.project, "@me", "hello")
+	h.room.runAgent(context.Background(), "product", Chat{Name: h.project}, 0, caller{})
+	_, stamp, _ := strings.Cut(h.room.state.Session("product", h.project), "@")
+	h.room.state.SetSession("product", h.project, "grok:dead@"+stamp) // same prompt, session gone
+	os.Remove(filepath.Join(h.bin, "grok.resumes"))
 	h.room.state.Append(h.project, "@me", "status?")
 	h.room.runAgent(context.Background(), "product", Chat{Name: h.project}, 0, caller{})
 	if got := h.read("grok.resumes"); got != "dead\n\n" {
 		t.Errorf("resumed %q, want dead, then a new session", got)
 	}
-	if msgs := h.tg.messages(); len(msgs) != 1 || msgs[0] != "[proj] grok here" {
+	if msgs := h.tg.messages(); len(msgs) != 2 || msgs[1] != "[proj] grok here" {
 		t.Errorf("group got %q, want the answer from the new session", msgs)
 	}
 }

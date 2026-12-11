@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -118,4 +120,28 @@ func withoutEnv(env []string, keys ...string) []string {
 		}
 	}
 	return out
+}
+
+// A resumed session keeps the system prompt it started with, on Claude and on Grok:
+// --append-system-prompt and --rules change nothing then. So a session is saved as
+// "<id>@<stamp>", the stamp of its prompt, and a turn under another prompt starts a new one.
+
+// errPromptChanged is a saved session that started under another system prompt.
+var errPromptChanged = fmt.Errorf("%w: its system prompt changed", errSessionGone)
+
+// promptStamp tells a's system prompt from another. Memory is left out: the agent writes it
+// as it works, and already knows what it wrote.
+func (sc scope) promptStamp(a *AgentConfig, system string) string {
+	sum := sha256.Sum256([]byte(strings.Replace(system, memoryPrompt(sc.root, a.Name), "", 1)))
+	return hex.EncodeToString(sum[:6])
+}
+
+// resumable is the id of saved, a session to resume under a prompt stamped stamp, or "" for a
+// new session. One saved under another prompt, or before prompts were stamped, can't resume.
+func resumable(saved, stamp string) (string, error) {
+	id, was, _ := strings.Cut(saved, "@")
+	if id != "" && was != stamp {
+		return "", errPromptChanged
+	}
+	return id, nil
 }

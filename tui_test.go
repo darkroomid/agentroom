@@ -819,7 +819,7 @@ func TestADMTurnRunsInTheWorkspaceWithItsOwnTranscript(t *testing.T) {
 	if !strings.Contains(h.file("system.txt"), "workspace folder "+h.room.cfg.WorkspaceRoot) {
 		t.Errorf("the DM's system prompt: %s", h.file("system.txt"))
 	}
-	if h.room.state.Session("engineer", "dm:engineer") != "fresh-1" || h.room.state.Session("engineer", "other") != "" {
+	if !strings.HasPrefix(h.room.state.Session("engineer", "dm:engineer"), "fresh-1@") || h.room.state.Session("engineer", "other") != "" {
 		t.Errorf("sessions: %v", h.room.state.Sessions)
 	}
 
@@ -927,7 +927,7 @@ func TestRenamingAGroupKeepsItsConversation(t *testing.T) {
 	h.addAgent(&AgentConfig{Name: "engineer"})
 	h.sayAndNotice(t, "proj", "/group core engineer", "core: @engineer.")
 	h.sayAndNotice(t, "proj", "/group crowd", "crowd has nobody")
-	h.room.state.SetSession("engineer", "group:core", "sess-core")
+	h.room.state.SetSession("engineer", "group:core", stamped(t, h.room, "engineer", "", "sess-core"))
 	h.room.state.Append("group:core", "@me", "said before the rename")
 	h.ui.say("group:core", "a note for whoever reads this")
 
@@ -1593,7 +1593,7 @@ func TestTUIStopAsksThenStopsTheWorkingAgent(t *testing.T) {
 	h := newTUIHarness(t)
 	h.room.cfg.DefaultAgent = "product"
 	h.setMode("wait")
-	h.room.state.SetSession("product", "proj", "old-sess")
+	h.room.state.SetSession("product", "proj", stamped(t, h.room, "product", "proj", "old-sess"))
 	h.goTo(t, "proj")
 	h.press(enter, letter('s'))
 	if got := h.notice(); !strings.Contains(got, "Nobody is working on a turn here.") {
@@ -1614,7 +1614,7 @@ func TestTUIStopAsksThenStopsTheWorkingAgent(t *testing.T) {
 		t.Fatalf("the room showed:\n%s", s)
 	}
 	waitFor(t, "the turn to end", func() bool { return !h.room.busy("product", "proj") })
-	if got := h.room.state.Session("product", "proj"); got != "old-sess" {
+	if got := h.room.state.Session("product", "proj"); !strings.HasPrefix(got, "old-sess@") {
 		t.Errorf("session after stop = %q, want it kept", got)
 	}
 }
@@ -1673,7 +1673,7 @@ func TestTUIPingsWhenAnAgentNeedsYou(t *testing.T) {
 
 func TestAFollowUpAfterUseRunsInTheNewProject(t *testing.T) {
 	h := newTUIHarness(t)
-	h.room.state.SetSession("product", "dm:product", "old-sess")
+	h.room.state.SetSession("product", "dm:product", stamped(t, h.room, "product", "", "old-sess"))
 	h.setMode("wait")
 	h.goTo(t, "dm:product")
 	h.ui.say("dm:product", "first")
