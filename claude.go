@@ -69,7 +69,7 @@ func (c *Config) scope(project string) (scope, error) {
 // askClaude runs Claude Code headless as one agent, for a turn in project ("" for the workspace,
 // see scope). Sessions are kept per agent AND per room, so contexts never mix between repos.
 func askClaude(ctx context.Context, cfg *Config, t Turn) (Reply, error) {
-	a, project, sessionID, prompt := t.Agent, t.Project, t.Session, t.Prompt
+	a, project, prompt := t.Agent, t.Project, t.Prompt
 	if t.ReadOnly {
 		a = claudeReadOnly(*a)
 	}
@@ -83,10 +83,16 @@ func askClaude(ctx context.Context, cfg *Config, t Turn) (Reply, error) {
 	if err != nil {
 		return Reply{}, err
 	}
+	// The agent's own prompt: a read-only turn adds what its settings sources would have loaded.
+	stamp := sc.promptStamp(a, system)
+	sessionID, err := resumable(t.Session, stamp)
+	if err != nil {
+		return Reply{}, err
+	}
 	var readOnly []string // Claude Code skips the settings files, and the allow rules in them
 	if t.ReadOnly {
 		account := accountDir(cfg, project)
-		settings, accountSafe, err := readOnlySettings(account, dir, a.AddDirs)
+		settings, accountSafe, err := readOnlySettings(account, dir, slices.Concat(a.AddDirs, skillFolders(a.Skills)))
 		if err != nil {
 			return Reply{}, err
 		}
@@ -119,6 +125,9 @@ func askClaude(ctx context.Context, cfg *Config, t Turn) (Reply, error) {
 	for _, d := range a.AddDirs {
 		args = append(args, "--add-dir", expandHome(d))
 	}
+	for _, d := range skillFolders(a.Skills) { // Claude reads only the folders it is given
+		args = append(args, "--add-dir", d)
+	}
 	if sessionID != "" {
 		args = append(args, "--resume", sessionID)
 	}
@@ -140,7 +149,7 @@ func askClaude(ctx context.Context, cfg *Config, t Turn) (Reply, error) {
 	if out.IsError {
 		return Reply{}, claudeFailure(nil, cfg.TimeoutMin, accountDir(cfg, project), nil, stdout, stderr)
 	}
-	return Reply{Text: out.Result, Session: out.SessionID, Context: out.contextTokens()}, nil
+	return Reply{Text: out.Result, Session: out.SessionID + "@" + stamp, Context: out.contextTokens()}, nil
 }
 
 // readOnlyTools are the tools a turn another agent started may keep. WebSearch is on it: it

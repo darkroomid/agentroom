@@ -29,6 +29,7 @@ var workspaceCommands = []models.BotCommand{
 	{Command: "routines", Description: "List routines with the next run and the last result"},
 	{Command: "routine", Description: "Add, pause, resume, run or delete a routine: /routine …"},
 	{Command: "memory", Description: "Show an agent's memory: /memory [agent]"},
+	{Command: "skills", Description: "Show an agent's skills: /skills [agent]"},
 }
 
 // botCommands is the "/" menu: the workspace commands, then one entry per agent

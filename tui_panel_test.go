@@ -200,6 +200,28 @@ func TestTUISamePanelKeyClosesIt(t *testing.T) {
 	}
 }
 
+// A plan opens on its steps, not scrolled down to the plan file. A doc with no "## Plan"
+// section says so on that first screen. Neither case pages up.
+func TestTUIPlanOpensAtTheTop(t *testing.T) {
+	h := newTUIHarness(t)
+	var steps strings.Builder
+	steps.WriteString("# Ledger\n\n## Plan\n1. Ship the ledger.\n")
+	for i := 2; i <= 40; i++ {
+		fmt.Fprintf(&steps, "%d. Filler step %d.\n", i, i)
+	}
+	seedItems(t, h.room.cfg.WorkspaceRoot,
+		seed{title: "Ledger", kind: "feature", plan: steps.String()},
+		seed{title: "Notes", kind: "feature", plan: "# Notes\n\nThis explains the work in prose.\nIt never reaches a plan section.\n"},
+	)
+	h.goTo(t, "proj")
+	h.typeLine("/plans 1")
+	waitFor(t, "the step on the first screen", func() bool { return strings.Contains(h.screen(), "Ship the ledger") })
+	h.typeLine("/plans 2")
+	waitFor(t, "the missing section on the first screen", func() bool {
+		return strings.Contains(h.screen(), `No "## Plan" section`)
+	})
+}
+
 // Tab in the panel picks its buttons. A tap's outcome is the room's history; the panel then
 // shows how things stand.
 func TestTUIApprovingAPlanInThePanel(t *testing.T) {
@@ -208,7 +230,7 @@ func TestTUIApprovingAPlanInThePanel(t *testing.T) {
 	h.goTo(t, "proj")
 	h.typeLine("/plans 1")
 	h.waitPanel(t, "plan #1", "Approve to let Noodle build it.")
-	h.press(escape, tab, arrow(tea.KeyDown), arrow(tea.KeyDown)) // past the plan and the TRD to open
+	h.press(tab, arrow(tea.KeyDown), arrow(tea.KeyDown)) // past the plan and the TRD to open
 	if s := h.screen(); !strings.Contains(s, "←/→ choose • enter tap • ↑/↓ other row • esc back • x close panel") {
 		t.Fatalf("Tab with the panel open:\n%s", s)
 	}
@@ -224,7 +246,7 @@ func TestTUIApprovingAPlanInThePanel(t *testing.T) {
 
 	h.typeLine("/plans 2")
 	h.waitPanel(t, "plan #2", "Approve to let Noodle build it.")
-	h.press(escape, tab, arrow(tea.KeyDown), arrow(tea.KeyRight), enter) // past the plan to open
+	h.press(tab, arrow(tea.KeyDown), arrow(tea.KeyRight), enter) // past the plan to open
 	h.waitIn(t, "proj", "product: ✏ "+h.ui.user+" wants changes to plan #2.")
 	waitFor(t, "plan #2 shown again", func() bool { return len(h.panelButtons()) > 0 && h.panelButtons()[0] == "✅ Approve plan" })
 	if readLines(h.room.announcedPath())["2"] {
@@ -299,7 +321,7 @@ func TestTUIAChatSendsWhileThePanelIsOpen(t *testing.T) {
 	}
 	chatText(t, h, "plain chat")
 
-	h.press(escape, letter('t'))
+	h.press(letter('t'))
 	h.waitPanel(t, "todos · proj", "Backlog for proj")
 	waitFor(t, "the list to take the keys", func() bool { return strings.Contains(h.screen(), "enter open") })
 	h.press(tea.KeyMsg{Type: tea.KeySpace})
@@ -428,17 +450,21 @@ func TestTUIShiftTabScrollsTheRoomBesideThePanel(t *testing.T) {
 	}
 }
 
+// The screen shows a typed line before the room records it: sayTo hands it to the room in the
+// background. So chatText waits for the transcript, not for the screen.
 func chatText(t *testing.T, h *tuiHarness, text string) {
 	t.Helper()
-	for _, e := range h.room.state.Transcript() {
-		if e.Text == text {
-			return
+	waitFor(t, fmt.Sprintf("the transcript has %q", text), func() bool {
+		for _, e := range h.room.state.Transcript() {
+			if e.Text == text {
+				return true
+			}
+			if strings.Contains(e.Text, text) && strings.Contains(e.Text, "replying to") {
+				t.Fatalf("the chat was a reply: %q", e.Text)
+			}
 		}
-		if strings.Contains(e.Text, text) && strings.Contains(e.Text, "replying to") {
-			t.Fatalf("the chat was a reply: %q", e.Text)
-		}
-	}
-	t.Fatalf("the transcript has no %q", text)
+		return false
+	})
 }
 
 // On a wide screen the panel sits beside the room's box; on a narrow one it takes its place
@@ -511,7 +537,6 @@ func TestTUIThePanelScrollsAndKeepsItsButtonsInSight(t *testing.T) {
 	h.press(enter)
 	h.typeLine("/plans detail 1")
 	h.waitPanel(t, "plan #1 docs", "Step 79")
-	h.press(escape)
 	if s := h.screen(); !strings.Contains(s, "#1 Huge") || strings.Contains(s, "Step 79") || !strings.Contains(s, "[✅ Approve plan]") {
 		t.Fatalf("the panel's top:\n%s", s)
 	}

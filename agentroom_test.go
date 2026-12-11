@@ -231,9 +231,11 @@ func (f *fakeTelegram) messages() []string {
 // Claude Code does, and anything else logs the prompt, the --setting-sources value ("unset"
 // without the flag) and the tool flags, and answers with the agent's "reply.<agent>" file,
 // or "on it" when there is none. Each run leaves its folder in "cwd", its AGENTROOM_ variables
-// in "env", and adds the session it resumed ("" for none) to "resumes".
+// in "env", its arguments, one per line, in "claude.args", and adds the session it resumed
+// ("" for none) to "resumes".
 const fakeClaude = `#!/bin/sh
 dir=$(dirname "$0")
+printf '%s\n' "$@" > "$dir/claude.args"
 printf '%s' "${CLAUDE_CONFIG_DIR:-unset}" > "$dir/account"
 prompt=""; system=""; resume=""; allowed=""; disallowed=""; settings=unset
 while [ $# -gt 0 ]; do
@@ -350,12 +352,12 @@ func TestAnsweredMessagesAreNotRepeated(t *testing.T) {
 
 func TestDeadSessionFallsBackToFreshSession(t *testing.T) {
 	h := newHarness(t)
-	h.room.state.SetSession("product", h.project, "dead")
+	h.room.state.SetSession("product", h.project, stamped(t, h.room, "product", h.project, "dead"))
 	h.room.state.Append(h.project, "@me", "status?")
 
 	h.room.runAgent(context.Background(), "product", Chat{Name: h.project}, 0, caller{})
 
-	if got := h.room.state.Session("product", h.project); got != "fresh-1" {
+	if got := h.room.state.Session("product", h.project); !strings.HasPrefix(got, "fresh-1@") {
 		t.Errorf("session = %q, want fresh-1", got)
 	}
 	if msgs := h.tg.messages(); len(msgs) != 1 || msgs[0] != "[proj] on it" {
@@ -646,7 +648,8 @@ func TestStopEndsTheRunningTurnAndKeepsTheSession(t *testing.T) {
 	h := newHarness(t)
 	h.room.cfg.AllowedUsers = []int64{7}
 	h.room.state.SetActive(h.project)
-	h.room.state.SetSession("product", h.project, "old-sess")
+	old := stamped(t, h.room, "product", h.project, "old-sess")
+	h.room.state.SetSession("product", h.project, old)
 	h.addAgent(&AgentConfig{Name: "engineer", ID: 200, Username: "eng_bot"})
 	h.setMode("wait")
 	say := func(text string) {
@@ -670,7 +673,7 @@ func TestStopEndsTheRunningTurnAndKeepsTheSession(t *testing.T) {
 	if !h.room.busy("engineer", h.project) {
 		t.Error("stopping product stopped the engineer too")
 	}
-	if got := h.room.state.Session("product", h.project); got != "old-sess" {
+	if got := h.room.state.Session("product", h.project); got != old {
 		t.Errorf("session after stop = %q, want it kept", got)
 	}
 	got := strings.Join(h.tg.messages(), "\n")
@@ -1586,6 +1589,7 @@ func TestStartupRegistersTheCommandMenu(t *testing.T) {
 		{Command: "routines", Description: "List routines with the next run and the last result"},
 		{Command: "routine", Description: "Add, pause, resume, run or delete a routine: /routine …"},
 		{Command: "memory", Description: "Show an agent's memory: /memory [agent]"},
+		{Command: "skills", Description: "Show an agent's skills: /skills [agent]"},
 		{Command: "eng", Description: "Ask the engineer agent"},
 		{Command: "pm", Description: "Ask the product agent"},
 		{Command: "qa", Description: "Ask the qa agent"},
@@ -2399,4 +2403,20 @@ func TestTheTUIFrontEndNeedsNoTelegramSettings(t *testing.T) {
 			t.Errorf("%s: LoadConfig accepted it", name)
 		}
 	}
+}
+
+// stamped is Claude session id as a turn of agent in project ("" for the workspace) saves it,
+// under the agent's current prompt: one saved without its prompt's stamp starts fresh.
+func stamped(t *testing.T, r *Room, agent, project, id string) string {
+	t.Helper()
+	a := r.cfg.Agents[agent]
+	sc, err := r.cfg.scope(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	system, err := sc.system(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id + "@" + sc.promptStamp(a, system)
 }

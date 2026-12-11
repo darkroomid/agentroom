@@ -25,8 +25,8 @@ import (
 )
 
 // An agent's Markdown draws in parts. Prose goes through glamour, which keeps a chat's line
-// breaks. Code keeps its lines whole: coloured, after a bar, and cut with "…" at the bubble's
-// edge rather than wrapped. A mermaid diagram draws as a picture in text. Lines of prose laid
+// breaks. Code keeps its lines as written: coloured, after a bar, a line too wide for the
+// bubble going on in the rows under it after a "↪". A mermaid diagram draws as a picture in text. Lines of prose laid
 // out in columns, like git's diffstat, draw as code so their columns hold.
 
 // tuiPart is a piece of a message's Markdown that draws its own way.
@@ -147,29 +147,59 @@ func fenceEnd(src []byte, n *ast.FencedCodeBlock) int {
 	return end
 }
 
-// columned matches a line laid out in columns, as a command's output is: it starts with a
-// space, has a gap of two spaces or a tab inside it, or is a diffstat's "name | count" line.
-var columned = regexp.MustCompile(`^[ \t]|\S( {2,}|\t)[ \t]*\S| \| +(\d+|Bin)\b`)
+// A diffstat's "name | count" line is laid out in columns. Any other line may be when it has a
+// gap of two spaces or a tab inside it, but only a run whose gaps line up is: two spaces after
+// a sentence's full stop make a gap too.
+var (
+	diffstat = regexp.MustCompile(` \| +(\d+|Bin)\b`)
+	gapped   = regexp.MustCompile(`\S( {2,}|\t)[ \t]*\S`)
+	gapEnd   = regexp.MustCompile(`\S(?: {2,}|\t)[ \t]*`)
+)
 
 // columnRuns are p's runs of two or more lines laid out in columns, each as the span of src
 // from its first line's start to past its last line.
 func columnRuns(p *ast.Paragraph, src []byte) [][2]int {
 	var runs [][2]int
-	lines, n := p.Lines(), 0 // n: how many lines before line i are in the run
+	lines := p.Lines()
+	var run []string // the lines before line i that may be in columns
 	for i := 0; i <= lines.Len(); i++ {
 		if i < lines.Len() {
 			start := lineStart(src, lines.At(i).Start)
-			if columned.Match(src[start:lineEnd(src, start)]) {
-				n++
+			if l := string(src[start:lineEnd(src, start)]); diffstat.MatchString(l) || gapped.MatchString(l) {
+				run = append(run, l)
 				continue
 			}
 		}
-		if n >= 2 {
-			runs = append(runs, [2]int{lineStart(src, lines.At(i-n).Start), lineEnd(src, lines.At(i-1).Start)})
+		if len(run) >= 2 && inColumns(run) {
+			runs = append(runs, [2]int{lineStart(src, lines.At(i-len(run)).Start), lineEnd(src, lines.At(i-1).Start)})
 		}
-		n = 0
+		run = nil
 	}
 	return runs
+}
+
+// inColumns reports whether lines are a diffstat, or have a gap that ends in the same column in
+// every one of them.
+func inColumns(lines []string) bool {
+	if !slices.ContainsFunc(lines, func(l string) bool { return !diffstat.MatchString(l) }) {
+		return true
+	}
+	shared := gapCols(lines[0])
+	for _, l := range lines[1:] {
+		cols := gapCols(l)
+		shared = slices.DeleteFunc(shared, func(c int) bool { return !slices.Contains(cols, c) })
+	}
+	return len(shared) > 0
+}
+
+// gapCols are the columns where l's text resumes after each gap inside it.
+func gapCols(l string) []int {
+	l = expandTabs(l)
+	var cols []int
+	for _, m := range gapEnd.FindAllStringIndex(l, -1) {
+		cols = append(cols, lipgloss.Width(l[:m[1]]))
+	}
+	return cols
 }
 
 // dedent takes from each line of s as much of its indent as the least indented line that has
@@ -202,7 +232,7 @@ func (m *tuiModel) body(msg tuiMsg, w int) []string {
 		case prosePart:
 			lines = m.prose(p.text, w)
 		case codePart:
-			lines = codeLines(p.text, p.lang)
+			lines = codeLines(p.text, p.lang, w)
 		case diagramPart:
 			lines = diagramLines(p.text, w)
 		}
@@ -223,6 +253,14 @@ func plainLines(s string, w int) []string {
 	return lines
 }
 
+// inlineCode is a single-backtick span. Fences are already split out of the prose this draws.
+var inlineCode = regexp.MustCompile("`([^`\n]+)`")
+
+// keepTicks escapes a single-backtick span so glamour draws the backticks as text.
+func keepTicks(md string) string {
+	return inlineCode.ReplaceAllString(md, "\\`$1\\`")
+}
+
 // prose draws Markdown w wide through glamour. A single newline breaks the line, as in a chat;
 // a word wider than w breaks where it passes it.
 func (m *tuiModel) prose(md string, w int) []string {
@@ -237,7 +275,7 @@ func (m *tuiModel) prose(md string, w int) []string {
 	if r == nil {
 		return plainLines(md, w)
 	}
-	out, err := r.Render(md)
+	out, err := r.Render(keepTicks(md))
 	if err != nil {
 		return plainLines(md, w)
 	}
@@ -267,45 +305,176 @@ func trimBlank(lines []string) []string {
 
 var (
 	codeBar   = fg("240").Render("▎") + " "
+	codeMore  = dim.Render("↪")
 	codeStyle = chromastyles.Get("monokai")
 )
 
-// codeLines draws code: its language dim on top, then each line after a bar, coloured when
-// chroma knows the language. The bubble cuts a line wider than it.
-func codeLines(code, lang string) []string {
+// codeLines draws code w wide: its language dim on top, then each line after a bar, coloured
+// when chroma knows the language. A line wider than w goes on in the rows under it, each
+// after a dim "↪". A row that broke at a space starts with that space, so "↪ " continues
+// after a space and "↪" straight on, and selText can join the rows back into the line.
+func codeLines(code, lang string, w int) []string {
 	var out []string
 	if lang != "" {
 		out = append(out, codeBar+dim.Render(lang))
 	}
-	for _, l := range colourCode(expandTabs(strings.TrimRight(code, "\n")), lang) {
-		out = append(out, codeBar+l)
+	first := max(1, w-lipgloss.Width(codeBar))
+	more := max(1, first-lipgloss.Width(codeMore))
+	for _, line := range colourCode(expandTabs(strings.TrimRight(code, "\n")), lang) {
+		for i, row := range wrapRuns(line, first, more) {
+			out = append(out, codeBar+map[bool]string{true: codeMore}[i > 0]+row)
+		}
 	}
 	return out
 }
 
-// colourCode colours code's lines as lang, or leaves them plain when chroma doesn't know it.
-func colourCode(code, lang string) []string {
+// codeRun is a piece of a line of code in one style.
+type codeRun struct {
+	style lipgloss.Style
+	text  string
+}
+
+// wrapRuns draws line's runs in rows, the first at most first cells wide and the rest at most
+// more. A row that runs past its width breaks at the last space whose text before it fits,
+// and that space starts the next row. A row with no space breaks at the width.
+func wrapRuns(line []codeRun, first, more int) []string {
+	if len(line) == 0 {
+		return []string{""}
+	}
+	var rows []string
+	room := first
+	for {
+		head, tail := fitRuns(line, room)
+		rows = append(rows, renderRuns(head))
+		if len(tail) == 0 {
+			return rows
+		}
+		line, room = tail, more
+	}
+}
+
+// fitRuns takes the prefix of line that fits in room cells. The rest is tail, which starts
+// with the space it breaks on. A space in the first cell is no place to break.
+func fitRuns(line []codeRun, room int) (head, tail []codeRun) {
+	width := 0
+	spaceRun, spaceAt := 0, 0
+	found := false
+	for i, run := range line {
+		for j, r := range run.text {
+			if r == ' ' && width > 0 && width <= room {
+				spaceRun, spaceAt, found = i, j, true
+			}
+			w := lipgloss.Width(string(r))
+			if width+w > room {
+				if found {
+					return splitRun(line, spaceRun, spaceAt)
+				}
+				return cutRuns(line, room)
+			}
+			width += w
+		}
+	}
+	return line, nil
+}
+
+// splitRun breaks line at byte at of run idx.
+func splitRun(line []codeRun, idx, at int) (head, tail []codeRun) {
+	for i, run := range line {
+		switch {
+		case i < idx:
+			head = append(head, run)
+		case i == idx:
+			if pre := run.text[:at]; pre != "" {
+				head = append(head, codeRun{run.style, pre})
+			}
+			if post := run.text[at:]; post != "" {
+				tail = append(tail, codeRun{run.style, post})
+			}
+		default:
+			tail = append(tail, run)
+		}
+	}
+	return head, tail
+}
+
+// cutRuns breaks line at width cells. A first rune wider than width is taken whole, so the
+// row still advances.
+func cutRuns(line []codeRun, width int) (head, tail []codeRun) {
+	left := width
+	for i, run := range line {
+		if run.text == "" {
+			continue
+		}
+		if w := lipgloss.Width(run.text); w <= left {
+			head = append(head, run)
+			left -= w
+			if left == 0 {
+				return head, append([]codeRun(nil), line[i+1:]...)
+			}
+			continue
+		}
+		piece := ansi.Truncate(run.text, max(left, 0), "")
+		if piece == "" {
+			if len(head) > 0 {
+				return head, append([]codeRun{{run.style, run.text}}, line[i+1:]...)
+			}
+			piece = string([]rune(run.text)[:1])
+		}
+		head = append(head, codeRun{run.style, piece})
+		rest := run.text[len(piece):]
+		tail = append([]codeRun(nil), line[i+1:]...)
+		if rest != "" {
+			tail = append([]codeRun{{run.style, rest}}, tail...)
+		}
+		return head, tail
+	}
+	return head, nil
+}
+
+func renderRuns(line []codeRun) string {
+	var b strings.Builder
+	for _, run := range line {
+		if run.text != "" {
+			b.WriteString(run.style.Render(run.text))
+		}
+	}
+	return b.String()
+}
+
+// colourCode cuts code into lines of runs coloured as lang, or plain when chroma doesn't know
+// it.
+func colourCode(code, lang string) [][]codeRun {
+	plain := func() [][]codeRun {
+		var out [][]codeRun
+		for _, l := range strings.Split(code, "\n") {
+			out = append(out, []codeRun{{lipgloss.NewStyle(), l}})
+		}
+		return out
+	}
 	lexer := lexers.Get(lang)
 	if lang == "" || lexer == nil {
-		return strings.Split(code, "\n")
+		return plain()
 	}
 	tokens, err := chroma.Coalesce(lexer).Tokenise(nil, code)
 	if err != nil {
-		return strings.Split(code, "\n")
+		return plain()
 	}
-	var out []string
+	var out [][]codeRun
 	for _, line := range chroma.SplitTokensIntoLines(tokens.Tokens()) {
-		var b strings.Builder
+		var runs []codeRun
 		for _, t := range line {
 			e, s := codeStyle.Get(t.Type), lipgloss.NewStyle()
 			if e.Colour.IsSet() {
 				s = s.Foreground(lipgloss.Color(e.Colour.String()))
 			}
-			b.WriteString(s.Bold(e.Bold == chroma.Yes).Italic(e.Italic == chroma.Yes).Render(strings.TrimRight(t.Value, "\n")))
+			runs = append(runs, codeRun{s.Bold(e.Bold == chroma.Yes).Italic(e.Italic == chroma.Yes), strings.TrimRight(t.Value, "\n")})
 		}
-		out = append(out, b.String())
+		out = append(out, runs)
 	}
-	for len(out) > 1 && out[len(out)-1] == "" && !strings.HasSuffix(code, "\n") {
+	blank := func(runs []codeRun) bool {
+		return !slices.ContainsFunc(runs, func(r codeRun) bool { return r.text != "" })
+	}
+	for len(out) > 1 && blank(out[len(out)-1]) && !strings.HasSuffix(code, "\n") {
 		out = out[:len(out)-1] // a lexer may end the code with a newline of its own
 	}
 	return out
@@ -340,11 +509,12 @@ func expandTabs(s string) string {
 var drawable = []string{"graph", "flowchart", "sequenceDiagram", "erDiagram"}
 
 // diagramLines draws a mermaid diagram, as narrow as it can be when it's wider than w; one it
-// can't draw shows as its source, with a note saying so. The bubble cuts a line wider than it.
+// can't draw shows as its source, with a note saying so. The bubble cuts a line of the picture
+// wider than it.
 func diagramLines(src string, w int) []string {
 	pic, ok := drawDiagram(src, w)
 	if !ok {
-		return append([]string{dim.Render("mermaid: shown as source")}, codeLines(src, "")...)
+		return append([]string{dim.Render("mermaid: shown as source")}, codeLines(src, "", w)...)
 	}
 	lines := strings.Split(pic, "\n")
 	for i, l := range lines {

@@ -20,7 +20,7 @@ func TestABigSessionStartsFreshWithTheRecentMessages(t *testing.T) {
 	}
 
 	turn("plan the refund flow")
-	if h.room.state.Session("product", h.project) != "fresh-1" {
+	if !strings.HasPrefix(h.room.state.Session("product", h.project), "fresh-1@") {
 		t.Fatal("a small session wasn't kept")
 	}
 	turn("and the excess rules?") // resumes: no recap
@@ -47,7 +47,7 @@ func TestABigSessionStartsFreshWithTheRecentMessages(t *testing.T) {
 		strings.Index(got, "one more thing") > strings.Index(got, "so, is the plan ready?") {
 		t.Errorf("the fresh turn's prompt:\n%s", got)
 	}
-	if h.room.state.Session("product", h.project) != "fresh-1" {
+	if !strings.HasPrefix(h.room.state.Session("product", h.project), "fresh-1@") {
 		t.Error("the fresh session wasn't kept")
 	}
 

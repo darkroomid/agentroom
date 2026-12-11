@@ -238,6 +238,60 @@ func TestTUIAnEmptyGroupSaysSoWithoutAMessage(t *testing.T) {
 	}
 }
 
+// A project room keeps a message that names nobody, says so on the status line, and starts
+// no turn. Its empty pane says who answers. A name that isn't in a group says so.
+func TestTUISaysWhenNobodyWillAnswer(t *testing.T) {
+	h := newTUIHarness(t)
+	h.room.cfg.Agents["product"].Command = "pm"
+	h.addAgent(&AgentConfig{Name: "engineer", Command: "eng", Username: "engineer"})
+	h.addAgent(&AgentConfig{Name: "qa", Command: "qa", Username: "qa"})
+	want := "/eng, /pm, /qa or @engineer, @pm_bot, @qa answers."
+	h.goTo(t, "proj")
+	if s := h.screen(); !strings.Contains(s, "Nothing here yet. "+want) {
+		t.Fatalf("the empty project room:\n%s", s)
+	}
+	h.typeLine("hello")
+	waitFor(t, "the notice", func() bool { return strings.Contains(h.status(), "Nobody was asked.") })
+	if got := h.status(); !strings.Contains(got, "Nobody was asked. "+want) {
+		t.Fatalf("the status line: %q", got)
+	}
+	time.Sleep(300 * time.Millisecond) // a turn would have logged its prompt
+	if e := h.room.state.Transcript(); len(e) == 0 || e[len(e)-1].Text != "hello" || e[len(e)-1].Project != "proj" {
+		t.Fatalf("the transcript: %+v", e)
+	}
+	if strings.Contains(h.prompts(), "hello") {
+		t.Fatalf("a turn ran for hello:\n%s", h.prompts())
+	}
+
+	h.sayAndNotice(t, "proj", "/group core engineer", "core: @engineer.")
+	h.ui.say("group:core", "@pm_bot are you there?")
+	waitFor(t, "product isn't in this chat", func() bool { return strings.Contains(h.notice(), "product isn't in this chat.") })
+	if strings.Contains(h.prompts(), "are you there") {
+		t.Fatalf("a turn ran for an agent who isn't in the group:\n%s", h.prompts())
+	}
+}
+
+// Sending a message leaves the input line, so the next letter is a room key.
+func TestTUISendLeavesTheComposer(t *testing.T) {
+	h := newTUIHarness(t)
+	h.goTo(t, "proj")
+	h.typeLine("note for the room")
+	waitFor(t, "the message", func() bool {
+		e := h.room.state.Transcript()
+		return len(e) > 0 && e[len(e)-1].Text == "note for the room"
+	})
+	h.press(letter('f'))
+	if s := h.screen(); !strings.Contains(s, "find") || !strings.Contains(s, "text in this room") {
+		t.Fatalf("f after send:\n%s", s)
+	}
+	time.Sleep(300 * time.Millisecond) // a sent f would land in the transcript
+	for _, e := range h.room.state.Transcript() {
+		if e.Text == "f" {
+			t.Fatalf("f became a message: %+v", h.room.state.Transcript())
+		}
+	}
+}
+
 // A command that only shows something is conversation: its line and its answer stay in the
 // room, and the answer is agentroom's, not the listener agent's.
 func TestTUIAnInfoCommandAnswersAsAgentroom(t *testing.T) {
@@ -283,7 +337,7 @@ func TestTUITabThenRightThenEnterTapsTheSecondButton(t *testing.T) {
 			t.Errorf("width %d: places %v for %q:\n%s", w, at, want, s)
 		}
 	}
-	h.press(escape, letter('1'), letter('2'))
+	h.press(letter('1'), letter('2'))
 	h.press(tab, arrow(tea.KeyRight), enter)
 	h.waitFor(t, "This chat works in proj now")
 	if s := h.screen(); strings.Contains(s, "works in other") || !strings.Contains(s, "enter type • esc back") {
@@ -339,7 +393,7 @@ func TestTUIEscLeavesTheButtonsWithoutTapping(t *testing.T) {
 	h := newTUIHarness(t)
 	h.typeLine("/projects")
 	h.waitFor(t, "[▶ other]")
-	h.press(escape, tab)
+	h.press(tab)
 	if s := h.screen(); !strings.Contains(s, "←/→ choose") {
 		t.Fatalf("Tab in the room didn't choose a button:\n%s", s)
 	}
@@ -819,7 +873,7 @@ func TestADMTurnRunsInTheWorkspaceWithItsOwnTranscript(t *testing.T) {
 	if !strings.Contains(h.file("system.txt"), "workspace folder "+h.room.cfg.WorkspaceRoot) {
 		t.Errorf("the DM's system prompt: %s", h.file("system.txt"))
 	}
-	if h.room.state.Session("engineer", "dm:engineer") != "fresh-1" || h.room.state.Session("engineer", "other") != "" {
+	if !strings.HasPrefix(h.room.state.Session("engineer", "dm:engineer"), "fresh-1@") || h.room.state.Session("engineer", "other") != "" {
 		t.Errorf("sessions: %v", h.room.state.Sessions)
 	}
 
@@ -927,7 +981,7 @@ func TestRenamingAGroupKeepsItsConversation(t *testing.T) {
 	h.addAgent(&AgentConfig{Name: "engineer"})
 	h.sayAndNotice(t, "proj", "/group core engineer", "core: @engineer.")
 	h.sayAndNotice(t, "proj", "/group crowd", "crowd has nobody")
-	h.room.state.SetSession("engineer", "group:core", "sess-core")
+	h.room.state.SetSession("engineer", "group:core", stamped(t, h.room, "engineer", "", "sess-core"))
 	h.room.state.Append("group:core", "@me", "said before the rename")
 	h.ui.say("group:core", "a note for whoever reads this")
 
@@ -1000,7 +1054,7 @@ func TestTUIADMReachesOnlyItsAgent(t *testing.T) {
 	h.goTo(t, "dm:engineer")
 	h.typeLine("@pm_bot are you there?")
 	s := h.waitFor(t, "eng in the workspace")
-	if !strings.HasPrefix(h.header(), "engineer · private chat · works in the workspace") {
+	if !strings.HasPrefix(h.header(), "engineer · private chat · a message starts engineer · works in the workspace") {
 		t.Errorf("the DM's header:\n%s", s)
 	}
 	if n := len(h.turns()); n != 1 || !strings.Contains(h.file("env"), "AGENTROOM_AGENT=engineer") {
@@ -1214,8 +1268,8 @@ func TestTUIAtSuggestsAgentsAndEnterCompletes(t *testing.T) {
 	h.goTo(t, "proj")
 	h.press(enter, enter)
 	h.write("ask @p")
-	if s := h.screen(); !strings.Contains(s, "@pm_bot") || strings.Contains(s, "@engineer") {
-		t.Fatalf("@p should list pm_bot alone:\n%s", s)
+	if s := h.status(); !strings.Contains(s, "@pm_bot") || strings.Contains(s, "@engineer") {
+		t.Fatalf("@p should list pm_bot alone:\n%s", h.screen())
 	}
 	h.press(enter)
 	if v := h.m.input.Value(); v != "ask @pm_bot " || strings.Contains(h.said("proj"), "ask") {
@@ -1238,10 +1292,11 @@ func TestTUIAtListsAGroupsMembersFirstAndEscClosesIt(t *testing.T) {
 	h.addAgent(&AgentConfig{Name: "qa"})
 	h.typeLine("/group core qa")
 	h.waitHeader(t, "core · group: qa")
+	h.press(enter)
 	h.write("@")
-	s := h.screen()
+	s := h.status()
 	if i, j, k := strings.Index(s, "@qa"), strings.Index(s, "@engineer"), strings.Index(s, "@pm_bot"); i < 0 || j < i || k < j {
-		t.Fatalf("@ in core should list qa, then the others:\n%s", s)
+		t.Fatalf("@ in core should list qa, then the others:\n%s", h.screen())
 	}
 	h.press(tab, tab, tea.KeyMsg{Type: tea.KeyShiftTab})
 	if v := h.m.input.Value(); v != "@" {
@@ -1518,11 +1573,11 @@ func TestTUIHeaderSaysWhereTheRoomWorks(t *testing.T) {
 	}
 	h.press(escape)
 	h.goTo(t, "dm:product")
-	h.waitHeader(t, "product · private chat · works in the workspace")
+	h.waitHeader(t, "product · private chat · a message starts product · works in the workspace")
 	h.typeLine("/use proj")
-	h.waitHeader(t, "product · private chat · works in proj")
+	h.waitHeader(t, "product · private chat · a message starts product · works in proj")
 	h.typeLine("/use")
-	h.waitHeader(t, "product · private chat · works in the workspace")
+	h.waitHeader(t, "product · private chat · a message starts product · works in the workspace")
 }
 
 // noodleLine is the open room's header line about Noodle, under where the room works.
@@ -1593,7 +1648,7 @@ func TestTUIStopAsksThenStopsTheWorkingAgent(t *testing.T) {
 	h := newTUIHarness(t)
 	h.room.cfg.DefaultAgent = "product"
 	h.setMode("wait")
-	h.room.state.SetSession("product", "proj", "old-sess")
+	h.room.state.SetSession("product", "proj", stamped(t, h.room, "product", "proj", "old-sess"))
 	h.goTo(t, "proj")
 	h.press(enter, letter('s'))
 	if got := h.notice(); !strings.Contains(got, "Nobody is working on a turn here.") {
@@ -1614,7 +1669,7 @@ func TestTUIStopAsksThenStopsTheWorkingAgent(t *testing.T) {
 		t.Fatalf("the room showed:\n%s", s)
 	}
 	waitFor(t, "the turn to end", func() bool { return !h.room.busy("product", "proj") })
-	if got := h.room.state.Session("product", "proj"); got != "old-sess" {
+	if got := h.room.state.Session("product", "proj"); !strings.HasPrefix(got, "old-sess@") {
 		t.Errorf("session after stop = %q, want it kept", got)
 	}
 }
@@ -1673,7 +1728,7 @@ func TestTUIPingsWhenAnAgentNeedsYou(t *testing.T) {
 
 func TestAFollowUpAfterUseRunsInTheNewProject(t *testing.T) {
 	h := newTUIHarness(t)
-	h.room.state.SetSession("product", "dm:product", "old-sess")
+	h.room.state.SetSession("product", "dm:product", stamped(t, h.room, "product", "", "old-sess"))
 	h.setMode("wait")
 	h.goTo(t, "dm:product")
 	h.ui.say("dm:product", "first")
@@ -1703,7 +1758,7 @@ func TestTUIAResetButtonInADMResetsTheDM(t *testing.T) {
 	h.room.state.SetSession("product", "proj", "sess-proj")
 	h.typeLine("/where")
 	h.waitFor(t, "[🧹 Reset product]")
-	h.press(escape, tab, enter)
+	h.press(tab, enter)
 	if got := h.status(); got != "Give product a fresh session? It forgets this project's conversation. y/n" {
 		t.Fatalf("Reset asks %q", got)
 	}
@@ -1839,7 +1894,7 @@ func TestTUIFitsTheTerminal(t *testing.T) {
 			stop := h.ui.Typing(ctx, "engineer", h.ui.add(&tuiMsg{pane: "group:core", from: "@me", text: strings.Repeat("go on ", 30)}))
 			defer stop()
 			h.m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
-			if s := h.screen(); !strings.Contains(s, "▎ go") || !strings.Contains(s, "┌─┐") || !strings.Contains(s, "go on go on") {
+			if s := h.screen(); !strings.Contains(s, "▎ }") || !strings.Contains(s, "┌─┐") || !strings.Contains(s, "go on go on") {
 				t.Fatalf("the code, the diagram and your message should be on screen:\n%s", s)
 			}
 			fits := func(when string) {
@@ -2014,8 +2069,12 @@ func TestTUIADiffstatKeepsOneFilePerLineInColumns(t *testing.T) {
 	bar := -1
 	for file, count := range files {
 		i := lineWith(lines, file+" ")
-		if i < 0 || lineWith(lines[i+1:], file+" ") >= 0 || !regexp.MustCompile(`\| +`+count+` \+`).MatchString(lines[i]) {
+		if i < 0 || lineWith(lines[i+1:], file+" ") >= 0 || !regexp.MustCompile(`\| +`+count+`\b`).MatchString(lines[i]) {
 			t.Fatalf("%s should be on one line with its count:\n%s", file, s)
+		}
+		// A bar wider than the row breaks at the space before it and continues after ↪.
+		if !strings.Contains(lines[i], "+") && (i+1 >= len(lines) || !strings.Contains(lines[i+1], "↪") || !strings.Contains(lines[i+1], "+")) {
+			t.Fatalf("%s's bar should continue on the next row:\n%s", file, s)
 		}
 		for other := range files {
 			if other != file && strings.Contains(lines[i], other+" ") {
@@ -2032,6 +2091,34 @@ func TestTUIADiffstatKeepsOneFilePerLineInColumns(t *testing.T) {
 	}
 	if !strings.Contains(s, "Branch 3-0-execute:") || lineWith(lines, "Branch 3-0-execute:") == lineWith(lines, "6de197c") {
 		t.Errorf("a single newline should break the line, as in a chat:\n%s", s)
+	}
+}
+
+// Two spaces after a full stop, or a line's leading space, don't make prose a table: it wraps,
+// and every word shows. Lines whose gaps line up are still drawn as columns.
+func TestTUIProseWithGapsWrapsWhole(t *testing.T) {
+	prose := "I checked the config file and found the problem.  The retry loop never resets its counter after a success.\n" +
+		"That means after three failures over the whole day, every later call fails at once.  Fix it in relay.go today.\n\n" +
+		" First the room loads the session from disk and then replays every turn it missed while it was away.\n" +
+		" Then it posts the summary to the pane, which is where the end of the line went missing."
+	table := "NAME      STATUS    AGE\nrelay     Running   3d\noutbox    Stopped   12m"
+	h := newTUIHarness(t)
+	h.goTo(t, "proj")
+	h.ui.Post(context.Background(), Post{As: "qa", Project: "proj", Markdown: true, Text: prose + "\n\n" + table})
+	s := h.screen()
+	if strings.Contains(s, "…") {
+		t.Errorf("prose should wrap, not be cut:\n%s", s)
+	}
+	for _, word := range strings.Fields(prose) {
+		if !strings.Contains(s, word) {
+			t.Errorf("%q is missing from the bubble:\n%s", word, s)
+		}
+	}
+	lines := strings.Split(s, "\n")
+	for _, row := range []string{"NAME      STATUS    AGE", "relay     Running   3d", "outbox    Stopped   12m"} {
+		if i := lineWith(lines, row); i < 0 || !strings.Contains(lines[i], "▎ "+row) {
+			t.Errorf("%q should be a row of the table, after the code bar:\n%s", row, s)
+		}
 	}
 }
 
@@ -2052,13 +2139,85 @@ func TestTUIDrawsACodeBlockColouredAndWhole(t *testing.T) {
 	if !regexp.MustCompile(`\x1b\[[0-9;]*38;5;\d+[0-9;]*mfunc`).MatchString(raw[fn]) {
 		t.Errorf("func isn't coloured: %q", raw[fn])
 	}
-	call := lines[fn+1]
-	if !strings.Contains(call, "    fmt.Println(\"a string") || !strings.Contains(call, "…") ||
-		strings.Contains(strings.Join(lines, "\n"), "the end") || !strings.Contains(lines[fn+2], "▎ }") {
-		t.Errorf("a long line of code should be cut, not wrapped:\n%s", strings.Join(lines, "\n"))
+	end := lineWith(lines, "the end\")")
+	if !strings.Contains(lines[fn+1], "    fmt.Println(\"a string") || strings.Contains(lines[fn+1], "…") ||
+		end <= fn+1 || !strings.Contains(lines[end+1], "▎ }") {
+		t.Fatalf("a long line of code should go on in the rows under it:\n%s", strings.Join(lines, "\n"))
+	}
+	var call string
+	for i := fn + 1; i <= end; i++ {
+		_, row, ok := strings.Cut(lines[i], "▎ ")
+		row, _, _ = strings.Cut(row, "│")
+		if row = strings.TrimSpace(row); !ok || (i > fn+1) != strings.HasPrefix(row, "↪ ") {
+			t.Errorf("row %d of the long line should be after the bar, and after ↪ past the first:\n%s", i-fn, strings.Join(lines, "\n"))
+		} else {
+			call += strings.TrimPrefix(row, "↪ ")
+		}
+	}
+	if want := strings.ReplaceAll(long, "\t", "    "); strings.ReplaceAll(call, " ", "") != strings.ReplaceAll(want, " ", "") {
+		t.Errorf("the long line's rows should join back into it:\n got %q\nwant %q", call, want)
 	}
 	if !strings.Contains(strings.Join(lines, "\n"), "Then run it.") {
 		t.Errorf("the prose after the code is missing:\n%s", strings.Join(lines, "\n"))
+	}
+}
+
+// A code line wider than the bubble breaks at a space, so a word stays on one row. Joining
+// those rows with the dropped space rebuilds the line. A token with no space still continues
+// on the next row after ↪, and its pieces join with nothing between them.
+func TestTUICodeWrapsOnASpace(t *testing.T) {
+	h := newTUIHarness(t)
+	h.goTo(t, "proj")
+	wide := strings.Repeat("W", 400)
+	line := "return cart.Sum(" + strings.Repeat("value, ", 30) + "done)"
+	h.ui.Post(context.Background(), Post{As: "product", Project: "proj", Markdown: true,
+		Text: "```\n" + line + "\n" + wide + "\n```"})
+	s := h.screen()
+	var sumRows, wRows []string
+	continued := false
+	for _, l := range strings.Split(s, "\n") {
+		_, row, ok := strings.Cut(l, "▎ ")
+		if !ok {
+			continue
+		}
+		row, _, _ = strings.Cut(row, "│")
+		if strings.Contains(row, "↪") && strings.Contains(row, "W") {
+			continued = true
+		}
+		row = strings.TrimPrefix(strings.TrimSpace(row), "↪")
+		row = strings.TrimPrefix(row, " ")
+		switch {
+		case strings.Contains(row, "cart.Sum") || strings.Contains(row, "value") || strings.Contains(row, "done)"):
+			sumRows = append(sumRows, row)
+		case strings.Trim(row, "W") == "" && row != "":
+			wRows = append(wRows, row)
+		}
+	}
+	if got := strings.Join(sumRows, " "); got != line || !continued {
+		t.Fatalf("rows should join back on the spaces they broke at (continued %v):\n got %q\nwant %q\n%s", continued, got, line, s)
+	}
+	for _, row := range sumRows {
+		left := strings.ReplaceAll(row, "value", "")
+		if strings.Contains(left, "val") || strings.Contains(left, "lue") || strings.Contains(left, "alu") {
+			t.Fatalf("value was cut across rows: %q\n%s", row, s)
+		}
+	}
+	if got := strings.Join(wRows, ""); got != wide {
+		t.Fatalf("the wide token should continue whole across its rows:\n got %d W\nwant %d\n%s", strings.Count(got, "W"), len(wide), s)
+	}
+}
+
+// Glamour drops the backticks around inline code. The bubble still shows them, and the
+// stored message keeps the ones find searches.
+func TestTUIInlineCodeKeepsItsBackticks(t *testing.T) {
+	h := newTUIHarness(t)
+	h.goTo(t, "proj")
+	h.ui.Post(context.Background(), Post{As: "product", Project: "proj", Markdown: true, Text: "apply `SAVE10` at checkout"})
+	if s := h.screen(); !strings.Contains(s, "`SAVE10`") {
+		t.Fatalf("the bubble dropped the backticks:\n%s", s)
+	}
+	if !strings.Contains(h.said("proj"), "`SAVE10`") {
+		t.Fatalf("the stored message lost its backticks:\n%s", h.said("proj"))
 	}
 }
 

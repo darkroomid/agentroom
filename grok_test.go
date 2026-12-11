@@ -59,8 +59,8 @@ func TestGrokAgentAnswersAndKeepsItsSession(t *testing.T) {
 	if got := h.read("grok.resumes"); got != "\ng-1\n" {
 		t.Errorf("resumed %q, want a new session, then g-1", got)
 	}
-	if got := h.room.state.Session("product", h.project); got != "grok:g-1" {
-		t.Errorf("saved session %q, want grok:g-1", got)
+	if got := h.room.state.Session("product", h.project); !strings.HasPrefix(got, "grok:g-1@") {
+		t.Errorf("saved session %q, want grok:g-1 with its prompt's stamp", got)
 	}
 	proj := filepath.Join(h.room.cfg.WorkspaceRoot, "proj")
 	if got := strings.TrimSpace(h.read("grok.cwd")); got != proj {
@@ -93,7 +93,7 @@ func TestAnotherProvidersSessionIsNotResumed(t *testing.T) {
 	if got := h.read("resumes"); got != "\n" {
 		t.Errorf("Claude resumed %q, want a new session", got)
 	}
-	if got := h.room.state.Session("product", h.project); got != "fresh-1" {
+	if got := h.room.state.Session("product", h.project); !strings.HasPrefix(got, "fresh-1@") {
 		t.Errorf("saved session %q, want Claude's fresh-1", got)
 	}
 }
@@ -141,13 +141,17 @@ func TestGrokErrorIsShown(t *testing.T) {
 func TestGrokMissingSessionStartsFresh(t *testing.T) {
 	h := newHarness(t)
 	h.onGrok(t)
-	h.room.state.SetSession("product", h.project, "grok:dead")
+	h.room.state.Append(h.project, "@me", "hello")
+	h.room.runAgent(context.Background(), "product", Chat{Name: h.project}, 0, caller{})
+	_, stamp, _ := strings.Cut(h.room.state.Session("product", h.project), "@")
+	h.room.state.SetSession("product", h.project, "grok:dead@"+stamp) // same prompt, session gone
+	os.Remove(filepath.Join(h.bin, "grok.resumes"))
 	h.room.state.Append(h.project, "@me", "status?")
 	h.room.runAgent(context.Background(), "product", Chat{Name: h.project}, 0, caller{})
 	if got := h.read("grok.resumes"); got != "dead\n\n" {
 		t.Errorf("resumed %q, want dead, then a new session", got)
 	}
-	if msgs := h.tg.messages(); len(msgs) != 1 || msgs[0] != "[proj] grok here" {
+	if msgs := h.tg.messages(); len(msgs) != 2 || msgs[1] != "[proj] grok here" {
 		t.Errorf("group got %q, want the answer from the new session", msgs)
 	}
 }
@@ -173,5 +177,50 @@ func TestConfigChecksTheProvider(t *testing.T) {
 	}
 	if err := load("nope"); err == nil || !strings.Contains(err.Error(), "agent product") || !strings.Contains(err.Error(), "nope") {
 		t.Errorf("provider nope: %v", err)
+	}
+}
+
+// A Grok turn reads the instructions a Claude turn reads: the CLAUDE.md and rules of the
+// account claude_config_dir names. Grok finds ~/.claude's on its own, not that account's.
+func TestGrokTurnGetsTheClaudeAccountsInstructions(t *testing.T) {
+	h := newHarness(t)
+	h.onGrok(t)
+	account := t.TempDir()
+	os.MkdirAll(filepath.Join(account, "rules"), 0o755)
+	os.WriteFile(filepath.Join(account, "CLAUDE.md"), []byte("account-wide note"), 0o644)
+	os.WriteFile(filepath.Join(account, "rules", "planning.md"), []byte("plan through poteto-mode"), 0o644)
+	os.WriteFile(filepath.Join(account, "rules", "go-only.md"), []byte("---\npaths: [\"**/*.go\"]\n---\nscoped rule"), 0o644)
+	h.room.cfg.ClaudeConfigDir = account
+
+	h.room.state.Append(h.project, "@me", "plan item 3")
+	h.room.runAgent(context.Background(), "product", Chat{Name: h.project}, 0, caller{})
+
+	rules := h.read("grok.rules")
+	for _, want := range []string{"account-wide note", "plan through poteto-mode"} {
+		if !strings.Contains(rules, want) {
+			t.Errorf("--rules lacks %q:\n%s", want, rules)
+		}
+	}
+	if strings.Contains(rules, "scoped rule") {
+		t.Errorf("--rules has a paths: rule, which Claude loads only for matching files:\n%s", rules)
+	}
+}
+
+// Grok reads ~/.claude's instructions itself, so a turn on that account doesn't get them twice.
+func TestGrokTurnLeavesTheDefaultAccountToGrok(t *testing.T) {
+	h := newHarness(t)
+	h.onGrok(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	os.MkdirAll(filepath.Join(home, ".claude", "rules"), 0o755)
+	os.WriteFile(filepath.Join(home, ".claude", "rules", "mine.md"), []byte("grok loads this itself"), 0o644)
+	h.room.cfg.ClaudeConfigDir = ""
+
+	h.room.state.Append(h.project, "@me", "hi")
+	h.room.runAgent(context.Background(), "product", Chat{Name: h.project}, 0, caller{})
+
+	if rules := h.read("grok.rules"); strings.Contains(rules, "grok loads this itself") {
+		t.Errorf("--rules repeats ~/.claude's rules, which Grok reads on its own:\n%s", rules)
 	}
 }

@@ -741,17 +741,55 @@ What differs from Claude:
 - Grok finds skills on its own, as Claude Code does: in `.grok/`, `.agents/` and `.claude/`
   under the project, its parent folders and your home folder, and in the plugins installed in
   `~/.claude`. It reads `~/.claude` even when `claude_config_dir` sends your Claude agents to
-  another account, so add that account's `skills` folder to `[skills] paths` in
-  `~/.grok/config.toml` to give both the same skills. `grok inspect`, run in a project, lists
-  what a Grok agent there finds. A project's own skills load only once Grok trusts its folder.
+  another account, so what each provider finds on its own can differ. `grok inspect`, run in a
+  project, lists what a Grok agent there finds. A project's own skills load only once Grok
+  trusts its folder. To give an agent the same skills on both, list them (8.7).
 - Agentroom's own skills don't depend on the agent's provider. The tech-spec skill comes inside
   the engineer's task, so a Grok engineer follows it too. `execute`, `qa` and `schedule` are
   Noodle's stages (6.2), run by the provider in `.noodle.toml`.
-- The project's `CLAUDE.md` files and the agent's `add_dirs` go into Grok's system prompt.
+- The Claude account's `CLAUDE.md` and `rules/` (the account `claude_config_dir` names), the
+  project's `CLAUDE.md` files and the agent's `add_dirs` go into Grok's system prompt, so a Grok
+  agent follows the instructions a Claude agent does. Grok reads `~/.claude`'s itself, so they
+  aren't sent twice.
 - Each agent keeps one session per room per provider. After you switch an agent's provider, its
   next turn starts a new session from the room's recent messages.
 - Noodle builds stay on the provider in each project's `.noodle.toml`, which offers only
   `claude` and `codex`.
+
+### 8.7 An agent's skills
+
+List an agent's skills in `config.yaml`, and it gets exactly those, whichever provider runs its
+turns:
+
+```yaml
+skill_dirs:                    # where names are looked up, in order; the first match wins
+  - ~/.claude-work/skills
+  - plugin:pstack@cursor-plugins # a Claude plugin's skills, whatever version is installed
+agents:
+  engineer:
+    skills: [principle-prove-it-works, principle-laziness-protocol]
+```
+
+A name is a skill's folder: `<dir>/<name>/SKILL.md`. A `plugin:<name>` entry is that plugin's
+`skills` folder, as `claude_config_dir`'s Claude Code installed it for the user
+(`plugins/installed_plugins.json`), so a plugin update needs no config change. When two
+installed plugins share a name, as pstack from two marketplaces does, write
+`plugin:<name>@<marketplace>`; startup names the choices. Each turn's system prompt lists the agent's
+skills, one line each, with the description from the skill's frontmatter and the path of its
+`SKILL.md`. The agent reads that file when a task matches, and follows it.
+
+- A name found in no `skill_dirs` folder, a `SKILL.md` without a `description`, or a
+  `skill_dirs` folder that doesn't exist stops agentroom at startup, naming the agent and the
+  skill.
+- Claude reads only the folders it is given, so it gets each skill's root as an `--add-dir`:
+  the `skill_dirs` folder the skill was found in, or the plugin's own folder. A skill can then
+  read its siblings and its plugin's files, as pstack's do. A read-only turn can read them, not
+  write to them. Grok reads them as they are.
+- Each skill costs one line in every turn's prompt, about 40 to 80 tokens.
+- The skills each provider finds on its own (8.6) still load beside these. The listed ones are
+  the ones you can count on.
+- A skill edited while agentroom runs is read fresh at its next use. A skill added or renamed
+  needs a restart, as other config changes do.
 
 ---
 
@@ -1365,9 +1403,10 @@ There, `/use` picks a private chat's or a group's project instead of the active 
 | `/backlog [pull\|on\|off]` | The Jira source (6.6): its state with Pull now and Turn on/off buttons, or that action |
 | `/pm …` · `/eng …` · `/qa …` | Talk to an agent about the active project (each agent's `command:` in `config.yaml`) |
 | `#name` anywhere in a message | Target that project for this message only |
-| `/reset <agent> …` | Fresh Claude session for those agents (exact names) in the active project. The memory file stays. agentroom also does this itself once a session passes `session_max_tokens` (150k); a fresh session starts from the group's last 20 messages |
+| `/reset <agent> …` | Fresh session for those agents (exact names) in the active project. The memory file stays. agentroom also does this itself once a session passes `session_max_tokens` (150k), and when the agent's system prompt changed (its prompt file, `skills:`, `add_dirs`; not its memory), since a resumed session, Claude's or Grok's, keeps the prompt it started with. A fresh session starts from the group's last 20 messages |
 | `/routines` | Each routine, with its next run and its last result, and Pause or Resume, Run now and Delete |
 | `/memory [agent]` | That agent's memory. With no name, a private chat shows its agent, and any other room shows every agent |
+| `/skills [agent]` | Each agent's skills (8.7) and the provider that runs it: name, description and `SKILL.md` path, as every turn's index lists them. With no name, every agent |
 | `/routine add <name> <agent> [#room] <trigger> -- <prompt>` | Add a routine in this room, or in `#room`. It does not run at the minute you add it. See Routines below |
 | `/routine pause\|resume\|run\|delete <name>` | Pause, resume, run once, or delete a routine. Run now leaves a paused routine paused. Delete from a button asks first |
 | `/attach <path> [text]` | Copy a local file into the room and send `[text]` with it. The agent's reply is the answer. A missing file, or one over 20 MB, is a notice |
