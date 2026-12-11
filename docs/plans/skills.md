@@ -117,10 +117,10 @@ Skills. When a task matches one, read its SKILL.md first and follow it:
 
 ## skills-command
 
-- [ ] Depends on `skill-index`.
-- [ ] `/skills` lists each agent with its provider and its skills. `/skills engineer` lists one agent, each skill with the path it resolved to.
-- [ ] It opens in the panel in the terminal UI, like `/memory`.
-- [ ] Tests: the command's text for an agent with skills and one without. The command is in the `/` menu.
+- [x] Depends on `skill-index`.
+- [x] `/skills` lists each agent with its provider and its skills. `/skills engineer` lists one agent, each skill with the path it resolved to.
+- [x] It opens in the panel in the terminal UI, like `/memory`.
+- [x] Tests: the command's text for an agent with skills and one without. The command is in the `/` menu.
 
 ## Open questions
 

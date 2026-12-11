@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/go-telegram/bot/models"
 )
 
 // writeSkill makes <dir>/<name>/SKILL.md with front as its frontmatter, and returns its path.
@@ -168,5 +170,42 @@ func TestSkillDirsRejectAPluginTheyCannotPick(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: error %v, want it to say %q", entry, err, want)
 		}
+	}
+}
+
+// /skills shows each agent's skills, from config.yaml, with the provider that runs it: what
+// every turn's index holds. /skills <agent> shows one; an unknown name gets the agent list.
+func TestSkillsCommandShowsEachAgentsSkills(t *testing.T) {
+	h := newHarness(t)
+	h.room.cfg.AllowedUsers = []int64{7}
+	h.room.cfg.Agents["ops"] = &AgentConfig{Name: "ops", Provider: "grok"}
+	h.ui.bots["ops"] = h.ui.bots["product"]
+	h.room.cfg.Agents["product"].Skills = []Skill{
+		{Name: "prove", Description: "Verify against the real artifact.", Path: "/skills/prove/SKILL.md", Root: "/skills"},
+		{Name: "tdd", Description: "Write the failing test first.", Path: "/skills/tdd/SKILL.md", Root: "/skills"},
+	}
+	say := func(text string) string {
+		h.ui.onMessage(context.Background(), &models.Message{ID: 1, Chat: models.Chat{ID: 1},
+			From: &models.User{ID: 7, Username: "me"}, Text: text})
+		if msgs := h.tg.messages(); len(msgs) > 0 {
+			return msgs[len(msgs)-1]
+		}
+		return ""
+	}
+
+	all := say("/skills")
+	for _, want := range []string{"ops · grok\nno skills", "product · claude\n• prove: Verify against the real artifact.\n  /skills/prove/SKILL.md\n• tdd:"} {
+		if !strings.Contains(all, want) {
+			t.Errorf("/skills lacks %q:\n%s", want, all)
+		}
+	}
+	if strings.Index(all, "ops ·") > strings.Index(all, "product ·") {
+		t.Errorf("/skills isn't in name order:\n%s", all)
+	}
+	if one := say("/skills ops"); strings.Contains(one, "product") || !strings.Contains(one, "ops · grok") {
+		t.Errorf("/skills ops:\n%s", one)
+	}
+	if bad := say("/skills nobody"); !strings.Contains(bad, "Usage: /skills [agent]") || !strings.Contains(bad, "ops, product") {
+		t.Errorf("/skills nobody: %q", bad)
 	}
 }

@@ -1589,6 +1589,7 @@ func TestStartupRegistersTheCommandMenu(t *testing.T) {
 		{Command: "routines", Description: "List routines with the next run and the last result"},
 		{Command: "routine", Description: "Add, pause, resume, run or delete a routine: /routine …"},
 		{Command: "memory", Description: "Show an agent's memory: /memory [agent]"},
+		{Command: "skills", Description: "Show an agent's skills: /skills [agent]"},
 		{Command: "eng", Description: "Ask the engineer agent"},
 		{Command: "pm", Description: "Ask the product agent"},
 		{Command: "qa", Description: "Ask the qa agent"},

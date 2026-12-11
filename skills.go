@@ -1,10 +1,12 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -150,4 +152,32 @@ func pluginSkills(account, entry string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("%s: %s is installed only for a project, not for the user", entry, keys[0])
+}
+
+// skillsCmd answers /skills [agent]: each agent's skills, as every turn's index lists them,
+// with the provider that runs it.
+func (r *Room) skillsCmd(ctx context.Context, ans answer, arg string, replyTo int) {
+	names := slices.Sorted(maps.Keys(r.cfg.Agents))
+	if arg = strings.TrimSpace(arg); arg != "" {
+		if _, ok := r.cfg.Agents[arg]; !ok {
+			ans.say(ctx, "Usage: /skills [agent]. Agents: "+strings.Join(names, ", "), replyTo)
+			return
+		}
+		names = []string{arg}
+	}
+	var b strings.Builder
+	for i, name := range names {
+		a := r.cfg.Agents[name]
+		if i > 0 {
+			b.WriteString("\n\n")
+		}
+		b.WriteString(name + " · " + a.runsOn())
+		if len(a.Skills) == 0 {
+			b.WriteString("\nno skills (skills: in config.yaml)")
+		}
+		for _, s := range a.Skills {
+			b.WriteString("\n• " + s.Name + ": " + s.Description + "\n  " + s.Path)
+		}
+	}
+	ans.about("skills", false).say(ctx, b.String(), replyTo)
 }

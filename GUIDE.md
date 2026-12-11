@@ -1406,6 +1406,7 @@ There, `/use` picks a private chat's or a group's project instead of the active 
 | `/reset <agent> …` | Fresh session for those agents (exact names) in the active project. The memory file stays. agentroom also does this itself once a session passes `session_max_tokens` (150k), and when the agent's system prompt changed (its prompt file, `skills:`, `add_dirs`; not its memory), since a resumed session, Claude's or Grok's, keeps the prompt it started with. A fresh session starts from the group's last 20 messages |
 | `/routines` | Each routine, with its next run and its last result, and Pause or Resume, Run now and Delete |
 | `/memory [agent]` | That agent's memory. With no name, a private chat shows its agent, and any other room shows every agent |
+| `/skills [agent]` | Each agent's skills (8.7) and the provider that runs it: name, description and `SKILL.md` path, as every turn's index lists them. With no name, every agent |
 | `/routine add <name> <agent> [#room] <trigger> -- <prompt>` | Add a routine in this room, or in `#room`. It does not run at the minute you add it. See Routines below |
 | `/routine pause\|resume\|run\|delete <name>` | Pause, resume, run once, or delete a routine. Run now leaves a paused routine paused. Delete from a button asks first |
 | `/attach <path> [text]` | Copy a local file into the room and send `[text]` with it. The agent's reply is the answer. A missing file, or one over 20 MB, is a notice |

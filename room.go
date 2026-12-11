@@ -185,7 +185,7 @@ var answerKinds = map[string]answerKind{
 	"/group": asNotice, "/invite": asNotice, "/remove": asNotice, "/rename": asNotice, "/ungroup": asNotice,
 	"/use": asNotice, "/reset": asNotice, "/stop": asNotice, "/new": asNotice, "/noodle": asNotice,
 	"/todos": inPanel, "/plans": inPanel, "/projects": inPanel, "/members": inPanel, "/where": inPanel,
-	"/menu": inPanel, "/start": inPanel, "/prd": inPanel, "/routines": inPanel, "/memory": inPanel,
+	"/menu": inPanel, "/start": inPanel, "/prd": inPanel, "/routines": inPanel, "/skills": inPanel, "/memory": inPanel,
 	"/routine": asNotice, "/attach": asNotice,
 }
 
@@ -294,6 +294,8 @@ func (r *Room) command(ctx context.Context, text string, chat Chat, replyTo int,
 		r.stopCmd(ctx, ans, arg, chat, who, replyTo)
 	case "/routines":
 		r.routinesCmd(ctx, ans, replyTo)
+	case "/skills":
+		r.skillsCmd(ctx, ans, arg, replyTo)
 	case "/routine":
 		r.routineCmd(ctx, ans, arg, chat, replyTo)
 	case "/memory":
