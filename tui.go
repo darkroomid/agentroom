@@ -973,7 +973,9 @@ func (m *tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.core.notice("❌ Couldn't open " + filepath.Base(msg.path) + ": " + msg.err.Error())
 		}
 		m.refresh()
-		return m, nil
+		// Handing the terminal to the editor turned the mouse off, and Bubble Tea doesn't turn
+		// it back on, so a click would go to the terminal's own selection instead of here.
+		return m, tea.EnableMouseCellMotion
 	}
 	var cmd tea.Cmd
 	m.input, cmd = m.input.Update(msg)
@@ -1145,7 +1147,7 @@ const frame = "│╭╮╰╯─"
 
 // selText is the selected text as the room draws it, without colour: each line cut at the
 // selection's columns, without a bubble's border at either end, the space beside it, or
-// trailing spaces. Of a bubble's top border only the sender and time stay. Its bottom border,
+// trailing spaces. A row of code loses its bar, and a row after "↪" joins the line above. Of a bubble's top border only the sender and time stay. Its bottom border,
 // the "new" rule and blank lines at either end are left out; a blank line inside a bubble
 // stays.
 func (m *tuiModel) selText() string {
@@ -1166,6 +1168,13 @@ func (m *tuiModel) selText() string {
 		}
 		if t := strings.TrimRight(text, frame); t != text {
 			text = strings.TrimRight(t, " ")
+		}
+		if t, ok := strings.CutPrefix(text, "▎"); ok { // a row of code, after its bar
+			text = strings.TrimPrefix(t, " ")
+			if t, ok := strings.CutPrefix(text, "↪"); ok && len(out) > 0 { // the rest of the line above
+				out[len(out)-1] += t
+				continue
+			}
 		}
 		if text != "" || !strings.ContainsAny(cut, "╭╮╰╯─") { // a top or bottom border
 			out = append(out, text)

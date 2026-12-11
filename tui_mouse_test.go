@@ -72,3 +72,13 @@ func TestTUIHelpShowsInThePanel(t *testing.T) {
 		t.Errorf("the help left messages in proj:\n%s", h.said("proj"))
 	}
 }
+
+// Back from the editor, the mouse works again: the screen asks the terminal for it, since
+// handing the terminal to the editor turned it off.
+func TestTUIMouseWorksAfterTheEditor(t *testing.T) {
+	h := newTUIHarness(t)
+	_, cmd := h.m.Update(tuiEdited{path: "plan.md"})
+	if cmd == nil || cmd() != tea.EnableMouseCellMotion() {
+		t.Fatal("back from the editor, the screen doesn't turn the mouse back on")
+	}
+}

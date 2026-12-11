@@ -305,13 +305,14 @@ func trimBlank(lines []string) []string {
 
 var (
 	codeBar   = fg("240").Render("▎") + " "
-	codeMore  = dim.Render("↪") + " "
+	codeMore  = dim.Render("↪")
 	codeStyle = chromastyles.Get("monokai")
 )
 
 // codeLines draws code w wide: its language dim on top, then each line after a bar, coloured
 // when chroma knows the language. A line wider than w goes on in the rows under it, each
-// after a dim "↪".
+// after a dim "↪". A row that broke at a space starts with that space, so "↪ " continues
+// after a space and "↪" straight on, and selText can join the rows back into the line.
 func codeLines(code, lang string, w int) []string {
 	var out []string
 	if lang != "" {
@@ -335,7 +336,7 @@ type codeRun struct {
 
 // wrapRuns draws line's runs in rows, the first at most first cells wide and the rest at most
 // more. A row that runs past its width breaks at the last space whose text before it fits,
-// and that space is not drawn on either row. A row with no space breaks at the width.
+// and that space starts the next row. A row with no space breaks at the width.
 func wrapRuns(line []codeRun, first, more int) []string {
 	if len(line) == 0 {
 		return []string{""}
@@ -352,21 +353,21 @@ func wrapRuns(line []codeRun, first, more int) []string {
 	}
 }
 
-// fitRuns takes the prefix of line that fits in room cells. The rest is tail. A space it
-// breaks on belongs to neither.
+// fitRuns takes the prefix of line that fits in room cells. The rest is tail, which starts
+// with the space it breaks on. A space in the first cell is no place to break.
 func fitRuns(line []codeRun, room int) (head, tail []codeRun) {
 	width := 0
 	spaceRun, spaceAt := 0, 0
 	found := false
 	for i, run := range line {
 		for j, r := range run.text {
-			if r == ' ' && width <= room {
+			if r == ' ' && width > 0 && width <= room {
 				spaceRun, spaceAt, found = i, j, true
 			}
 			w := lipgloss.Width(string(r))
 			if width+w > room {
 				if found {
-					return splitRun(line, spaceRun, spaceAt, 1)
+					return splitRun(line, spaceRun, spaceAt)
 				}
 				return cutRuns(line, room)
 			}
@@ -376,9 +377,8 @@ func fitRuns(line []codeRun, room int) (head, tail []codeRun) {
 	return line, nil
 }
 
-// splitRun breaks line at byte at of run idx, skipping the next skip bytes, which are the
-// space the row broke on.
-func splitRun(line []codeRun, idx, at, skip int) (head, tail []codeRun) {
+// splitRun breaks line at byte at of run idx.
+func splitRun(line []codeRun, idx, at int) (head, tail []codeRun) {
 	for i, run := range line {
 		switch {
 		case i < idx:
@@ -387,7 +387,7 @@ func splitRun(line []codeRun, idx, at, skip int) (head, tail []codeRun) {
 			if pre := run.text[:at]; pre != "" {
 				head = append(head, codeRun{run.style, pre})
 			}
-			if post := run.text[at+skip:]; post != "" {
+			if post := run.text[at:]; post != "" {
 				tail = append(tail, codeRun{run.style, post})
 			}
 		default:

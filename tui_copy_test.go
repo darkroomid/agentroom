@@ -308,3 +308,22 @@ func TestOSC9SendsTheText(t *testing.T) {
 		t.Errorf("the sequence is %q, want %q", got, want)
 	}
 }
+
+// A drag over code copies its lines as written: without the bar before each row, and a line
+// too wide for the bubble back in one piece, without the ↪ its rows go on after, whether it
+// broke at a space or inside a word.
+func TestTUICopyingWrappedCodeGivesBackItsLines(t *testing.T) {
+	h := newTUIHarness(t)
+	sent := h.copies()
+	h.goTo(t, "proj")
+	sum := "return cart.Sum(" + strings.Repeat("value, ", 30) + "done)"
+	wide := "Z" + strings.Repeat("W", 300) + "Q"
+	h.ui.Post(context.Background(), Post{As: "product", Project: "proj", Markdown: true,
+		Text: "```\n" + sum + "\n" + wide + "\n```"})
+	h.waitFor(t, "return cart")
+	h.dragOver(t, "return cart", "WQ")
+	h.press(letter('y'))
+	if want := sum + "\n" + wide; len(*sent) != 1 || (*sent)[0] != want {
+		t.Errorf("y copied\n%q\nwant\n%q", *sent, want)
+	}
+}

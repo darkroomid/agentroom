@@ -2184,7 +2184,8 @@ func TestTUICodeWrapsOnASpace(t *testing.T) {
 		if strings.Contains(row, "↪") && strings.Contains(row, "W") {
 			continued = true
 		}
-		row = strings.TrimPrefix(strings.TrimSpace(row), "↪ ")
+		row = strings.TrimPrefix(strings.TrimSpace(row), "↪")
+		row = strings.TrimPrefix(row, " ")
 		switch {
 		case strings.Contains(row, "cart.Sum") || strings.Contains(row, "value") || strings.Contains(row, "done)"):
 			sumRows = append(sumRows, row)
