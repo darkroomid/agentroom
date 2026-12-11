@@ -1839,7 +1839,7 @@ func TestTUIFitsTheTerminal(t *testing.T) {
 			stop := h.ui.Typing(ctx, "engineer", h.ui.add(&tuiMsg{pane: "group:core", from: "@me", text: strings.Repeat("go on ", 30)}))
 			defer stop()
 			h.m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
-			if s := h.screen(); !strings.Contains(s, "▎ go") || !strings.Contains(s, "┌─┐") || !strings.Contains(s, "go on go on") {
+			if s := h.screen(); !strings.Contains(s, "▎ }") || !strings.Contains(s, "┌─┐") || !strings.Contains(s, "go on go on") {
 				t.Fatalf("the code, the diagram and your message should be on screen:\n%s", s)
 			}
 			fits := func(when string) {
@@ -2080,10 +2080,23 @@ func TestTUIDrawsACodeBlockColouredAndWhole(t *testing.T) {
 	if !regexp.MustCompile(`\x1b\[[0-9;]*38;5;\d+[0-9;]*mfunc`).MatchString(raw[fn]) {
 		t.Errorf("func isn't coloured: %q", raw[fn])
 	}
-	call := lines[fn+1]
-	if !strings.Contains(call, "    fmt.Println(\"a string") || !strings.Contains(call, "…") ||
-		strings.Contains(strings.Join(lines, "\n"), "the end") || !strings.Contains(lines[fn+2], "▎ }") {
-		t.Errorf("a long line of code should be cut, not wrapped:\n%s", strings.Join(lines, "\n"))
+	end := lineWith(lines, "the end\")")
+	if !strings.Contains(lines[fn+1], "    fmt.Println(\"a string") || strings.Contains(lines[fn+1], "…") ||
+		end <= fn+1 || !strings.Contains(lines[end+1], "▎ }") {
+		t.Fatalf("a long line of code should go on in the rows under it:\n%s", strings.Join(lines, "\n"))
+	}
+	var call string
+	for i := fn + 1; i <= end; i++ {
+		_, row, ok := strings.Cut(lines[i], "▎ ")
+		row, _, _ = strings.Cut(row, "│")
+		if row = strings.TrimSpace(row); !ok || (i > fn+1) != strings.HasPrefix(row, "↪ ") {
+			t.Errorf("row %d of the long line should be after the bar, and after ↪ past the first:\n%s", i-fn, strings.Join(lines, "\n"))
+		} else {
+			call += strings.TrimPrefix(row, "↪ ")
+		}
+	}
+	if want := strings.ReplaceAll(long, "\t", "    "); strings.ReplaceAll(call, " ", "") != strings.ReplaceAll(want, " ", "") {
+		t.Errorf("the long line's rows should join back into it:\n got %q\nwant %q", call, want)
 	}
 	if !strings.Contains(strings.Join(lines, "\n"), "Then run it.") {
 		t.Errorf("the prose after the code is missing:\n%s", strings.Join(lines, "\n"))

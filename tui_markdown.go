@@ -25,8 +25,8 @@ import (
 )
 
 // An agent's Markdown draws in parts. Prose goes through glamour, which keeps a chat's line
-// breaks. Code keeps its lines whole: coloured, after a bar, and cut with "…" at the bubble's
-// edge rather than wrapped. A mermaid diagram draws as a picture in text. Lines of prose laid
+// breaks. Code keeps its lines as written: coloured, after a bar, a line too wide for the
+// bubble going on in the rows under it after a "↪". A mermaid diagram draws as a picture in text. Lines of prose laid
 // out in columns, like git's diffstat, draw as code so their columns hold.
 
 // tuiPart is a piece of a message's Markdown that draws its own way.
@@ -232,7 +232,7 @@ func (m *tuiModel) body(msg tuiMsg, w int) []string {
 		case prosePart:
 			lines = m.prose(p.text, w)
 		case codePart:
-			lines = codeLines(p.text, p.lang)
+			lines = codeLines(p.text, p.lang, w)
 		case diagramPart:
 			lines = diagramLines(p.text, w)
 		}
@@ -297,45 +297,92 @@ func trimBlank(lines []string) []string {
 
 var (
 	codeBar   = fg("240").Render("▎") + " "
+	codeMore  = dim.Render("↪") + " "
 	codeStyle = chromastyles.Get("monokai")
 )
 
-// codeLines draws code: its language dim on top, then each line after a bar, coloured when
-// chroma knows the language. The bubble cuts a line wider than it.
-func codeLines(code, lang string) []string {
+// codeLines draws code w wide: its language dim on top, then each line after a bar, coloured
+// when chroma knows the language. A line wider than w goes on in the rows under it, each
+// after a dim "↪".
+func codeLines(code, lang string, w int) []string {
 	var out []string
 	if lang != "" {
 		out = append(out, codeBar+dim.Render(lang))
 	}
-	for _, l := range colourCode(expandTabs(strings.TrimRight(code, "\n")), lang) {
-		out = append(out, codeBar+l)
+	first := max(1, w-lipgloss.Width(codeBar))
+	more := max(1, first-lipgloss.Width(codeMore))
+	for _, line := range colourCode(expandTabs(strings.TrimRight(code, "\n")), lang) {
+		for i, row := range wrapRuns(line, first, more) {
+			out = append(out, codeBar+map[bool]string{true: codeMore}[i > 0]+row)
+		}
 	}
 	return out
 }
 
-// colourCode colours code's lines as lang, or leaves them plain when chroma doesn't know it.
-func colourCode(code, lang string) []string {
+// codeRun is a piece of a line of code in one style.
+type codeRun struct {
+	style lipgloss.Style
+	text  string
+}
+
+// wrapRuns draws line's runs in rows, the first at most first cells wide and the rest at most
+// more.
+func wrapRuns(line []codeRun, first, more int) []string {
+	var rows []string
+	var row strings.Builder
+	room := first
+	for _, run := range line {
+		for text := run.text; text != ""; {
+			piece := ansi.Truncate(text, room, "")
+			if piece == "" && row.Len() > 0 { // the row is full
+				rows, room = append(rows, row.String()), more
+				row.Reset()
+				continue
+			}
+			if piece == "" { // a rune wider than a whole row
+				piece = string([]rune(text)[:1])
+			}
+			row.WriteString(run.style.Render(piece))
+			text, room = text[len(piece):], room-lipgloss.Width(piece)
+		}
+	}
+	return append(rows, row.String())
+}
+
+// colourCode cuts code into lines of runs coloured as lang, or plain when chroma doesn't know
+// it.
+func colourCode(code, lang string) [][]codeRun {
+	plain := func() [][]codeRun {
+		var out [][]codeRun
+		for _, l := range strings.Split(code, "\n") {
+			out = append(out, []codeRun{{lipgloss.NewStyle(), l}})
+		}
+		return out
+	}
 	lexer := lexers.Get(lang)
 	if lang == "" || lexer == nil {
-		return strings.Split(code, "\n")
+		return plain()
 	}
 	tokens, err := chroma.Coalesce(lexer).Tokenise(nil, code)
 	if err != nil {
-		return strings.Split(code, "\n")
+		return plain()
 	}
-	var out []string
+	var out [][]codeRun
 	for _, line := range chroma.SplitTokensIntoLines(tokens.Tokens()) {
-		var b strings.Builder
+		var runs []codeRun
 		for _, t := range line {
 			e, s := codeStyle.Get(t.Type), lipgloss.NewStyle()
 			if e.Colour.IsSet() {
 				s = s.Foreground(lipgloss.Color(e.Colour.String()))
 			}
-			b.WriteString(s.Bold(e.Bold == chroma.Yes).Italic(e.Italic == chroma.Yes).Render(strings.TrimRight(t.Value, "\n")))
+			runs = append(runs, codeRun{s.Bold(e.Bold == chroma.Yes).Italic(e.Italic == chroma.Yes), strings.TrimRight(t.Value, "\n")})
 		}
-		out = append(out, b.String())
+		out = append(out, runs)
 	}
-	for len(out) > 1 && out[len(out)-1] == "" && !strings.HasSuffix(code, "\n") {
+	blank := func(runs []codeRun) bool {
+		return !slices.ContainsFunc(runs, func(r codeRun) bool { return r.text != "" })
+	}
+	for len(out) > 1 && blank(out[len(out)-1]) && !strings.HasSuffix(code, "\n") {
 		out = out[:len(out)-1] // a lexer may end the code with a newline of its own
 	}
 	return out
@@ -370,11 +417,12 @@ func expandTabs(s string) string {
 var drawable = []string{"graph", "flowchart", "sequenceDiagram", "erDiagram"}
 
 // diagramLines draws a mermaid diagram, as narrow as it can be when it's wider than w; one it
-// can't draw shows as its source, with a note saying so. The bubble cuts a line wider than it.
+// can't draw shows as its source, with a note saying so. The bubble cuts a line of the picture
+// wider than it.
 func diagramLines(src string, w int) []string {
 	pic, ok := drawDiagram(src, w)
 	if !ok {
-		return append([]string{dim.Render("mermaid: shown as source")}, codeLines(src, "")...)
+		return append([]string{dim.Render("mermaid: shown as source")}, codeLines(src, "", w)...)
 	}
 	lines := strings.Split(pic, "\n")
 	for i, l := range lines {
