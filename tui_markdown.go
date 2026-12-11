@@ -147,29 +147,59 @@ func fenceEnd(src []byte, n *ast.FencedCodeBlock) int {
 	return end
 }
 
-// columned matches a line laid out in columns, as a command's output is: it starts with a
-// space, has a gap of two spaces or a tab inside it, or is a diffstat's "name | count" line.
-var columned = regexp.MustCompile(`^[ \t]|\S( {2,}|\t)[ \t]*\S| \| +(\d+|Bin)\b`)
+// A diffstat's "name | count" line is laid out in columns. Any other line may be when it has a
+// gap of two spaces or a tab inside it, but only a run whose gaps line up is: two spaces after
+// a sentence's full stop make a gap too.
+var (
+	diffstat = regexp.MustCompile(` \| +(\d+|Bin)\b`)
+	gapped   = regexp.MustCompile(`\S( {2,}|\t)[ \t]*\S`)
+	gapEnd   = regexp.MustCompile(`\S(?: {2,}|\t)[ \t]*`)
+)
 
 // columnRuns are p's runs of two or more lines laid out in columns, each as the span of src
 // from its first line's start to past its last line.
 func columnRuns(p *ast.Paragraph, src []byte) [][2]int {
 	var runs [][2]int
-	lines, n := p.Lines(), 0 // n: how many lines before line i are in the run
+	lines := p.Lines()
+	var run []string // the lines before line i that may be in columns
 	for i := 0; i <= lines.Len(); i++ {
 		if i < lines.Len() {
 			start := lineStart(src, lines.At(i).Start)
-			if columned.Match(src[start:lineEnd(src, start)]) {
-				n++
+			if l := string(src[start:lineEnd(src, start)]); diffstat.MatchString(l) || gapped.MatchString(l) {
+				run = append(run, l)
 				continue
 			}
 		}
-		if n >= 2 {
-			runs = append(runs, [2]int{lineStart(src, lines.At(i-n).Start), lineEnd(src, lines.At(i-1).Start)})
+		if len(run) >= 2 && inColumns(run) {
+			runs = append(runs, [2]int{lineStart(src, lines.At(i-len(run)).Start), lineEnd(src, lines.At(i-1).Start)})
 		}
-		n = 0
+		run = nil
 	}
 	return runs
+}
+
+// inColumns reports whether lines are a diffstat, or have a gap that ends in the same column in
+// every one of them.
+func inColumns(lines []string) bool {
+	if !slices.ContainsFunc(lines, func(l string) bool { return !diffstat.MatchString(l) }) {
+		return true
+	}
+	shared := gapCols(lines[0])
+	for _, l := range lines[1:] {
+		cols := gapCols(l)
+		shared = slices.DeleteFunc(shared, func(c int) bool { return !slices.Contains(cols, c) })
+	}
+	return len(shared) > 0
+}
+
+// gapCols are the columns where l's text resumes after each gap inside it.
+func gapCols(l string) []int {
+	l = expandTabs(l)
+	var cols []int
+	for _, m := range gapEnd.FindAllStringIndex(l, -1) {
+		cols = append(cols, lipgloss.Width(l[:m[1]]))
+	}
+	return cols
 }
 
 // dedent takes from each line of s as much of its indent as the least indented line that has

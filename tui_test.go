@@ -2035,6 +2035,34 @@ func TestTUIADiffstatKeepsOneFilePerLineInColumns(t *testing.T) {
 	}
 }
 
+// Two spaces after a full stop, or a line's leading space, don't make prose a table: it wraps,
+// and every word shows. Lines whose gaps line up are still drawn as columns.
+func TestTUIProseWithGapsWrapsWhole(t *testing.T) {
+	prose := "I checked the config file and found the problem.  The retry loop never resets its counter after a success.\n" +
+		"That means after three failures over the whole day, every later call fails at once.  Fix it in relay.go today.\n\n" +
+		" First the room loads the session from disk and then replays every turn it missed while it was away.\n" +
+		" Then it posts the summary to the pane, which is where the end of the line went missing."
+	table := "NAME      STATUS    AGE\nrelay     Running   3d\noutbox    Stopped   12m"
+	h := newTUIHarness(t)
+	h.goTo(t, "proj")
+	h.ui.Post(context.Background(), Post{As: "qa", Project: "proj", Markdown: true, Text: prose + "\n\n" + table})
+	s := h.screen()
+	if strings.Contains(s, "…") {
+		t.Errorf("prose should wrap, not be cut:\n%s", s)
+	}
+	for _, word := range strings.Fields(prose) {
+		if !strings.Contains(s, word) {
+			t.Errorf("%q is missing from the bubble:\n%s", word, s)
+		}
+	}
+	lines := strings.Split(s, "\n")
+	for _, row := range []string{"NAME      STATUS    AGE", "relay     Running   3d", "outbox    Stopped   12m"} {
+		if i := lineWith(lines, row); i < 0 || !strings.Contains(lines[i], "▎ "+row) {
+			t.Errorf("%q should be a row of the table, after the code bar:\n%s", row, s)
+		}
+	}
+}
+
 func TestTUIDrawsACodeBlockColouredAndWhole(t *testing.T) {
 	inColour(t)
 	h := newTUIHarness(t)
