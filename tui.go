@@ -1054,6 +1054,7 @@ func (m *tuiModel) key(k tea.KeyMsg) (tea.Cmd, bool) {
 		m.hushed, m.came = "", nil
 		m.core.sayTo(m.pane, text, m.reply)
 		m.reply = 0
+		m.stopWriting()
 	case s != "enter":
 		return nil, false
 	}
@@ -2603,7 +2604,8 @@ func (m *tuiModel) showPanel() {
 		lines = append(append(lines, ""), list...)
 	}
 	m.side.SetContent(strings.Join(lines, "\n"))
-	if m.snap.title != m.sideTitle {
+	opened := m.snap.title != m.sideTitle
+	if opened {
 		m.sideTitle = m.snap.title
 		m.side.GotoTop()
 	}
@@ -2611,7 +2613,10 @@ func (m *tuiModel) showPanel() {
 	if sel >= 0 && sel < len(m.sideAt) {
 		line = m.sideAt[sel]
 	}
-	if line >= 0 { // the chosen entry, or the highlighted button, stays in sight
+	// The paint that opened the panel stays at the top. A plan's first list entry is its
+	// file, under the steps, and scrolling to it would hide them. A later paint still
+	// brings the choice into view.
+	if line >= 0 && !opened {
 		switch {
 		case line < m.side.YOffset:
 			m.side.SetYOffset(line)
@@ -2738,9 +2743,19 @@ func (m *tuiModel) content() string {
 	case nobody:
 		b.WriteString("\n" + dim.Render(nobodyHere))
 	case b.Len() == 0:
-		return dim.Render("Nothing here yet. Press ? for the keys.")
+		return dim.Render(m.emptyLine(g))
 	}
 	return b.String()
+}
+
+// emptyLine is what a room with no messages says. A DM names the agent a message starts.
+// A project room, or a group that has members, says who answers. An empty group says
+// nobodyHere instead, from content.
+func (m *tuiModel) emptyLine(g Chat) string {
+	if g.Kind == DMChat {
+		return "A message here starts " + g.Name + ". Press ? for the keys."
+	}
+	return "Nothing here yet. " + whoAnswers(m.cfg.Agents)
 }
 
 // tuiBlock is a message as drawn, in lines lines. Its body is drawn once; the rest again when
@@ -3222,7 +3237,7 @@ func (m *tuiModel) header() (place, noodle string) {
 	what := "project"
 	switch c.Kind {
 	case DMChat:
-		what = "private chat"
+		what = "private chat · a message starts " + c.Name
 	case GroupChat:
 		members := m.snap.members[c.Name]
 		who := strings.Join(members, ", ")

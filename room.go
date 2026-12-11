@@ -155,6 +155,13 @@ func (r *Room) routeMessage(ctx context.Context, in Inbound, chat Chat) {
 		return
 	}
 	if agent == "" {
+		// The terminal says so. Telegram has no panel, and posts nothing for a message that
+		// addressed nobody.
+		if strings.TrimSpace(text) != "" {
+			if _, ok := r.ui.(panel); ok {
+				r.ui.Notice(ctx, Post{Text: r.notAsked(text, in.Quote, chat), ReplyTo: in.Msg})
+			}
+		}
 		return // just context for later; nobody was addressed
 	}
 	if chat.Name == "" {
@@ -392,6 +399,67 @@ func (r *Room) agentNames() []string {
 	}
 	sort.Strings(names)
 	return names
+}
+
+// notAsked is what the terminal says when a message addressed nobody. The text or the quote
+// may name an agent who isn't in this chat. Otherwise it says how to ask.
+func (r *Room) notAsked(text string, quote *Quote, chat Chat) string {
+	cmd, _ := splitCommand(strings.ToLower(text))
+	for _, name := range r.agentNames() {
+		a := r.cfg.Agents[name]
+		if a.Command != "" && cmd == "/"+a.Command && !r.inChat(chat, name) {
+			return name + " isn't in this chat."
+		}
+	}
+	for _, name := range r.agentNames() {
+		if mentions(text, r.cfg.Agents[name]) && !r.inChat(chat, name) {
+			return name + " isn't in this chat."
+		}
+	}
+	if quote != nil && quote.Agent != "" && !r.inChat(chat, quote.Agent) {
+		return quote.Agent + " isn't in this chat."
+	}
+	return "Nobody was asked. " + whoAnswers(r.cfg.Agents)
+}
+
+// whoAnswers says how to address agents, in name order. Their /commands, then "or", then
+// their @handles: "/eng, /pm, /qa or @engineer, @product, @qa answers." One of those lists
+// on its own puts "or" before its last name.
+func whoAnswers(agents map[string]*AgentConfig) string {
+	names := make([]string, 0, len(agents))
+	for name, a := range agents {
+		if a != nil {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	var cmds, handles []string
+	for _, name := range names {
+		a := agents[name]
+		if a.Command != "" {
+			cmds = append(cmds, "/"+a.Command)
+		}
+		if h := a.Handle(); h != "" {
+			handles = append(handles, "@"+h)
+		}
+	}
+	var body string
+	switch {
+	case len(cmds) > 0 && len(handles) > 0:
+		body = strings.Join(cmds, ", ") + " or " + strings.Join(handles, ", ")
+	case len(cmds) == 1:
+		body = cmds[0]
+	case len(cmds) > 1:
+		body = strings.Join(cmds[:len(cmds)-1], ", ") + " or " + cmds[len(cmds)-1]
+	case len(handles) == 1:
+		body = handles[0]
+	case len(handles) > 1:
+		body = strings.Join(handles[:len(handles)-1], ", ") + " or " + handles[len(handles)-1]
+	}
+	if body == "" {
+		return ""
+	}
+	return body + " answers."
 }
 
 func splitCommand(text string) (cmd, arg string) {

@@ -253,6 +253,14 @@ func plainLines(s string, w int) []string {
 	return lines
 }
 
+// inlineCode is a single-backtick span. Fences are already split out of the prose this draws.
+var inlineCode = regexp.MustCompile("`([^`\n]+)`")
+
+// keepTicks escapes a single-backtick span so glamour draws the backticks as text.
+func keepTicks(md string) string {
+	return inlineCode.ReplaceAllString(md, "\\`$1\\`")
+}
+
 // prose draws Markdown w wide through glamour. A single newline breaks the line, as in a chat;
 // a word wider than w breaks where it passes it.
 func (m *tuiModel) prose(md string, w int) []string {
@@ -267,7 +275,7 @@ func (m *tuiModel) prose(md string, w int) []string {
 	if r == nil {
 		return plainLines(md, w)
 	}
-	out, err := r.Render(md)
+	out, err := r.Render(keepTicks(md))
 	if err != nil {
 		return plainLines(md, w)
 	}
@@ -326,27 +334,111 @@ type codeRun struct {
 }
 
 // wrapRuns draws line's runs in rows, the first at most first cells wide and the rest at most
-// more.
+// more. A row that runs past its width breaks at the last space whose text before it fits,
+// and that space is not drawn on either row. A row with no space breaks at the width.
 func wrapRuns(line []codeRun, first, more int) []string {
+	if len(line) == 0 {
+		return []string{""}
+	}
 	var rows []string
-	var row strings.Builder
 	room := first
-	for _, run := range line {
-		for text := run.text; text != ""; {
-			piece := ansi.Truncate(text, room, "")
-			if piece == "" && row.Len() > 0 { // the row is full
-				rows, room = append(rows, row.String()), more
-				row.Reset()
-				continue
+	for {
+		head, tail := fitRuns(line, room)
+		rows = append(rows, renderRuns(head))
+		if len(tail) == 0 {
+			return rows
+		}
+		line, room = tail, more
+	}
+}
+
+// fitRuns takes the prefix of line that fits in room cells. The rest is tail. A space it
+// breaks on belongs to neither.
+func fitRuns(line []codeRun, room int) (head, tail []codeRun) {
+	width := 0
+	spaceRun, spaceAt := 0, 0
+	found := false
+	for i, run := range line {
+		for j, r := range run.text {
+			if r == ' ' && width <= room {
+				spaceRun, spaceAt, found = i, j, true
 			}
-			if piece == "" { // a rune wider than a whole row
-				piece = string([]rune(text)[:1])
+			w := lipgloss.Width(string(r))
+			if width+w > room {
+				if found {
+					return splitRun(line, spaceRun, spaceAt, 1)
+				}
+				return cutRuns(line, room)
 			}
-			row.WriteString(run.style.Render(piece))
-			text, room = text[len(piece):], room-lipgloss.Width(piece)
+			width += w
 		}
 	}
-	return append(rows, row.String())
+	return line, nil
+}
+
+// splitRun breaks line at byte at of run idx, skipping the next skip bytes, which are the
+// space the row broke on.
+func splitRun(line []codeRun, idx, at, skip int) (head, tail []codeRun) {
+	for i, run := range line {
+		switch {
+		case i < idx:
+			head = append(head, run)
+		case i == idx:
+			if pre := run.text[:at]; pre != "" {
+				head = append(head, codeRun{run.style, pre})
+			}
+			if post := run.text[at+skip:]; post != "" {
+				tail = append(tail, codeRun{run.style, post})
+			}
+		default:
+			tail = append(tail, run)
+		}
+	}
+	return head, tail
+}
+
+// cutRuns breaks line at width cells. A first rune wider than width is taken whole, so the
+// row still advances.
+func cutRuns(line []codeRun, width int) (head, tail []codeRun) {
+	left := width
+	for i, run := range line {
+		if run.text == "" {
+			continue
+		}
+		if w := lipgloss.Width(run.text); w <= left {
+			head = append(head, run)
+			left -= w
+			if left == 0 {
+				return head, append([]codeRun(nil), line[i+1:]...)
+			}
+			continue
+		}
+		piece := ansi.Truncate(run.text, max(left, 0), "")
+		if piece == "" {
+			if len(head) > 0 {
+				return head, append([]codeRun{{run.style, run.text}}, line[i+1:]...)
+			}
+			piece = string([]rune(run.text)[:1])
+		}
+		head = append(head, codeRun{run.style, piece})
+		rest := run.text[len(piece):]
+		tail = append([]codeRun(nil), line[i+1:]...)
+		if rest != "" {
+			tail = append([]codeRun{{run.style, rest}}, tail...)
+		}
+		return head, tail
+	}
+	return head, nil
+}
+
+func renderRuns(line []codeRun) string {
+	var b strings.Builder
+	for _, run := range line {
+		if run.text != "" {
+			b.WriteString(run.style.Render(run.text))
+		}
+	}
+	return b.String()
 }
 
 // colourCode cuts code into lines of runs coloured as lang, or plain when chroma doesn't know

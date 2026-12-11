@@ -150,12 +150,12 @@ func (r *Room) postPlan(ctx context.Context, project string, p itemPlan, replyTo
 // any other plan is shown as it stands, without them.
 func (r *Room) planCard(project string, p itemPlan, replyTo int) Post {
 	var b strings.Builder
+	if len(p.Steps) == 0 {
+		b.WriteString("No \"## Plan\" section in this doc, so it cannot be approved yet.\n")
+	}
 	fmt.Fprintf(&b, "📋 Plan for #%s %s (%s)", p.ID, p.Title, r.rel(p.Doc))
 	if len(p.Projects) > 1 {
 		fmt.Fprintf(&b, "\nBuilt in: %s", strings.Join(p.Projects, ", "))
-	}
-	if len(p.Steps) == 0 {
-		b.WriteString("\n(no \"## Plan\" section in the doc)")
 	}
 	for _, s := range p.Steps {
 		b.WriteString("\n" + s)
@@ -163,9 +163,7 @@ func (r *Room) planCard(project string, p itemPlan, replyTo int) Post {
 	if line := r.specLine(p); line != "" {
 		b.WriteString("\n\n" + line)
 	}
-	if len(p.Steps) == 0 && p.Stage == stageAwaiting {
-		b.WriteString("\n\nNo plan yet. Product writes it before it can be approved.")
-	} else {
+	if len(p.Steps) > 0 || p.Stage != stageAwaiting {
 		b.WriteString("\n\n" + planFooters[p.Stage])
 	}
 	buttons := append(planButtons(project, p), r.planTaps(project, p)...)

@@ -121,7 +121,7 @@ func TestPlansCommandShowsOnePlanByNumber(t *testing.T) {
 			t.Errorf("%s: card has no Approve/Change buttons: %s", text, markup)
 		}
 	}
-	if got, _ := say("/plans 4"); !strings.Contains(got, "\nBuilt in: proj, other\n") {
+	if got, _ := say("/plans 4"); !strings.Contains(got, "\nBuilt in: proj, other") {
 		t.Errorf("a two-project plan:\n%s", got)
 	}
 
@@ -180,7 +180,7 @@ func TestAPlanWithNoStepsCannotBeApproved(t *testing.T) {
 		From: &models.User{ID: 7, Username: "me"}, Text: "/plans 1"})
 	msgs := h.tg.messages()
 	got, markup := msgs[len(msgs)-1], h.tg.markups[len(h.tg.markups)-1]
-	if !strings.Contains(got, "No plan yet") || strings.Contains(got, "Approve to let Noodle") || strings.Contains(markup, "plan-ok") {
+	if !strings.Contains(got, "No &quot;## Plan&quot; section in this doc, so it cannot be approved yet.") || strings.Contains(got, "Approve to let Noodle") || strings.Contains(markup, "plan-ok") {
 		t.Errorf("empty plan card:\n%s\n%s", got, markup)
 	}
 	if raw, _ := os.ReadFile(h.room.announcedPath()); strings.TrimSpace(string(raw)) != "" {
